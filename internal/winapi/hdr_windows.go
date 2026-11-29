@@ -4,8 +4,10 @@ package winapi
 
 import (
 	"fmt"
+	"image"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -599,4 +601,379 @@ func captureMonitorDXGI(mon Monitor, formats []uint32) (*HDRFrame, uint32, error
 		SDRWhiteNits: effectiveSDRWhiteNits(mon.SDRWhiteNits),
 		Float16:      out,
 	}, desc.Format, nil
+}
+
+// dxgiHDRGrabber holds a persistent DXGI Desktop Duplication session for a
+// single HDR monitor so live scrolling capture grabs tone-mapped SDR frames at
+// 25 fps with zero per-frame COM/heap churn.
+type dxgiHDRGrabber struct {
+	mu           sync.Mutex
+	mon          Monitor
+	relRect      image.Rectangle // capture sub-rect relative to mon.Bounds.Min
+	device       *comObj
+	ctx          *comObj
+	dupl         *comObj
+	stagingTex   *comObj
+	texDesc      d3d11Texture2DDesc
+	cropFloat16  []uint16
+	lastPix      []byte
+	haveFrame    bool
+	closed       bool
+}
+
+func newDXGIHDRGrabber(mon Monitor, physRect image.Rectangle) (*dxgiHDRGrabber, error) {
+	if mon.Handle == 0 && mon.DeviceName == "" {
+		return nil, fmt.Errorf("winapi: missing monitor handle/device name for HDR grabber")
+	}
+	inter := physRect.Canon().Intersect(mon.Bounds)
+	if inter != physRect.Canon() || inter.Empty() {
+		return nil, fmt.Errorf("winapi: grabber rect %v not contained in HDR monitor %v", physRect, mon.Bounds)
+	}
+	relRect := inter.Sub(mon.Bounds.Min)
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	var prevDPI uintptr
+	if procSetThreadDpiAwarenessCtx.Find() == nil {
+		prevDPI, _, _ = procSetThreadDpiAwarenessCtx.Call(dpiAwarenessContextPerMonitorAwareV2)
+		if prevDPI != 0 {
+			defer procSetThreadDpiAwarenessCtx.Call(prevDPI)
+		}
+	}
+
+	var factory *comObj
+	hr, _, _ := procCreateDXGIFactory1.Call(
+		uintptr(unsafe.Pointer(&iidIDXGIFactory1)),
+		uintptr(unsafe.Pointer(&factory)),
+	)
+	if int32(uint32(hr)) < 0 || factory == nil {
+		return nil, fmt.Errorf("winapi: CreateDXGIFactory1 failed: 0x%08X", uint32(hr))
+	}
+	defer factory.release()
+
+	targetDev := strings.ToUpper(mon.DeviceName)
+	var matchedAdapter, matchedOutput *comObj
+	for ai := uintptr(0); ; ai++ {
+		var adapter *comObj
+		r, _, _ := syscall.SyscallN(
+			factory.vtblSlot(vtFactoryEnumAdapters1),
+			uintptr(unsafe.Pointer(factory)),
+			ai,
+			uintptr(unsafe.Pointer(&adapter)),
+		)
+		if uint32(r) == dxgiErrorNotFound || int32(uint32(r)) < 0 || adapter == nil {
+			break
+		}
+		for oi := uintptr(0); ; oi++ {
+			var output *comObj
+			ro, _, _ := syscall.SyscallN(
+				adapter.vtblSlot(vtAdapterEnumOutputs),
+				uintptr(unsafe.Pointer(adapter)),
+				oi,
+				uintptr(unsafe.Pointer(&output)),
+			)
+			if uint32(ro) == dxgiErrorNotFound || int32(uint32(ro)) < 0 || output == nil {
+				break
+			}
+			var desc dxgiOutputDesc
+			rd, _, _ := syscall.SyscallN(
+				output.vtblSlot(vtOutputGetDesc),
+				uintptr(unsafe.Pointer(output)),
+				uintptr(unsafe.Pointer(&desc)),
+			)
+			if int32(uint32(rd)) >= 0 {
+				devName := strings.ToUpper(windows.UTF16ToString(desc.DeviceName[:]))
+				if (mon.Handle != 0 && desc.Monitor == mon.Handle) || (targetDev != "" && devName == targetDev) {
+					matchedAdapter = adapter
+					matchedOutput = output
+					break
+				}
+			}
+			output.release()
+		}
+		if matchedOutput != nil {
+			break
+		}
+		adapter.release()
+	}
+	if matchedAdapter == nil || matchedOutput == nil {
+		return nil, fmt.Errorf("winapi: DXGI output not found for HDR monitor %q", mon.DeviceName)
+	}
+	defer matchedAdapter.release()
+	defer matchedOutput.release()
+
+	out5, qhr := matchedOutput.queryInterface(&iidIDXGIOutput5)
+	if int32(qhr) < 0 || out5 == nil {
+		return nil, fmt.Errorf("winapi: QueryInterface(IDXGIOutput5) failed: 0x%08X", qhr)
+	}
+	defer out5.release()
+
+	var device, ctx *comObj
+	hr, _, _ = procD3D11CreateDevice.Call(
+		uintptr(unsafe.Pointer(matchedAdapter)),
+		d3dDriverTypeUnknown,
+		0,
+		d3d11CreateDeviceBGRA,
+		0,
+		0,
+		d3d11SDKVersion,
+		uintptr(unsafe.Pointer(&device)),
+		0,
+		uintptr(unsafe.Pointer(&ctx)),
+	)
+	if int32(uint32(hr)) < 0 || device == nil || ctx == nil {
+		if device != nil {
+			device.release()
+		}
+		if ctx != nil {
+			ctx.release()
+		}
+		return nil, fmt.Errorf("winapi: D3D11CreateDevice failed: 0x%08X", uint32(hr))
+	}
+
+	formats := []uint32{dxgiFormatR16G16B16A16Float, dxgiFormatB8G8R8A8Unorm}
+	var dupl *comObj
+	rd, _, _ := syscall.SyscallN(
+		out5.vtblSlot(vtOutput5DuplicateOut1),
+		uintptr(unsafe.Pointer(out5)),
+		uintptr(unsafe.Pointer(device)),
+		0,
+		uintptr(len(formats)),
+		uintptr(unsafe.Pointer(&formats[0])),
+		uintptr(unsafe.Pointer(&dupl)),
+	)
+	if int32(uint32(rd)) < 0 || dupl == nil {
+		ctx.release()
+		device.release()
+		return nil, fmt.Errorf("winapi: DuplicateOutput1 failed: 0x%08X", uint32(rd))
+	}
+
+	w, h := relRect.Dx(), relRect.Dy()
+	mon.SDRWhiteNits = effectiveSDRWhiteNits(mon.SDRWhiteNits)
+	return &dxgiHDRGrabber{
+		mon:         mon,
+		relRect:     relRect,
+		device:      device,
+		ctx:         ctx,
+		dupl:        dupl,
+		cropFloat16: make([]uint16, w*h*4),
+		lastPix:     make([]byte, w*h*4),
+	}, nil
+}
+
+func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed || g.dupl == nil {
+		return nil, fmt.Errorf("winapi: dxgiHDRGrabber is closed")
+	}
+
+	w, h := g.relRect.Dx(), g.relRect.Dy()
+	if dst == nil || dst.Bounds().Dx() != w || dst.Bounds().Dy() != h || dst.Bounds().Min != (image.Point{}) {
+		dst = image.NewRGBA(image.Rect(0, 0, w, h))
+	}
+
+	// Non-blocking poll once the first desktop frame has been acquired so static
+	// pauses never stall the 25fps capture ticker.
+	maxAttempts := 1
+	timeoutMs := uintptr(0)
+	if !g.haveFrame {
+		maxAttempts = 3
+		timeoutMs = 100
+	}
+
+	gotNew := false
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		var frameInfo dxgiOutDuplFrameInfo
+		var res *comObj
+		ra, _, _ := syscall.SyscallN(
+			g.dupl.vtblSlot(vtDuplAcquireNextFrame),
+			uintptr(unsafe.Pointer(g.dupl)),
+			timeoutMs,
+			uintptr(unsafe.Pointer(&frameInfo)),
+			uintptr(unsafe.Pointer(&res)),
+		)
+		if uint32(ra) == dxgiErrorWaitTimeout {
+			if g.haveFrame {
+				copy(dst.Pix, g.lastPix)
+				return dst, nil
+			}
+			timeoutMs = 30
+			continue
+		}
+		if int32(uint32(ra)) < 0 || res == nil {
+			return nil, fmt.Errorf("winapi: AcquireNextFrame failed: 0x%08X", uint32(ra))
+		}
+
+		copyErr := g.copyToStagingLocked(res)
+		res.release()
+		syscall.SyscallN(g.dupl.vtblSlot(vtDuplReleaseFrame), uintptr(unsafe.Pointer(g.dupl)))
+		if copyErr != nil {
+			return nil, copyErr
+		}
+		gotNew = true
+		if g.haveFrame || frameInfo.LastPresentTime != 0 || frameInfo.AccumulatedFrames > 0 {
+			break
+		}
+		timeoutMs = 20
+	}
+
+	if !gotNew {
+		if g.haveFrame {
+			copy(dst.Pix, g.lastPix)
+			return dst, nil
+		}
+		return nil, fmt.Errorf("winapi: HDR AcquireNextFrame timed out")
+	}
+
+	var mapped d3d11MappedSubresource
+	rm, _, _ := syscall.SyscallN(
+		g.ctx.vtblSlot(vtCtxMap),
+		uintptr(unsafe.Pointer(g.ctx)),
+		uintptr(unsafe.Pointer(g.stagingTex)),
+		0,
+		d3d11MapRead,
+		0,
+		uintptr(unsafe.Pointer(&mapped)),
+	)
+	if int32(uint32(rm)) < 0 || mapped.Data == 0 {
+		return nil, fmt.Errorf("winapi: ID3D11DeviceContext::Map failed: 0x%08X", uint32(rm))
+	}
+	defer syscall.SyscallN(
+		g.ctx.vtblSlot(vtCtxUnmap),
+		uintptr(unsafe.Pointer(g.ctx)),
+		uintptr(unsafe.Pointer(g.stagingTex)),
+		0,
+	)
+
+	texW, texH := int(g.texDesc.Width), int(g.texDesc.Height)
+	if g.relRect.Max.X > texW || g.relRect.Max.Y > texH {
+		return nil, fmt.Errorf("winapi: HDR subrect %v exceeds surface %dx%d", g.relRect, texW, texH)
+	}
+
+	basePtr := *(*unsafe.Pointer)(unsafe.Pointer(&mapped.Data))
+	switch g.texDesc.Format {
+	case dxgiFormatR16G16B16A16Float:
+		rowElems := w * 4
+		minXBytes := uintptr(g.relRect.Min.X) * 8
+		for y := 0; y < h; y++ {
+			srcPtr := unsafe.Add(basePtr, uintptr(g.relRect.Min.Y+y)*uintptr(mapped.RowPitch)+minXBytes)
+			srcRow := unsafe.Slice((*uint16)(srcPtr), rowElems)
+			dstOff := y * rowElems
+			copy(g.cropFloat16[dstOff:dstOff+rowElems], srcRow)
+		}
+		ToneMapHDRToSDRInto(&HDRFrame{
+			Width:        w,
+			Height:       h,
+			SDRWhiteNits: g.mon.SDRWhiteNits,
+			Float16:      g.cropFloat16,
+		}, dst)
+
+	case dxgiFormatB8G8R8A8Unorm:
+		minXBytes := uintptr(g.relRect.Min.X) * 4
+		rowBytes := w * 4
+		for y := 0; y < h; y++ {
+			srcPtr := unsafe.Add(basePtr, uintptr(g.relRect.Min.Y+y)*uintptr(mapped.RowPitch)+minXBytes)
+			srcRow := unsafe.Slice((*byte)(srcPtr), rowBytes)
+			dstRow := dst.Pix[y*dst.Stride : y*dst.Stride+rowBytes]
+			for i := 0; i < rowBytes; i += 4 {
+				dstRow[i+0] = srcRow[i+2]
+				dstRow[i+1] = srcRow[i+1]
+				dstRow[i+2] = srcRow[i+0]
+				dstRow[i+3] = 255
+			}
+		}
+
+	default:
+		return nil, fmt.Errorf("winapi: unsupported DXGI scroll format %d", g.texDesc.Format)
+	}
+
+	copy(g.lastPix, dst.Pix)
+	g.haveFrame = true
+	return dst, nil
+}
+
+func (g *dxgiHDRGrabber) copyToStagingLocked(res *comObj) error {
+	srcTex, thr := res.queryInterface(&iidID3D11Texture2D)
+	if int32(thr) < 0 || srcTex == nil {
+		return fmt.Errorf("winapi: QueryInterface(ID3D11Texture2D) failed: 0x%08X", thr)
+	}
+	defer srcTex.release()
+
+	var curDesc d3d11Texture2DDesc
+	syscall.SyscallN(
+		srcTex.vtblSlot(vtTex2DGetDesc),
+		uintptr(unsafe.Pointer(srcTex)),
+		uintptr(unsafe.Pointer(&curDesc)),
+	)
+	if curDesc.Width == 0 || curDesc.Height == 0 {
+		return fmt.Errorf("winapi: empty DXGI desktop surface (%dx%d)", curDesc.Width, curDesc.Height)
+	}
+	if g.stagingTex == nil || curDesc.Width != g.texDesc.Width || curDesc.Height != g.texDesc.Height || curDesc.Format != g.texDesc.Format {
+		if g.stagingTex != nil {
+			g.stagingTex.release()
+			g.stagingTex = nil
+		}
+		stagingDesc := d3d11Texture2DDesc{
+			Width:          curDesc.Width,
+			Height:         curDesc.Height,
+			MipLevels:      1,
+			ArraySize:      1,
+			Format:         curDesc.Format,
+			SampleCount:    1,
+			SampleQuality:  0,
+			Usage:          d3d11UsageStaging,
+			BindFlags:      0,
+			CPUAccessFlags: d3d11CPUAccessRead,
+			MiscFlags:      0,
+		}
+		var st *comObj
+		rc, _, _ := syscall.SyscallN(
+			g.device.vtblSlot(vtDeviceCreateTexture2D),
+			uintptr(unsafe.Pointer(g.device)),
+			uintptr(unsafe.Pointer(&stagingDesc)),
+			0,
+			uintptr(unsafe.Pointer(&st)),
+		)
+		if int32(uint32(rc)) < 0 || st == nil {
+			return fmt.Errorf("winapi: CreateTexture2D(staging) failed: 0x%08X", uint32(rc))
+		}
+		g.stagingTex = st
+		g.texDesc = curDesc
+	}
+	syscall.SyscallN(
+		g.ctx.vtblSlot(vtCtxCopyResource),
+		uintptr(unsafe.Pointer(g.ctx)),
+		uintptr(unsafe.Pointer(g.stagingTex)),
+		uintptr(unsafe.Pointer(srcTex)),
+	)
+	return nil
+}
+
+func (g *dxgiHDRGrabber) Close() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return
+	}
+	g.closed = true
+	if g.stagingTex != nil {
+		g.stagingTex.release()
+		g.stagingTex = nil
+	}
+	if g.dupl != nil {
+		g.dupl.release()
+		g.dupl = nil
+	}
+	if g.ctx != nil {
+		g.ctx.release()
+		g.ctx = nil
+	}
+	if g.device != nil {
+		g.device.release()
+		g.device = nil
+	}
+	g.cropFloat16 = nil
+	g.lastPix = nil
 }

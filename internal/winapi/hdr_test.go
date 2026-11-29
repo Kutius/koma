@@ -232,6 +232,22 @@ func TestDXGIHDRCaptureSmokeOnWindows(t *testing.T) {
 	}
 }
 
+func TestToneMapHDRToSDRIntoReusesBufferExactMatch(t *testing.T) {
+	frame := makeSyntheticHDRFrame(160, 120, 240.0, func(x, y int) (float32, float32, float32) {
+		v := float32((x*3+y*5)&0xFF) / 255.0 * 5.0
+		return v, v * 0.85, v * 0.7
+	})
+	want := ToneMapHDRToSDR(frame)
+	dst := image.NewRGBA(image.Rect(0, 0, 160, 120))
+	got := ToneMapHDRToSDRInto(frame, dst)
+	if got != dst {
+		t.Fatalf("expected ToneMapHDRToSDRInto to reuse caller-supplied dst buffer")
+	}
+	if !bytes.Equal(got.Pix, want.Pix) {
+		t.Fatalf("ToneMapHDRToSDRInto pixels differ from ToneMapHDRToSDR")
+	}
+}
+
 func BenchmarkToneMapHDRToSDR_4K(b *testing.B) {
 	frame := makeSyntheticHDRFrame(3840, 2160, 240.0, func(x, y int) (float32, float32, float32) {
 		v := float32((x+y)&0xFF) / 255.0 * 6.0 // mixed SDR + 480-nit HDR highlights

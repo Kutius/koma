@@ -48,11 +48,13 @@ type sendMouseInput struct {
 	mi  mouseInput
 }
 
-// ScreenGrabber caches a GDI compatible DC and top-down DIBSection for repeated
+// ScreenGrabber caches a GDI compatible DC and top-down DIBSection (or a
+// persistent DXGI Desktop Duplication session on HDR monitors) for repeated
 // zero-allocation captures of the same physical screen rectangle during scrolling capture.
 type ScreenGrabber struct {
 	rect      image.Rectangle
 	w, h      int
+	hdr       *dxgiHDRGrabber
 	hdcScreen uintptr
 	hdcMem    uintptr
 	hBmp      uintptr
@@ -61,7 +63,9 @@ type ScreenGrabber struct {
 	closed    bool
 }
 
-// NewScreenGrabber allocates reusable GDI resources for repeatedly capturing rect.
+// NewScreenGrabber allocates reusable desktop capture resources for repeatedly
+// capturing rect. When rect lies on a Windows HDR monitor, it attaches a
+// persistent DXGI HDR duplication grabber with automatic GDI fallback.
 func NewScreenGrabber(rect image.Rectangle) (*ScreenGrabber, error) {
 	rect = rect.Canon()
 	w, h := rect.Dx(), rect.Dy()
@@ -69,22 +73,51 @@ func NewScreenGrabber(rect image.Rectangle) (*ScreenGrabber, error) {
 		return nil, fmt.Errorf("winapi: invalid grabber rect %v", rect)
 	}
 
+	g := &ScreenGrabber{
+		rect: rect,
+		w:    w,
+		h:    h,
+	}
+
+	// Only probe DXGI HDR duplication when the target monitor actively has HDR enabled;
+	// ordinary SDR monitors stay on the zero-overhead GDI BitBlt path.
+	center := image.Pt(rect.Min.X+w/2, rect.Min.Y+h/2)
+	for _, mon := range ListMonitors() {
+		if mon.HDREnabled && center.In(mon.Bounds) && rect.Intersect(mon.Bounds) == rect {
+			if hg, err := newDXGIHDRGrabber(mon, rect); err == nil {
+				g.hdr = hg
+				return g, nil
+			}
+			break
+		}
+	}
+
+	if err := g.initGDI(); err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+func (g *ScreenGrabber) initGDI() error {
+	if g.hdcMem != 0 && g.bits != nil {
+		return nil
+	}
 	hdcScreen, _, err := procGetDC.Call(0)
 	if hdcScreen == 0 {
-		return nil, fmt.Errorf("winapi: GetDC failed: %w", err)
+		return fmt.Errorf("winapi: GetDC failed: %w", err)
 	}
 
 	hdcMem, _, err := procCreateCompatibleDC.Call(hdcScreen)
 	if hdcMem == 0 {
 		procReleaseDC.Call(0, hdcScreen)
-		return nil, fmt.Errorf("winapi: CreateCompatibleDC failed: %w", err)
+		return fmt.Errorf("winapi: CreateCompatibleDC failed: %w", err)
 	}
 
 	var bi bitmapInfo
 	bi.BmiHeader = bitmapInfoHeader{
 		BiSize:        uint32(unsafe.Sizeof(bi.BmiHeader)),
-		BiWidth:       int32(w),
-		BiHeight:      -int32(h), // top-down DIB
+		BiWidth:       int32(g.w),
+		BiHeight:      -int32(g.h), // top-down DIB
 		BiPlanes:      1,
 		BiBitCount:    32,
 		BiCompression: biRGB,
@@ -102,20 +135,16 @@ func NewScreenGrabber(rect image.Rectangle) (*ScreenGrabber, error) {
 	if hBmp == 0 || bits == nil {
 		procDeleteDC.Call(hdcMem)
 		procReleaseDC.Call(0, hdcScreen)
-		return nil, fmt.Errorf("winapi: CreateDIBSection failed: %w", err)
+		return fmt.Errorf("winapi: CreateDIBSection failed: %w", err)
 	}
 
 	oldObj, _, _ := procSelectObject.Call(hdcMem, hBmp)
-	return &ScreenGrabber{
-		rect:      rect,
-		w:         w,
-		h:         h,
-		hdcScreen: hdcScreen,
-		hdcMem:    hdcMem,
-		hBmp:      hBmp,
-		oldObj:    oldObj,
-		bits:      bits,
-	}, nil
+	g.hdcScreen = hdcScreen
+	g.hdcMem = hdcMem
+	g.hBmp = hBmp
+	g.oldObj = oldObj
+	g.bits = bits
+	return nil
 }
 
 // GrabInto captures the current desktop pixels into dst (reusing dst if its
@@ -123,6 +152,19 @@ func NewScreenGrabber(rect image.Rectangle) (*ScreenGrabber, error) {
 func (g *ScreenGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 	if g == nil || g.closed {
 		return nil, fmt.Errorf("winapi: ScreenGrabber is closed")
+	}
+	if g.hdr != nil {
+		out, err := g.hdr.GrabInto(dst)
+		if err == nil {
+			return out, nil
+		}
+		// Desktop mode switch / UAC / access-lost: gracefully fall back to GDI
+		// so an in-progress scrolling capture can keep running cleanly.
+		g.hdr.Close()
+		g.hdr = nil
+		if gdiErr := g.initGDI(); gdiErr != nil {
+			return nil, err
+		}
 	}
 	ret, _, err := procBitBlt.Call(
 		g.hdcMem,
@@ -152,12 +194,16 @@ func (g *ScreenGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 	return dst, nil
 }
 
-// Close releases all GDI handles held by the grabber.
+// Close releases all GDI and DXGI handles held by the grabber.
 func (g *ScreenGrabber) Close() {
 	if g == nil || g.closed {
 		return
 	}
 	g.closed = true
+	if g.hdr != nil {
+		g.hdr.Close()
+		g.hdr = nil
+	}
 	if g.hdcMem != 0 && g.oldObj != 0 {
 		procSelectObject.Call(g.hdcMem, g.oldObj)
 	}

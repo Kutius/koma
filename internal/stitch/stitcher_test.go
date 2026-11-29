@@ -352,3 +352,78 @@ func TestStitcherSubImageFrames(t *testing.T) {
 		t.Fatalf("SubImage TotalHeight = %d, want %d", st.TotalHeight(), wantH)
 	}
 }
+
+func TestStitcherStaticSidebarAndNestedScrollPane(t *testing.T) {
+	// Simulate an app window (Notion / VS Code / Slack / Docs) where the left 30%
+	// is a high-contrast static navigation sidebar and the right 70% scrolls.
+	const w, viewH, contentH = 800, 480, 1600
+	const sidebarW = 240
+	content := makeSyntheticPage(w-sidebarW, contentH)
+
+	makeFrame := func(off int) *image.RGBA {
+		f := image.NewRGBA(image.Rect(0, 0, w, viewH))
+		// Static high-contrast sidebar with nav items
+		for y := 0; y < viewH; y++ {
+			for x := 0; x < sidebarW; x++ {
+				bg := color.RGBA{26, 29, 36, 255}
+				if y%36 >= 10 && y%36 <= 20 && x >= 18 && x < sidebarW-28 && ((x+y/36*17)%11 < 7) {
+					bg = color.RGBA{185, 195, 215, 255}
+				}
+				if x == sidebarW-1 {
+					bg = color.RGBA{60, 66, 78, 255}
+				}
+				f.SetRGBA(x, y, bg)
+			}
+		}
+		// Scrollable main pane on the right
+		for y := 0; y < viewH; y++ {
+			srcRow := content.Pix[(off+y)*content.Stride : (off+y)*content.Stride+(w-sidebarW)*4]
+			dstRow := f.Pix[y*f.Stride+sidebarW*4 : y*f.Stride+w*4]
+			copy(dstRow, srcRow)
+		}
+		return f
+	}
+
+	st := New(makeFrame(0), DefaultMaxHeight)
+	for _, off := range []int{120, 250, 390, 520} {
+		res := st.Feed(makeFrame(off))
+		if res.Status != StatusStitched {
+			t.Fatalf("sidebar frame off=%d failed: %+v", off, res)
+		}
+	}
+	wantH := viewH + 520
+	if st.TotalHeight() != wantH {
+		t.Fatalf("sidebar TotalHeight = %d, want %d", st.TotalHeight(), wantH)
+	}
+}
+
+func TestStitcherSmoothSmallStepsOnSparseDarkPage(t *testing.T) {
+	// Sparse low-contrast dark page with smooth 12px incremental scrolls.
+	const w, viewH, contentH = 640, 400, 900
+	page := image.NewRGBA(image.Rect(0, 0, w, contentH))
+	for y := 0; y < contentH; y++ {
+		for x := 0; x < w; x++ {
+			c := color.RGBA{18, 18, 20, 255}
+			// Sparse muted lines every 44px with distinct horizontal patterns
+			if y%44 >= 16 && y%44 <= 22 && x >= 60 && x < 280+((y/44)*37)%180 {
+				if ((x + (y/44)*13) % 9) < 5 {
+					c = color.RGBA{72, 76, 86, 255}
+				}
+			}
+			page.SetRGBA(x, y, c)
+		}
+	}
+
+	st := New(sliceFrame(page, 0, viewH), DefaultMaxHeight)
+	off := 0
+	for step := 0; step < 12; step++ {
+		off += 12
+		res := st.Feed(sliceFrame(page, off, viewH))
+		if res.Status != StatusStitched || res.ShiftY != 12 {
+			t.Fatalf("smooth dark step %d (off=%d): got %+v, want ShiftY=12", step, off, res)
+		}
+	}
+	if st.TotalHeight() != viewH+off {
+		t.Fatalf("smooth dark TotalHeight = %d, want %d", st.TotalHeight(), viewH+off)
+	}
+}

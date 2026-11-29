@@ -165,6 +165,12 @@ func effectiveSDRWhiteNits(nits float32) float32 {
 //     hue-preserving MaxRGB soft shoulder above an adaptive knee (0.78..1.0),
 //     retaining smooth highlight roll-off without turning white UI pages gray.
 func ToneMapHDRToSDR(frame *HDRFrame) *image.RGBA {
+	return ToneMapHDRToSDRInto(frame, nil)
+}
+
+// ToneMapHDRToSDRInto converts frame into dst (reusing dst if its bounds match
+// frame.Width×frame.Height) for zero-allocation steady-state HDR scrolling capture.
+func ToneMapHDRToSDRInto(frame *HDRFrame, dst *image.RGBA) *image.RGBA {
 	if frame == nil || frame.Width <= 0 || frame.Height <= 0 {
 		return nil
 	}
@@ -231,7 +237,9 @@ func ToneMapHDRToSDR(frame *HDRFrame) *image.RGBA {
 		}
 	}
 
-	dst := image.NewRGBA(image.Rect(0, 0, frame.Width, frame.Height))
+	if dst == nil || dst.Bounds().Dx() != frame.Width || dst.Bounds().Dy() != frame.Height || dst.Bounds().Min != (image.Point{}) {
+		dst = image.NewRGBA(image.Rect(0, 0, frame.Width, frame.Height))
+	}
 	pix := dst.Pix
 	const lutScale = float32(len(linearToSRGB8LUT) - 1)
 	w, h := frame.Width, frame.Height
