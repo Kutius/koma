@@ -19,12 +19,13 @@ import (
 )
 
 type overlaySession struct {
-	app      *App
-	panes    []*overlayPane
-	windows  []winapi.WindowInfo
-	longMode bool
-	closedMu sync.Mutex
-	closed   bool
+	app       *App
+	panes     []*overlayPane
+	windows   []winapi.WindowInfo
+	longMode  bool
+	hoverPane *overlayPane
+	closedMu  sync.Mutex
+	closed    bool
 }
 
 type dragMode int
@@ -101,6 +102,8 @@ type overlayPane struct {
 	colorFmt      int
 	surfaceHandle ui.Handle
 	hadSnapTarget bool
+	lastViewW     float32
+	lastViewH     float32
 
 	// In-place QQ-style annotation state (monitor physical pixels)
 	activeTool      canvas.Tool
@@ -173,6 +176,7 @@ func (s *overlaySession) closeAll() {
 	panes := s.panes
 	s.panes = nil
 	s.windows = nil
+	s.hoverPane = nil
 	s.closedMu.Unlock()
 
 	s.app.clearOverlaySession(s)
@@ -186,6 +190,129 @@ func (s *overlaySession) closeAll() {
 	}
 	reclaimMemoryAsync()
 	s.app.scheduleTrayTrim()
+}
+
+func (s *overlaySession) isClosed() bool {
+	if s == nil {
+		return true
+	}
+	s.closedMu.Lock()
+	closed := s.closed
+	s.closedMu.Unlock()
+	return closed
+}
+
+// otherSelectionPane returns another monitor's overlay pane that currently owns
+// an active selection or drag operation, if any.
+func (s *overlaySession) otherSelectionPane(self *overlayPane) *overlayPane {
+	if s == nil {
+		return nil
+	}
+	for _, op := range s.panes {
+		if op != self && (op.hasSelection || op.dragMode != dragNone) {
+			return op
+		}
+	}
+	return nil
+}
+
+// activateHoverPane ensures only a single monitor displays a hover snap box,
+// loupe, or edge ruler at any moment, clearing stale hover visuals on all other
+// monitors and moving keyboard focus to the newly entered monitor.
+func (s *overlaySession) activateHoverPane(target *overlayPane) {
+	if s == nil || target == nil {
+		return
+	}
+	prev := s.hoverPane
+	s.hoverPane = target
+	for _, op := range s.panes {
+		if op == target {
+			continue
+		}
+		if op.clearHoverState() {
+			op.invalidateWin()
+		}
+	}
+	if prev != target && target.win != nil {
+		w := target.win
+		w.Update(func() {
+			if !s.isClosed() && s.hoverPane == target && target.win == w && !w.IsFocused() {
+				w.Focus()
+			}
+		})
+	}
+}
+
+// clearOtherSelections resets any confirmed/in-progress selection and hover
+// visuals on monitors other than keep, returning true if another monitor had an
+// active selection.
+func (s *overlaySession) clearOtherSelections(keep *overlayPane) bool {
+	if s == nil {
+		return false
+	}
+	cleared := false
+	for _, op := range s.panes {
+		if op == keep {
+			continue
+		}
+		changed := false
+		if op.hasSelection || op.dragMode != dragNone || op.textEditing {
+			op.resetSelection()
+			changed = true
+			cleared = true
+		}
+		if op.clearHoverState() {
+			changed = true
+		}
+		if changed {
+			op.invalidateWin()
+		}
+	}
+	return cleared
+}
+
+// syncPreSelectionPrefs propagates pre-selection toggles (snap, ruler, color
+// format) across all monitor panes so cross-monitor movement feels seamless.
+func (s *overlaySession) syncPreSelectionPrefs(from *overlayPane) {
+	if s == nil || from == nil {
+		return
+	}
+	for _, op := range s.panes {
+		if op == from {
+			continue
+		}
+		op.snapEnabled = from.snapEnabled
+		if !op.snapEnabled {
+			op.hoveredWinIdx = -1
+			op.hadSnapTarget = false
+		}
+		if op.rulerMode != from.rulerMode {
+			op.rulerMode = from.rulerMode
+			op.lastMeasurePxX = -1
+			op.lastMeasure = winapi.MeasureResult{}
+		}
+		op.colorFmt = from.colorFmt
+		if op == s.hoverPane {
+			op.invalidateWin()
+		}
+	}
+}
+
+func (p *overlayPane) invalidateWin() {
+	if p.win != nil {
+		p.win.Invalidate()
+	}
+}
+
+func (p *overlayPane) clearHoverState() bool {
+	changed := p.mouseInside || p.hoveredWinIdx >= 0 || p.hadSnapTarget || p.lastMeasure.Valid
+	p.mouseInside = false
+	p.hoveredWinIdx = -1
+	p.hadSnapTarget = false
+	p.lastMeasure = winapi.MeasureResult{}
+	p.lastMeasurePxX = -1
+	p.lastMeasurePxY = -1
+	return changed
 }
 
 type pendingRedactOutcome struct {
@@ -305,6 +432,7 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, longMode bool) {
 		for _, p := range session.panes {
 			b := p.display.Bounds
 			if cur.X >= b.X && cur.X < b.X+b.Width && cur.Y >= b.Y && cur.Y < b.Y+b.Height {
+				session.hoverPane = p
 				if p.win != nil {
 					p.win.Focus()
 				}
@@ -546,29 +674,48 @@ func matchDisplaysToCaptures(displays []mygo.Display, captures []winapi.MonitorC
 	pairs := make([]displayCapturePair, 0, len(displays))
 	for _, d := range displays {
 		bestIdx := -1
-		bestScore := math.MaxFloat64
-		for i, c := range captures {
-			if used[i] {
-				continue
+		// Prefer exact OS HMONITOR handle or device name match (immune to mixed-DPI layout shifts).
+		if d.ID != 0 {
+			for i, c := range captures {
+				if !used[i] && c.Monitor.Handle != 0 && int64(c.Monitor.Handle) == d.ID {
+					bestIdx = i
+					break
+				}
 			}
-			expX := float64(c.Monitor.Bounds.Min.X) * 96.0 / float64(minDPI)
-			expY := float64(c.Monitor.Bounds.Min.Y) * 96.0 / float64(minDPI)
-			dpi := float64(c.Monitor.DPI)
-			if dpi <= 0 {
-				dpi = 96
+		}
+		if bestIdx < 0 && d.Label != "" {
+			for i, c := range captures {
+				if !used[i] && c.Monitor.DeviceName != "" && strings.EqualFold(d.Label, c.Monitor.DeviceName) {
+					bestIdx = i
+					break
+				}
 			}
-			expW := float64(c.Monitor.Bounds.Dx()) * 96.0 / dpi
-			expH := float64(c.Monitor.Bounds.Dy()) * 96.0 / dpi
-			score := math.Abs(expX-float64(d.Bounds.X)) +
-				math.Abs(expY-float64(d.Bounds.Y)) +
-				math.Abs(expW-float64(d.Bounds.Width)) +
-				math.Abs(expH-float64(d.Bounds.Height))
-			if d.Primary != c.Monitor.Primary {
-				score += 500
-			}
-			if score < bestScore {
-				bestScore = score
-				bestIdx = i
+		}
+		if bestIdx < 0 {
+			bestScore := math.MaxFloat64
+			for i, c := range captures {
+				if used[i] {
+					continue
+				}
+				expX := float64(c.Monitor.Bounds.Min.X) * 96.0 / float64(minDPI)
+				expY := float64(c.Monitor.Bounds.Min.Y) * 96.0 / float64(minDPI)
+				dpi := float64(c.Monitor.DPI)
+				if dpi <= 0 {
+					dpi = 96
+				}
+				expW := float64(c.Monitor.Bounds.Dx()) * 96.0 / dpi
+				expH := float64(c.Monitor.Bounds.Dy()) * 96.0 / dpi
+				score := math.Abs(expX-float64(d.Bounds.X)) +
+					math.Abs(expY-float64(d.Bounds.Y)) +
+					math.Abs(expW-float64(d.Bounds.Width)) +
+					math.Abs(expH-float64(d.Bounds.Height))
+				if d.Primary != c.Monitor.Primary {
+					score += 500
+				}
+				if score < bestScore {
+					bestScore = score
+					bestIdx = i
+				}
 			}
 		}
 		if bestIdx >= 0 {
@@ -1433,7 +1580,10 @@ func (p *overlayPane) view(c *ui.Context) {
 	}
 	c.SetTheme(ui.DarkTheme())
 	viewW, viewH := c.Size()
+	p.lastViewW, p.lastViewH = viewW, viewH
 	p.drainPendingRedact()
+
+	otherHasSelection := p.session != nil && p.session.otherSelectionPane(p) != nil
 
 	// Keyboard shortcuts (instant, zero animation delay)
 	if c.Shortcut(0, ui.KeyEscape) {
@@ -1444,28 +1594,46 @@ func (p *overlayPane) view(c *ui.Context) {
 		p.session.closeAll()
 		return
 	}
-	if !p.hasSelection {
+	if !p.hasSelection && !otherHasSelection {
 		if c.Shortcut(0, ui.KeySpace) {
 			p.snapEnabled = !p.snapEnabled
+			if !p.snapEnabled {
+				p.hoveredWinIdx = -1
+				p.hadSnapTarget = false
+			}
+			p.session.syncPreSelectionPrefs(p)
 		}
 		if c.Shortcut(0, ui.KeyTab) {
 			p.colorFmt = (p.colorFmt + 1) % 3
+			p.session.syncPreSelectionPrefs(p)
 		}
 		if c.Shortcut(0, ui.KeyM) {
 			p.rulerMode = !p.rulerMode
 			p.lastMeasurePxX = -1
+			p.lastMeasure = winapi.MeasureResult{}
+			p.session.syncPreSelectionPrefs(p)
 		}
-		if c.Shortcut(0, ui.KeyC) && p.mouseInside {
-			px, py := p.dipToPx(p.mouseX, p.mouseY, viewW, viewH)
-			if r, g, b, ok := winapi.ColorAt(p.capture.Image, px, py); ok {
-				colStr := FormatPickedColor(r, g, b, p.colorFmt)
-				mygo.Clipboard.WriteText(colStr)
-				p.session.app.NotifyToast("已复制色号 " + colStr)
-				p.session.closeAll()
-				return
+		if c.Shortcut(0, ui.KeyC) {
+			target := p
+			if !target.mouseInside && p.session != nil && p.session.hoverPane != nil && p.session.hoverPane.mouseInside {
+				target = p.session.hoverPane
+			}
+			if target.mouseInside && target.capture.Image != nil {
+				tw, th := target.lastViewW, target.lastViewH
+				if tw <= 0 || th <= 0 {
+					tw, th = viewW, viewH
+				}
+				px, py := target.dipToPx(target.mouseX, target.mouseY, tw, th)
+				if r, g, b, ok := winapi.ColorAt(target.capture.Image, px, py); ok {
+					colStr := FormatPickedColor(r, g, b, target.colorFmt)
+					mygo.Clipboard.WriteText(colStr)
+					p.session.app.NotifyToast("已复制色号 " + colStr)
+					p.session.closeAll()
+					return
+				}
 			}
 		}
-	} else {
+	} else if p.hasSelection {
 		if c.Shortcut(0, ui.KeyEnter) && !c.FocusTakesText() {
 			p.commitCopy(viewW, viewH)
 			return
@@ -1662,14 +1830,18 @@ func (p *overlayPane) view(c *ui.Context) {
 	// `surface` (which calls HandleInput) and `renderQQGlassToolbar` are SIBLINGS
 	// inside the root container! That way clicking ANY button on the QQ toolbar is
 	// never intercepted or reset by `surface.HandleInput` on pointer-down!
-	ui.Box(c).Fill().Children(func() {
+	root := ui.Box(c.Key("overlay-root")).Fill()
+	if !root.Hovered() && p.mouseInside && p.dragMode == dragNone && !p.drawing && !p.movingAnn && !p.textEditing {
+		p.clearHoverState()
+	}
+	root.Children(func() {
 		surface := ui.Box(c.Key("overlay-surface")).Absolute().Fill().Focusable().Bind(&p.surfaceHandle).Cursor(cur)
-		if !p.hasSelection && !p.textEditing && !p.surfaceHandle.Focused(c) {
+		if !p.hasSelection && !otherHasSelection && !p.textEditing && !p.surfaceHandle.Focused(c) {
 			p.surfaceHandle.Focus(c)
 		}
 
 		var snapGoalX0, snapGoalY0, snapGoalX1, snapGoalY1 float32
-		hasSnapTarget := !p.hasSelection && p.dragMode == dragNone && p.snapEnabled && p.hoveredWinIdx >= 0 && p.hoveredWinIdx < len(p.localWins)
+		hasSnapTarget := !p.hasSelection && !otherHasSelection && p.dragMode == dragNone && p.snapEnabled && p.mouseInside && p.hoveredWinIdx >= 0 && p.hoveredWinIdx < len(p.localWins)
 		if hasSnapTarget {
 			lw := p.localWins[p.hoveredWinIdx]
 			snapGoalX0, snapGoalY0, snapGoalX1, snapGoalY1 = lw.x0, lw.y0, lw.x1, lw.y1
@@ -1695,15 +1867,23 @@ func (p *overlayPane) view(c *ui.Context) {
 		surface.HandleInput(func(ev ui.InputEvent) bool {
 			switch ev.Kind {
 			case ui.InputKeyDown:
-				if !p.hasSelection && !ev.Repeat && (ev.Code == ui.CodeShiftLeft || ev.Code == ui.CodeShiftRight) {
+				if !p.hasSelection && !otherHasSelection && !ev.Repeat && (ev.Code == ui.CodeShiftLeft || ev.Code == ui.CodeShiftRight) {
 					p.colorFmt = (p.colorFmt + 1) % 3
+					p.session.syncPreSelectionPrefs(p)
 					return true
 				}
 				return false
 
 			case ui.InputPointerMove:
 				p.mouseX, p.mouseY = ev.X, ev.Y
+				if p.session != nil && p.session.otherSelectionPane(p) != nil {
+					p.clearHoverState()
+					return true
+				}
 				p.mouseInside = true
+				if p.session != nil && !p.hasSelection && p.dragMode == dragNone {
+					p.session.activateHoverPane(p)
+				}
 
 				if p.movingAnn && p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
 					px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
@@ -1840,6 +2020,24 @@ func (p *overlayPane) view(c *ui.Context) {
 					}
 					if p.hasSelection {
 						p.resetSelection()
+						p.mouseX, p.mouseY = ev.X, ev.Y
+						p.mouseInside = true
+						p.hadSnapTarget = false
+						if p.snapEnabled {
+							p.hoveredWinIdx = p.findHoveredWindow(ev.X, ev.Y)
+						} else {
+							p.hoveredWinIdx = -1
+						}
+					} else if p.session != nil && p.session.clearOtherSelections(p) {
+						p.session.activateHoverPane(p)
+						p.mouseX, p.mouseY = ev.X, ev.Y
+						p.mouseInside = true
+						p.hadSnapTarget = false
+						if p.snapEnabled {
+							p.hoveredWinIdx = p.findHoveredWindow(ev.X, ev.Y)
+						} else {
+							p.hoveredWinIdx = -1
+						}
 					} else {
 						p.session.closeAll()
 					}
@@ -1847,6 +2045,11 @@ func (p *overlayPane) view(c *ui.Context) {
 				}
 				if ev.Button != 0 {
 					return false
+				}
+				hadOtherSel := false
+				if p.session != nil {
+					hadOtherSel = p.session.clearOtherSelections(p)
+					p.session.activateHoverPane(p)
 				}
 				p.mouseX, p.mouseY = ev.X, ev.Y
 				p.mouseInside = true
@@ -2021,7 +2224,12 @@ func (p *overlayPane) view(c *ui.Context) {
 					}
 				}
 
+				hadSel := p.hasSelection || hadOtherSel
 				p.resetSelection()
+				if hadSel {
+					p.hoveredWinIdx = -1
+					p.hadSnapTarget = false
+				}
 				p.dragMode = dragCreate
 				p.dragStartX, p.dragStartY = ev.X, ev.Y
 				p.selX0, p.selY0 = ev.X, ev.Y
@@ -2273,7 +2481,7 @@ func (p *overlayPane) view(c *ui.Context) {
 				pt.Fill(r, veil, 0)
 			}
 
-			if p.rulerMode && !p.hasSelection && p.mouseInside && p.lastMeasure.Valid {
+			if p.rulerMode && !p.hasSelection && !otherHasSelection && p.mouseInside && p.lastMeasure.Valid {
 				m := p.lastMeasure
 				iw := float32(p.capture.Image.Bounds().Dx())
 				ih := float32(p.capture.Image.Bounds().Dy())
@@ -2297,7 +2505,7 @@ func (p *overlayPane) view(c *ui.Context) {
 				pt.RichText(mpill.X+9, mpill.Y+5, 0, mspan)
 			}
 
-			if p.mouseInside && (!p.hasSelection || p.dragMode != dragNone) {
+			if p.mouseInside && !otherHasSelection && (!p.hasSelection || p.dragMode != dragNone) {
 				if p.dragMode == dragNone && !p.snapEnabled {
 					guide := ui.RGBA(255, 255, 255, 0.35)
 					pt.Line(0, p.mouseY, r.W, p.mouseY, 1, guide)
