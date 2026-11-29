@@ -88,8 +88,10 @@ type scrollSession struct {
 	previewBmp    *ui.Bitmap
 	previewBmpVer uint64
 
-	// Signals worker goroutine immediately when user wheels inside previewWin
+	// Signals worker goroutine immediately when user wheels inside previewWin or resets
 	previewReqCh chan struct{}
+	resetReqCh   chan struct{}
+	loopRunning  bool
 	stopOnce     sync.Once
 	stopCh       chan struct{}
 }
@@ -111,7 +113,7 @@ func (a *App) StartScrollCapture(params ScrollCaptureParams) {
 	first := params.FirstFrame
 	if first == nil {
 		var err error
-		first, err = winapi.CaptureRect(params.PhysRect)
+		first, err = winapi.CaptureRectAuto(params.PhysRect)
 		if err != nil || first == nil {
 			a.NotifyToast("无法启动长截图")
 			return
@@ -266,6 +268,7 @@ func newScrollSession(a *App, params ScrollCaptureParams, first *image.RGBA) *sc
 		previewVer:        1,
 		previewTargetH:    targetH,
 		previewReqCh:      make(chan struct{}, 1),
+		resetReqCh:        make(chan struct{}, 1),
 		stopCh:            make(chan struct{}),
 	}
 }
@@ -416,8 +419,31 @@ func (s *scrollSession) toggleAutoScroll() {
 }
 
 func (s *scrollSession) resetStitch() {
-	fresh, err := winapi.CaptureRect(s.physRect)
+	s.uiMu.Lock()
+	if s.closed {
+		s.uiMu.Unlock()
+		return
+	}
+	running := s.loopRunning
+	s.uiMu.Unlock()
+
+	if running {
+		select {
+		case s.resetReqCh <- struct{}{}:
+		default:
+		}
+		return
+	}
+
+	fresh, err := winapi.CaptureRectAuto(s.physRect)
 	if err != nil || fresh == nil {
+		return
+	}
+	s.applyResetFrame(fresh)
+}
+
+func (s *scrollSession) applyResetFrame(fresh *image.RGBA) {
+	if fresh == nil {
 		return
 	}
 	s.stitchMu.Lock()
@@ -541,10 +567,17 @@ func (s *scrollSession) captureLoop() {
 	}
 	defer grabber.Close()
 
-	var frameBuf *image.RGBA
 	s.uiMu.Lock()
+	s.loopRunning = true
 	previewH := max(120, s.previewTargetH)
 	s.uiMu.Unlock()
+	defer func() {
+		s.uiMu.Lock()
+		s.loopRunning = false
+		s.uiMu.Unlock()
+	}()
+
+	var frameBuf *image.RGBA
 	previewWork := image.NewRGBA(image.Rect(0, 0, 204, previewH))
 
 	ticker := time.NewTicker(40 * time.Millisecond)
@@ -610,6 +643,15 @@ func (s *scrollSession) captureLoop() {
 
 		case <-s.previewReqCh:
 			renderPreviewToUI()
+
+		case <-s.resetReqCh:
+			grabber.ResetSessionPeak()
+			frameBuf, err = grabber.GrabInto(frameBuf)
+			if err == nil && frameBuf != nil {
+				s.applyResetFrame(frameBuf)
+				autoNoMove = 0
+				hadSentCursor = false
+			}
 
 		case now := <-ticker.C:
 			escDown := winapi.IsEscapePressed()

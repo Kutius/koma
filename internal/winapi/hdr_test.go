@@ -248,6 +248,31 @@ func TestToneMapHDRToSDRIntoReusesBufferExactMatch(t *testing.T) {
 	}
 }
 
+func TestToneMapHDRToSDRWithFixedPeakPreventsWhitePumpingAndSubImageDst(t *testing.T) {
+	// Frame with SDR white (1.0 normalized) + a bright 4x HDR highlight entering the viewport.
+	// With fixedPeak=1.0 (locked from an SDR-start scroll session), SDR whites stay exact 255
+	// instead of pumping down to ~243.
+	frame := makeSyntheticHDRFrame(64, 32, 240.0, func(x, y int) (float32, float32, float32) {
+		sdrWhite := float32(240.0 / 80.0) // 3.0 in scRGB = 1.0 normalized SDR white
+		if x >= 32 {
+			return sdrWhite * 4.0, sdrWhite * 4.0, sdrWhite * 4.0
+		}
+		return sdrWhite, sdrWhite, sdrWhite
+	})
+	// Pass a non-packed SubImage anchored at (0,0) to verify ToneMapHDRToSDRWithPeakInto
+	// allocates a clean packed buffer instead of writing past row stride.
+	parent := image.NewRGBA(image.Rect(0, 0, 128, 64))
+	sub := parent.SubImage(image.Rect(0, 0, 64, 32)).(*image.RGBA)
+	out := ToneMapHDRToSDRWithPeakInto(frame, sub, 1.0)
+	if out == sub {
+		t.Fatalf("expected non-packed SubImage dst not to be reused directly")
+	}
+	c := out.RGBAAt(4, 4)
+	if c.R != 255 || c.G != 255 || c.B != 255 {
+		t.Fatalf("expected locked fixedPeak=1.0 to keep SDR white at 255, got %+v", c)
+	}
+}
+
 func BenchmarkToneMapHDRToSDR_4K(b *testing.B) {
 	frame := makeSyntheticHDRFrame(3840, 2160, 240.0, func(x, y int) (float32, float32, float32) {
 		v := float32((x+y)&0xFF) / 255.0 * 6.0 // mixed SDR + 480-nit HDR highlights

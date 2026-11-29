@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,7 +15,13 @@ import (
 	"koma/internal/canvas"
 )
 
-const persistedHistoryVersion = 1
+const (
+	persistedHistoryVersion = 1
+	maxHistoryIndexBytes    = 1 << 20        // 1 MiB safety ceiling for index.json
+	maxSingleHistoryFile    = maxHistoryBytes * 2
+)
+
+var pngMagicPrefix = []byte{0x89, 'P', 'N', 'G'}
 
 type persistedHistoryItem struct {
 	ID         int       `json:"id"`
@@ -40,21 +47,16 @@ func (a *App) PersistHistory() bool {
 }
 
 // SetPersistHistory toggles optional on-disk screenshot history persistence.
-// Enabling it immediately syncs current in-memory captures (within budget);
-// disabling it immediately removes cached history files from disk while keeping
-// current session captures in memory.
+// Enabling it schedules syncing current in-memory captures (within budget) off
+// the UI thread; disabling it immediately schedules purging cached history files
+// from disk while preserving current session captures in memory.
 func (a *App) SetPersistHistory(on bool) {
 	a.mu.Lock()
-	prev := a.persistHistory
 	a.persistHistory = on
 	a.mu.Unlock()
 
 	_ = a.SaveSettings()
-	if on {
-		a.syncPersistedHistory()
-	} else if prev {
-		a.purgePersistedHistory()
-	}
+	a.scheduleHistoryDiskSync()
 }
 
 // SetHistoryDataDir overrides where optional persisted history PNGs are stored (used by tests).
@@ -70,8 +72,12 @@ func (a *App) HistoryDataDir() string {
 	dir := a.historyDataDir
 	settingsPath := a.settingsPath
 	a.mu.Unlock()
-	if dir != "" {
-		return dir
+	return resolveHistoryDataDir(dir, settingsPath)
+}
+
+func resolveHistoryDataDir(overrideDir, settingsPath string) string {
+	if overrideDir != "" {
+		return overrideDir
 	}
 	if settingsPath != "" {
 		return filepath.Join(filepath.Dir(settingsPath), "history")
@@ -83,6 +89,95 @@ func (a *App) HistoryDataDir() string {
 		return filepath.Join(cfgDir, "Koma", "history")
 	}
 	return filepath.Join(os.TempDir(), "koma-history")
+}
+
+// scheduleHistoryDiskSync coalesces and serializes all history disk sync/purge
+// work onto a self-terminating background worker so UI actions never block on
+// multi-megabyte disk I/O and idle tray state retains zero extra goroutines.
+func (a *App) scheduleHistoryDiskSync() {
+	a.historyIOStateMu.Lock()
+	a.historyIOPending = true
+	if !a.historyIORunning {
+		a.historyIORunning = true
+		a.historyIODone = make(chan struct{})
+		go a.runHistoryDiskWorker()
+	}
+	a.historyIOStateMu.Unlock()
+}
+
+// WaitHistoryIO blocks until all queued history disk sync or purge work finishes.
+// Called during clean application exit and in deterministic persistence tests.
+func (a *App) WaitHistoryIO() {
+	for {
+		a.historyIOStateMu.Lock()
+		running := a.historyIORunning
+		done := a.historyIODone
+		a.historyIOStateMu.Unlock()
+		if !running || done == nil {
+			return
+		}
+		<-done
+	}
+}
+
+func (a *App) runHistoryDiskWorker() {
+	for {
+		a.historyIOStateMu.Lock()
+		if !a.historyIOPending {
+			a.historyIORunning = false
+			done := a.historyIODone
+			a.historyIODone = nil
+			a.historyIOStateMu.Unlock()
+			if done != nil {
+				close(done)
+			}
+			return
+		}
+		a.historyIOPending = false
+		a.historyIOStateMu.Unlock()
+
+		a.executeHistoryDiskPass()
+	}
+}
+
+// executeHistoryDiskPass acquires historyIOMu BEFORE reading a.mu (matching
+// LoadPersistedHistory's lock order) so a delayed capture can never resurrect
+// files after SetPersistHistory(false) or overwrite a newer delete with a stale snapshot.
+func (a *App) executeHistoryDiskPass() {
+	a.historyIOMu.Lock()
+	defer a.historyIOMu.Unlock()
+
+	a.mu.Lock()
+	enabled := a.persistHistory
+	nextID := a.nextHistoryID
+	overrideDir := a.historyDataDir
+	settingsPath := a.settingsPath
+	var snap []historyPersistSnapshot
+	if enabled {
+		snap = make([]historyPersistSnapshot, len(a.history))
+		for i, h := range a.history {
+			snap[i] = historyPersistSnapshot{
+				id:         h.ID,
+				title:      h.Title,
+				capturedAt: h.CapturedAt,
+				width:      h.Width,
+				height:     h.Height,
+				png:        h.PNG,
+				persisted:  h.persisted,
+			}
+		}
+	}
+	a.mu.Unlock()
+
+	dir := resolveHistoryDataDir(overrideDir, settingsPath)
+	if dir == "" {
+		return
+	}
+	if !enabled {
+		a.purgePersistedHistoryLocked(dir, overrideDir != "")
+		return
+	}
+	a.syncPersistedHistoryLocked(dir, nextID, snap)
 }
 
 // LoadPersistedHistory restores compressed PNG history entries from disk when
@@ -100,11 +195,20 @@ func (a *App) LoadPersistedHistory() error {
 	a.historyIOMu.Lock()
 	defer a.historyIOMu.Unlock()
 
-	raw, err := os.ReadFile(filepath.Join(dir, "index.json"))
+	indexPath := filepath.Join(dir, "index.json")
+	idxInfo, err := os.Lstat(indexPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
+		return err
+	}
+	if !idxInfo.Mode().IsRegular() || idxInfo.Size() <= 0 || idxInfo.Size() > maxHistoryIndexBytes {
+		return fmt.Errorf("history index invalid or oversized")
+	}
+
+	raw, err := os.ReadFile(indexPath)
+	if err != nil {
 		return err
 	}
 	var idx persistedHistoryIndex
@@ -113,22 +217,40 @@ func (a *App) LoadPersistedHistory() error {
 	}
 
 	entries := make([]HistoryEntry, 0, min(len(idx.Items), maxHistoryEntries))
+	seenIDs := make(map[int]struct{}, min(len(idx.Items), maxHistoryEntries))
 	totalBytes := 0
 	maxID := idx.NextID
 	for _, it := range idx.Items {
 		if len(entries) >= maxHistoryEntries {
 			break
 		}
-		if it.ID <= 0 || it.File == "" || filepath.Base(it.File) != it.File {
+		if it.ID <= 0 {
 			continue
 		}
-		pngBytes, err := os.ReadFile(filepath.Join(dir, it.File))
-		if err != nil || len(pngBytes) == 0 {
+		if _, dup := seenIDs[it.ID]; dup {
+			continue
+		}
+		// Strict canonical filename check blocks traversal, index.json, ADS, and DOS device names.
+		expectedFile := fmt.Sprintf("capture_%d.png", it.ID)
+		if it.File != expectedFile {
+			continue
+		}
+		fullPath := filepath.Join(dir, expectedFile)
+		info, err := os.Lstat(fullPath)
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSingleHistoryFile {
+			continue
+		}
+		if len(entries) > 0 && totalBytes+int(info.Size()) > maxHistoryBytes {
+			break
+		}
+		pngBytes, err := os.ReadFile(fullPath)
+		if err != nil || len(pngBytes) < len(pngMagicPrefix) || !bytes.HasPrefix(pngBytes, pngMagicPrefix) {
 			continue
 		}
 		if len(entries) > 0 && totalBytes+len(pngBytes) > maxHistoryBytes {
 			break
 		}
+		seenIDs[it.ID] = struct{}{}
 		totalBytes += len(pngBytes)
 		if it.ID > maxID {
 			maxID = it.ID
@@ -140,6 +262,7 @@ func (a *App) LoadPersistedHistory() error {
 			PNG:        pngBytes,
 			Width:      it.Width,
 			Height:     it.Height,
+			persisted:  true,
 		})
 	}
 
@@ -153,8 +276,65 @@ func (a *App) LoadPersistedHistory() error {
 	return nil
 }
 
-// EnsureHistoryThumb lazily builds and caches the small preview thumbnail bitmap
-// for a history entry loaded from disk without decoding on cold tray startup.
+// RequestHistoryThumb schedules non-blocking, concurrency-bounded background
+// decoding of a lazily restored history thumbnail and notifies Studio when ready.
+// Undecodable entries are marked failed once so View() never loops on corrupt PNGs.
+func (a *App) RequestHistoryThumb(id int) {
+	a.mu.Lock()
+	var pngBytes []byte
+	found := false
+	for i := range a.history {
+		if a.history[i].ID == id {
+			if a.history[i].Thumb != nil || a.history[i].thumbFailed || a.history[i].thumbLoading || len(a.history[i].PNG) == 0 {
+				a.mu.Unlock()
+				return
+			}
+			a.history[i].thumbLoading = true
+			pngBytes = a.history[i].PNG
+			found = true
+			break
+		}
+	}
+	sem := a.thumbSem
+	a.mu.Unlock()
+
+	if !found {
+		return
+	}
+
+	go func() {
+		if sem != nil {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+		}
+		bmp := buildHistoryThumbBitmap(pngBytes)
+
+		a.mu.Lock()
+		for i := range a.history {
+			if a.history[i].ID == id {
+				a.history[i].thumbLoading = false
+				if bmp != nil {
+					if a.history[i].Thumb == nil {
+						a.history[i].Thumb = bmp
+					}
+				} else {
+					a.history[i].thumbFailed = true
+				}
+				break
+			}
+		}
+		w := a.editorWin
+		a.mu.Unlock()
+
+		if bmp != nil && w != nil {
+			w.Update(func() {})
+		}
+	}()
+}
+
+// EnsureHistoryThumb synchronously builds and caches the preview thumbnail bitmap
+// for a history entry (primarily for deterministic callers and tests). Entries
+// whose PNG bytes cannot be decoded are marked failed so repeated calls never retry.
 func (a *App) EnsureHistoryThumb(id int) *ui.Bitmap {
 	a.mu.Lock()
 	var pngBytes []byte
@@ -165,6 +345,10 @@ func (a *App) EnsureHistoryThumb(id int) *ui.Bitmap {
 				a.mu.Unlock()
 				return bmp
 			}
+			if h.thumbFailed || len(h.PNG) == 0 {
+				a.mu.Unlock()
+				return nil
+			}
 			pngBytes = h.PNG
 			break
 		}
@@ -174,29 +358,38 @@ func (a *App) EnsureHistoryThumb(id int) *ui.Bitmap {
 	if len(pngBytes) == 0 {
 		return nil
 	}
-	img := decodeImageRGBA(pngBytes)
-	if img == nil {
-		return nil
-	}
-	thumbRGBA := canvas.MakeThumbnail(img, 240, 150)
-	if thumbRGBA == nil {
-		return nil
-	}
-	bmp := ui.NewBitmap(thumbRGBA)
+	bmp := buildHistoryThumbBitmap(pngBytes)
 
 	a.mu.Lock()
 	for i := range a.history {
 		if a.history[i].ID == id {
-			if a.history[i].Thumb == nil {
-				a.history[i].Thumb = bmp
+			if bmp != nil {
+				if a.history[i].Thumb == nil {
+					a.history[i].Thumb = bmp
+				} else {
+					bmp = a.history[i].Thumb
+				}
 			} else {
-				bmp = a.history[i].Thumb
+				a.history[i].thumbFailed = true
 			}
 			break
 		}
 	}
 	a.mu.Unlock()
 	return bmp
+}
+
+func buildHistoryThumbBitmap(pngBytes []byte) *ui.Bitmap {
+	img := decodeImageRGBA(pngBytes)
+	if img == nil {
+		return nil
+	}
+	thumbRGBA := canvas.MakeThumbnail(img, 240, 150)
+	img = nil
+	if thumbRGBA == nil {
+		return nil
+	}
+	return ui.NewBitmap(thumbRGBA)
 }
 
 type historyPersistSnapshot struct {
@@ -206,40 +399,11 @@ type historyPersistSnapshot struct {
 	width      int
 	height     int
 	png        []byte
+	persisted  bool
 }
 
-func (a *App) syncPersistedHistory() {
-	a.mu.Lock()
-	enabled := a.persistHistory
-	nextID := a.nextHistoryID
-	var snap []historyPersistSnapshot
-	if enabled {
-		snap = make([]historyPersistSnapshot, len(a.history))
-		for i, h := range a.history {
-			snap[i] = historyPersistSnapshot{
-				id:         h.ID,
-				title:      h.Title,
-				capturedAt: h.CapturedAt,
-				width:      h.Width,
-				height:     h.Height,
-				png:        h.PNG,
-			}
-		}
-	}
-	a.mu.Unlock()
-
-	if !enabled {
-		return
-	}
-	dir := a.HistoryDataDir()
-	if dir == "" {
-		return
-	}
-
-	a.historyIOMu.Lock()
-	defer a.historyIOMu.Unlock()
-
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+func (a *App) syncPersistedHistoryLocked(dir string, nextID int, snap []historyPersistSnapshot) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
 
@@ -251,6 +415,7 @@ func (a *App) syncPersistedHistory() {
 		Items:   make([]persistedHistoryItem, 0, len(snap)),
 	}
 
+	persistedIDs := make([]int, 0, len(snap))
 	totalBytes := 0
 	for _, s := range snap {
 		if len(idx.Items) >= maxHistoryEntries || len(s.png) == 0 {
@@ -261,10 +426,17 @@ func (a *App) syncPersistedHistory() {
 		}
 		fileName := fmt.Sprintf("capture_%d.png", s.id)
 		fullPath := filepath.Join(dir, fileName)
-		if info, err := os.Stat(fullPath); err != nil || info.Size() != int64(len(s.png)) {
+		needWrite := !s.persisted
+		if !needWrite {
+			if info, err := os.Lstat(fullPath); err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(s.png)) {
+				needWrite = true
+			}
+		}
+		if needWrite {
 			if err := writeFileAtomic(fullPath, s.png); err != nil {
 				continue
 			}
+			persistedIDs = append(persistedIDs, s.id)
 		}
 		totalBytes += len(s.png)
 		keepFiles[fileName] = struct{}{}
@@ -282,6 +454,20 @@ func (a *App) syncPersistedHistory() {
 		_ = writeFileAtomic(filepath.Join(dir, "index.json"), data)
 	}
 
+	if len(persistedIDs) > 0 {
+		idSet := make(map[int]struct{}, len(persistedIDs))
+		for _, id := range persistedIDs {
+			idSet[id] = struct{}{}
+		}
+		a.mu.Lock()
+		for i := range a.history {
+			if _, ok := idSet[a.history[i].ID]; ok {
+				a.history[i].persisted = true
+			}
+		}
+		a.mu.Unlock()
+	}
+
 	// Prune evicted, deleted, or orphaned PNG files so disk usage never exceeds quota.
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, de := range entries {
@@ -296,23 +482,44 @@ func (a *App) syncPersistedHistory() {
 	}
 }
 
-func (a *App) purgePersistedHistory() {
-	dir := a.HistoryDataDir()
-	if dir == "" {
+func (a *App) purgePersistedHistoryLocked(dir string, isOverride bool) {
+	clean := filepath.Clean(dir)
+	if clean == "" || clean == "." || clean == string(filepath.Separator) {
 		return
 	}
-	a.historyIOMu.Lock()
-	defer a.historyIOMu.Unlock()
-	_ = os.RemoveAll(dir)
+	base := filepath.Base(clean)
+	if !isOverride && base != "history" && base != "koma-history" {
+		return
+	}
+	_ = os.RemoveAll(clean)
+
+	// Mark in-memory entries unpersisted so re-enabling later writes fresh files cleanly.
+	a.mu.Lock()
+	for i := range a.history {
+		a.history[i].persisted = false
+	}
+	a.mu.Unlock()
 }
 
 func writeFileAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".koma-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_ = f.Chmod(0o600)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		// Windows os.Rename fails if target already exists on older Go/FS paths; replace cleanly.
+		// Windows os.Rename may fail if target already exists on older FS paths; replace cleanly.
 		_ = os.Remove(path)
 		if err2 := os.Rename(tmp, path); err2 != nil {
 			_ = os.Remove(tmp)

@@ -206,14 +206,14 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 					glasswork.ApplyLiquidButton(card, glasswork.CardHoverOpts())
 					card.Children(func() {
 						thumb := it.Thumb
-						if thumb == nil {
-							thumb = e.app.EnsureHistoryThumb(it.ID)
+						if thumb == nil && !it.thumbFailed {
+							e.app.RequestHistoryThumb(it.ID)
 						}
-						if thumb != nil {
-							ui.Box(c).Height(84).Radius(10).Background(tk.canvasBg).Center().Children(func() {
+						ui.Box(c).Height(84).Radius(10).Background(tk.canvasBg).Center().Children(func() {
+							if thumb != nil {
 								ui.Image(c, thumb).Fill().Fit(ui.Contain).Radius(10)
-							})
-						}
+							}
+						})
 					})
 					if card.Clicked() {
 						if img := it.DecodeImage(); img != nil {
@@ -793,14 +793,14 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 				glasswork.ApplyLiquidButton(card, glasswork.CardHoverOpts())
 				card.Children(func() {
 					thumb := it.Thumb
-					if thumb == nil {
-						thumb = e.app.EnsureHistoryThumb(it.ID)
+					if thumb == nil && !it.thumbFailed {
+						e.app.RequestHistoryThumb(it.ID)
 					}
-					if thumb != nil {
-						ui.Box(c).Height(96).Radius(8).Background(tk.canvasBg).Center().Children(func() {
+					ui.Box(c).Height(96).Radius(8).Background(tk.canvasBg).Center().Children(func() {
+						if thumb != nil {
 							ui.Image(c, thumb).Fill().Fit(ui.Contain).Radius(8)
-						})
-					}
+						}
+					})
 					ui.Row(c).Padding(0, 3, 0, 3).AlignItems(ui.Center).Gap(4).Children(func() {
 						ui.Textf(c, "%d×%d · %s", it.Width, it.Height, it.CapturedAt.Format("15:04")).
 							FontSize(10.5).TextColor(tk.textSecondary).Grow(1)

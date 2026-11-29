@@ -3,6 +3,7 @@
 package winapi
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"unsafe"
@@ -147,8 +148,31 @@ func (g *ScreenGrabber) initGDI() error {
 	return nil
 }
 
+// CaptureRectAuto captures rect using HDR-aware DXGI tone mapping when rect lies
+// on an active Windows HDR monitor, and fast GDI BitBlt on SDR monitors or fallback.
+func CaptureRectAuto(rect image.Rectangle) (*image.RGBA, error) {
+	g, err := NewScreenGrabber(rect)
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	img, err := g.GrabInto(nil)
+	if err != nil {
+		return CaptureRect(rect)
+	}
+	return img, nil
+}
+
+// ResetSessionPeak clears any locked HDR scrolling tone-map peak so the next
+// captured frame establishes a fresh session curve (e.g., after scroll reset).
+func (g *ScreenGrabber) ResetSessionPeak() {
+	if g != nil && g.hdr != nil {
+		g.hdr.ResetPeak()
+	}
+}
+
 // GrabInto captures the current desktop pixels into dst (reusing dst if its
-// bounds match w×h) so steady-state polling allocates zero Go heap memory.
+// bounds and packed stride match w×h) so steady-state polling allocates zero Go heap memory.
 func (g *ScreenGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 	if g == nil || g.closed {
 		return nil, fmt.Errorf("winapi: ScreenGrabber is closed")
@@ -158,11 +182,18 @@ func (g *ScreenGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 		if err == nil {
 			return out, nil
 		}
+		if errors.Is(err, errHDRNoFrameYet) {
+			// Benign initial wait timeout before DWM presents the first desktop frame:
+			// keep the HDR duplication session alive for the next capture tick.
+			return nil, err
+		}
 		// Desktop mode switch / UAC / access-lost: gracefully fall back to GDI
 		// so an in-progress scrolling capture can keep running cleanly.
 		g.hdr.Close()
 		g.hdr = nil
-		if gdiErr := g.initGDI(); gdiErr != nil {
+	}
+	if g.hdcMem == 0 || g.bits == nil {
+		if err := g.initGDI(); err != nil {
 			return nil, err
 		}
 	}
@@ -178,11 +209,11 @@ func (g *ScreenGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 		return nil, fmt.Errorf("winapi: BitBlt failed: %w", err)
 	}
 
-	if dst == nil || dst.Bounds().Dx() != g.w || dst.Bounds().Dy() != g.h || dst.Bounds().Min != (image.Point{}) {
+	byteLen := g.w * g.h * 4
+	if dst == nil || dst.Bounds().Dx() != g.w || dst.Bounds().Dy() != g.h || dst.Bounds().Min != (image.Point{}) || dst.Stride != g.w*4 || len(dst.Pix) < byteLen {
 		dst = image.NewRGBA(image.Rect(0, 0, g.w, g.h))
 	}
 
-	byteLen := g.w * g.h * 4
 	src := unsafe.Slice((*byte)(g.bits), byteLen)
 	pix := dst.Pix
 	for i := 0; i < byteLen; i += 4 {

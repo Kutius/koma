@@ -1308,7 +1308,17 @@ func (p *overlayPane) commitLongCapture(viewW, viewH float32) {
 		return
 	}
 	x0, y0, x1, y1 := p.normSel()
-	firstFrame := winapi.CropRGBA(p.capture.Image, relPx)
+	var firstFrame *image.RGBA
+	if p.capture.HDR != nil {
+		// Tone-map the selected sub-region directly so Frame 0 uses the selection's
+		// own peak rather than an unrelated HDR highlight elsewhere on the monitor.
+		if hdrCrop := p.capture.HDR.Crop(relPx); hdrCrop != nil {
+			firstFrame = winapi.ToneMapHDRToSDR(hdrCrop)
+		}
+	}
+	if firstFrame == nil {
+		firstFrame = winapi.CropRGBA(p.capture.Image, relPx)
+	}
 	physRect := relPx.Add(p.capture.Monitor.Bounds.Min)
 	selDip := ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
 	disp := p.display

@@ -185,55 +185,64 @@ func (s *Stitcher) Feed(currFrame *image.RGBA) FeedResult {
 	// still register textured rows accurately.
 	minTexEnergy := s.adaptiveTexThreshold()
 
-	// 2. Detect sticky top header and sticky bottom footer between prevFrame & currFrame.
-	staticTop, staticBot := s.detectStickyBands(minTexEnergy)
-
-	// Align sticky footer state conservatively so bodyH always matches prevFrame[0..botY).
-	targetFooterH := s.footerH
-	if s.framesAccepted == 1 {
-		// On the very first scroll transition, lock detected sticky footer if substantial.
-		if staticBot >= 8 {
-			targetFooterH = staticBot
+	// 2. Detect sticky top header and sticky bottom footer between prevFrame & currFrame,
+	// plus static left/right sidebars (e.g., Notion, VS Code, Slack, Docs TOC) so nested
+	// scrollable panes align cleanly even when fixed side panels are inside the capture rect.
+	resolveStickyWindow := func(stTop, stBot int) (topY, botY, targetFooterH int) {
+		targetFooterH = s.footerH
+		if s.framesAccepted == 1 {
+			// On the very first scroll transition, lock detected sticky footer if substantial.
+			if stBot >= 8 {
+				targetFooterH = stBot
+			}
+		} else if s.footerH > 0 {
+			// If a previously detected footer shrank or vanished, keep the smaller consistent band.
+			if stBot < s.footerH {
+				targetFooterH = stBot
+			}
 		}
-	} else if s.footerH > 0 {
-		// If a previously detected footer shrank or vanished, keep the smaller consistent band.
-		if staticBot < s.footerH {
-			targetFooterH = staticBot
-		}
-	}
-
-	// Compute scrollable matching window [topY .. botY).
-	topY := staticTop
-	botY := s.frameH - max(targetFooterH, staticBot)
-	minScrollH := max(48, s.frameH*35/100)
-	if botY-topY < minScrollH {
-		// Too much of the frame looks static (e.g. blank margins); relax conservatively.
-		if staticBot > s.frameH/3 {
-			staticBot = 0
-			targetFooterH = min(targetFooterH, 0)
-		}
-		if staticTop > s.frameH/3 {
-			staticTop = 0
-		}
-		topY = staticTop
-		botY = s.frameH - max(targetFooterH, staticBot)
+		topY = stTop
+		botY = s.frameH - max(targetFooterH, stBot)
+		minScrollH := max(48, s.frameH*35/100)
 		if botY-topY < minScrollH {
-			topY = 0
-			botY = s.frameH
-			targetFooterH = 0
+			// Too much of the frame looks static (e.g. blank margins); relax conservatively.
+			if stBot > s.frameH/3 {
+				stBot = 0
+				targetFooterH = min(targetFooterH, 0)
+			}
+			if stTop > s.frameH/3 {
+				stTop = 0
+			}
+			topY = stTop
+			botY = s.frameH - max(targetFooterH, stBot)
+			if botY-topY < minScrollH {
+				topY = 0
+				botY = s.frameH
+				targetFooterH = 0
+			}
 		}
+		return topY, botY, targetFooterH
 	}
 
-	// 2b. Detect static left/right sidebars (e.g., Notion, VS Code, Slack, Docs TOC)
-	// so nested scrollable panes align cleanly even when fixed side panels are inside
-	// the capture rectangle.
+	staticTop, staticBot := s.detectStickyBandsRange(0, sigCols, minTexEnergy)
+	topY, botY, targetFooterH := resolveStickyWindow(staticTop, staticBot)
+
 	col0, col1, matchX0, matchX1 := s.detectActiveCols(topY, botY)
+	activeMinTex := minTexEnergy
+	if col0 > 0 || col1 < sigCols {
+		// Scope texture floor and sticky band detection to the active scrolling pane so
+		// a textured static sidebar never tricks blank pane rows into locking a fake footer
+		// or bypassing the blank-overlap guard.
+		activeMinTex = max(uint32(16), minTexEnergy*uint32(col1-col0)/sigCols)
+		staticTop, staticBot = s.detectStickyBandsRange(col0, col1, activeMinTex)
+		topY, botY, targetFooterH = resolveStickyWindow(staticTop, staticBot)
+	}
 
 	// 3. Search for downward vertical shift dy > 0 inside [topY .. botY).
-	dy, bestErr, secondErr, texRows, ok := s.findDownwardShift(currFrame, topY, botY, col0, col1, matchX0, matchX1, minTexEnergy)
+	dy, bestErr, secondErr, texRows, ok := s.findDownwardShift(currFrame, topY, botY, col0, col1, matchX0, matchX1, activeMinTex)
 	if !ok {
 		// Check if the user accidentally scrolled slightly upward (jitter) so we ignore cleanly.
-		if s.detectUpwardScroll(currFrame, topY, botY, col0, col1, matchX0, matchX1, minTexEnergy) {
+		if s.detectUpwardScroll(currFrame, topY, botY, col0, col1, matchX0, matchX1, activeMinTex) {
 			return FeedResult{Status: StatusScrolledUp, TotalHeight: s.TotalHeight()}
 		}
 		return FeedResult{Status: StatusTooFast, TotalHeight: s.TotalHeight()}
@@ -558,11 +567,16 @@ func sigRowMADRange(a, b *rowSig, col0, col1 int) float64 {
 	return float64(sum) / float64((col1-col0)*3)
 }
 
-func sigRowDiffStats(a, b *rowSig) (mad float64, maxColDiff uint32) {
+func sigRowDiffStatsRange(a, b *rowSig, col0, col1 int) (mad float64, maxColDiff uint32) {
+	if col1 <= col0 {
+		return 0, 0
+	}
 	var sum uint32
 	ar := &a.rgb
 	br := &b.rgb
-	for i := 0; i < sigCols*3; i += 3 {
+	start := col0 * 3
+	end := col1 * 3
+	for i := start; i < end; i += 3 {
 		d := uint32(absDiff8(ar[i+0], br[i+0])) +
 			uint32(absDiff8(ar[i+1], br[i+1])) +
 			uint32(absDiff8(ar[i+2], br[i+2]))
@@ -571,7 +585,32 @@ func sigRowDiffStats(a, b *rowSig) (mad float64, maxColDiff uint32) {
 			maxColDiff = d
 		}
 	}
-	return float64(sum) / float64(sigCols*3), maxColDiff / 3
+	return float64(sum) / float64((col1-col0)*3), maxColDiff / 3
+}
+
+func sigRowEnergyRange(sig *rowSig, col0, col1 int) uint32 {
+	if col0 <= 0 && col1 >= sigCols {
+		return sig.energy
+	}
+	if col1-col0 < 2 {
+		return 0
+	}
+	rgb := &sig.rgb
+	var energy uint32
+	var prevL int
+	for i := col0; i < col1; i++ {
+		off := i * 3
+		l := (int(rgb[off+0])*77 + int(rgb[off+1])*150 + int(rgb[off+2])*29) >> 8
+		if i > col0 {
+			d := l - prevL
+			if d < 0 {
+				d = -d
+			}
+			energy += uint32(d)
+		}
+		prevL = l
+	}
+	return energy
 }
 
 // detectActiveCols identifies textured static left/right sidebars (such as app
@@ -673,7 +712,7 @@ func (s *Stitcher) detectActiveCols(topY, botY int) (col0, col1, matchX0, matchX
 	return col0, col1, matchX0, matchX1
 }
 
-func (s *Stitcher) detectStickyBands(minTexEnergy uint32) (stickyTop, stickyBot int) {
+func (s *Stitcher) detectStickyBandsRange(col0, col1 int, minTexEnergy uint32) (stickyTop, stickyBot int) {
 	maxBand := s.frameH * 38 / 100
 	if maxBand < 8 {
 		return 0, 0
@@ -684,11 +723,11 @@ func (s *Stitcher) detectStickyBands(minTexEnergy uint32) (stickyTop, stickyBot 
 	identTop := 0
 	hasTopTex := false
 	for y := 0; y < maxBand; y++ {
-		mad, maxCol := sigRowDiffStats(&s.prevSigs[y], &s.currSigs[y])
+		mad, maxCol := sigRowDiffStatsRange(&s.prevSigs[y], &s.currSigs[y], col0, col1)
 		if mad > 2.0 || maxCol > 18 {
 			break
 		}
-		if s.prevSigs[y].energy >= minTexEnergy {
+		if sigRowEnergyRange(&s.prevSigs[y], col0, col1) >= minTexEnergy {
 			hasTopTex = true
 		}
 		identTop = y + 1
@@ -702,11 +741,11 @@ func (s *Stitcher) detectStickyBands(minTexEnergy uint32) (stickyTop, stickyBot 
 	hasBotTex := false
 	for k := 0; k < maxBand; k++ {
 		y := s.frameH - 1 - k
-		mad, maxCol := sigRowDiffStats(&s.prevSigs[y], &s.currSigs[y])
+		mad, maxCol := sigRowDiffStatsRange(&s.prevSigs[y], &s.currSigs[y], col0, col1)
 		if mad > 2.0 || maxCol > 18 {
 			break
 		}
-		if s.prevSigs[y].energy >= minTexEnergy {
+		if sigRowEnergyRange(&s.prevSigs[y], col0, col1) >= minTexEnergy {
 			hasBotTex = true
 		}
 		identBot = k + 1
@@ -718,8 +757,9 @@ func (s *Stitcher) detectStickyBands(minTexEnergy uint32) (stickyTop, stickyBot 
 }
 
 type shiftCand struct {
-	dy  int
-	err float64
+	dy      int
+	err     float64
+	texRows int
 }
 
 func (s *Stitcher) findDownwardShift(curr *image.RGBA, topY, botY, col0, col1, matchX0, matchX1 int, minTexEnergy uint32) (bestDy int, bestErr, secondErr float64, texRows int, ok bool) {
@@ -848,18 +888,12 @@ func (s *Stitcher) findDownwardShift(curr *image.RGBA, topY, botY, col0, col1, m
 		if bestErr < 14.0 {
 			cutoff = math.Max(18.0, bestErr*2.2+6.0)
 		}
-		err, tRows := s.exactOverlapMAD(curr, topY+dy, topY, scrollH-dy, matchX0, matchX1, minTexEnergy, cutoff)
+		err, tRows := s.exactOverlapMAD(curr, topY+dy, topY, scrollH-dy, col0, col1, matchX0, matchX1, minTexEnergy, cutoff)
 		if nTested < len(tested) {
-			tested[nTested] = shiftCand{dy: dy, err: err}
+			tested[nTested] = shiftCand{dy: dy, err: err, texRows: tRows}
 			nTested++
 		}
-		// Prefer a strictly lower error, or break near-ties on repetitive lists
-		// in favor of the shift closest to recent scroll momentum.
-		better := err < bestErr
-		if s.lastShiftY > 0 && bestDy > 0 && err <= 3.5 && bestErr <= 3.5 && math.Abs(err-bestErr) < 0.6 {
-			better = absInt(dy-s.lastShiftY) < absInt(bestDy-s.lastShiftY)
-		}
-		if better {
+		if err < bestErr {
 			bestErr = err
 			bestDy = dy
 			bestTexRows = tRows
@@ -887,6 +921,30 @@ func (s *Stitcher) findDownwardShift(curr *image.RGBA, topY, botY, col0, col1, m
 
 	if bestDy <= 0 {
 		return 0, bestErr, 255, 0, false
+	}
+
+	// Disambiguate true repetitive-list near-ties (distinct periods >= 8px apart)
+	// against the immutable global minimum error so smooth-scroll 1-2px changes
+	// never lock onto a stale lastShiftY and errors never staircase upward.
+	if s.lastShiftY > 0 && bestErr <= 3.5 {
+		minErr := bestErr
+		origBestDy := bestDy
+		bestDist := absInt(bestDy - s.lastShiftY)
+		for i := 0; i < nTested; i++ {
+			c := tested[i]
+			if absInt(c.dy-origBestDy) < 8 {
+				continue
+			}
+			if c.err <= minErr+0.15 && c.err <= 3.5 {
+				dist := absInt(c.dy - s.lastShiftY)
+				if dist < bestDist {
+					bestDist = dist
+					bestDy = c.dy
+					bestErr = c.err
+					bestTexRows = c.texRows
+				}
+			}
+		}
 	}
 
 	// Compute second-best distinct shift error (at least 8px away) to gauge uniqueness.
@@ -955,7 +1013,7 @@ func (s *Stitcher) detectUpwardScroll(curr *image.RGBA, topY, botY, col0, col1, 
 		if dy < 1 || dy > maxUp {
 			continue
 		}
-		err, tRows := s.exactOverlapMAD(curr, topY, topY+dy, scrollH-dy, matchX0, matchX1, minTexEnergy, 12.0)
+		err, tRows := s.exactOverlapMAD(curr, topY, topY+dy, scrollH-dy, col0, col1, matchX0, matchX1, minTexEnergy, 12.0)
 		if err <= 8.0 && tRows >= 4 {
 			return true
 		}
@@ -966,7 +1024,7 @@ func (s *Stitcher) detectUpwardScroll(curr *image.RGBA, topY, botY, col0, col1, 
 // exactOverlapMAD compares prevFrame[prevStartY..prevStartY+ov) with
 // currFrame[currStartY..currStartY+ov) across the active horizontal band with
 // early-abort upper-bound pruning when accumulated error already exceeds cutoff.
-func (s *Stitcher) exactOverlapMAD(curr *image.RGBA, prevStartY, currStartY, ov, x0, x1 int, minTexEnergy uint32, cutoff float64) (mad float64, texRows int) {
+func (s *Stitcher) exactOverlapMAD(curr *image.RGBA, prevStartY, currStartY, ov, col0, col1, x0, x1 int, minTexEnergy uint32, cutoff float64) (mad float64, texRows int) {
 	if ov <= 0 || x1 <= x0 {
 		return 255, 0
 	}
@@ -1000,7 +1058,7 @@ func (s *Stitcher) exactOverlapMAD(curr *image.RGBA, prevStartY, currStartY, ov,
 		cy := currStartY + k
 		pRow := prevPix[py*prevStride:]
 		cRow := currPix[cy*currStride:]
-		isTex := s.prevSigs[py].energy >= minTexEnergy || s.currSigs[cy].energy >= minTexEnergy
+		isTex := sigRowEnergyRange(&s.prevSigs[py], col0, col1) >= minTexEnergy || sigRowEnergyRange(&s.currSigs[cy], col0, col1) >= minTexEnergy
 		var rowDiff uint64
 		var rowPx uint64
 		for x := x0; x < x1; x += xStep {

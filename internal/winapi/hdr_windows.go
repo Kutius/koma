@@ -3,6 +3,7 @@
 package winapi
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"runtime"
@@ -14,6 +15,8 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+var errHDRNoFrameYet = errors.New("winapi: HDR initial frame not ready yet")
 
 var (
 	dxgiDLL  = windows.NewLazySystemDLL("dxgi.dll")
@@ -607,18 +610,25 @@ func captureMonitorDXGI(mon Monitor, formats []uint32) (*HDRFrame, uint32, error
 // single HDR monitor so live scrolling capture grabs tone-mapped SDR frames at
 // 25 fps with zero per-frame COM/heap churn.
 type dxgiHDRGrabber struct {
-	mu           sync.Mutex
-	mon          Monitor
-	relRect      image.Rectangle // capture sub-rect relative to mon.Bounds.Min
-	device       *comObj
-	ctx          *comObj
-	dupl         *comObj
-	stagingTex   *comObj
-	texDesc      d3d11Texture2DDesc
-	cropFloat16  []uint16
-	lastPix      []byte
-	haveFrame    bool
-	closed       bool
+	mu          sync.Mutex
+	mon         Monitor
+	relRect     image.Rectangle // capture sub-rect relative to mon.Bounds.Min
+	device      *comObj
+	ctx         *comObj
+	dupl        *comObj
+	stagingTex  *comObj
+	texDesc     d3d11Texture2DDesc
+	cropFloat16 []uint16
+	lastPix     []byte
+	sessionPeak float32 // locked on first HDR frame so scrolling never pumps white levels
+	haveFrame   bool
+	closed      bool
+}
+
+func (g *dxgiHDRGrabber) ResetPeak() {
+	g.mu.Lock()
+	g.sessionPeak = 0
+	g.mu.Unlock()
 }
 
 func newDXGIHDRGrabber(mon Monitor, physRect image.Rectangle) (*dxgiHDRGrabber, error) {
@@ -770,7 +780,8 @@ func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 	}
 
 	w, h := g.relRect.Dx(), g.relRect.Dy()
-	if dst == nil || dst.Bounds().Dx() != w || dst.Bounds().Dy() != h || dst.Bounds().Min != (image.Point{}) {
+	byteLen := w * h * 4
+	if dst == nil || dst.Bounds().Dx() != w || dst.Bounds().Dy() != h || dst.Bounds().Min != (image.Point{}) || dst.Stride != w*4 || len(dst.Pix) < byteLen {
 		dst = image.NewRGBA(image.Rect(0, 0, w, h))
 	}
 
@@ -799,10 +810,17 @@ func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 				copy(dst.Pix, g.lastPix)
 				return dst, nil
 			}
+			if gotNew {
+				// Static desktop: keep the valid frame 0 already copied into stagingTex.
+				break
+			}
 			timeoutMs = 30
 			continue
 		}
 		if int32(uint32(ra)) < 0 || res == nil {
+			if gotNew {
+				break
+			}
 			return nil, fmt.Errorf("winapi: AcquireNextFrame failed: 0x%08X", uint32(ra))
 		}
 
@@ -824,7 +842,7 @@ func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 			copy(dst.Pix, g.lastPix)
 			return dst, nil
 		}
-		return nil, fmt.Errorf("winapi: HDR AcquireNextFrame timed out")
+		return nil, errHDRNoFrameYet
 	}
 
 	var mapped d3d11MappedSubresource
@@ -855,6 +873,10 @@ func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 	basePtr := *(*unsafe.Pointer)(unsafe.Pointer(&mapped.Data))
 	switch g.texDesc.Format {
 	case dxgiFormatR16G16B16A16Float:
+		minRowPitch := uint32(g.relRect.Max.X) * 8
+		if mapped.RowPitch < minRowPitch || mapped.RowPitch%2 != 0 {
+			return nil, fmt.Errorf("winapi: unexpected HDR RowPitch %d < %d", mapped.RowPitch, minRowPitch)
+		}
 		rowElems := w * 4
 		minXBytes := uintptr(g.relRect.Min.X) * 8
 		for y := 0; y < h; y++ {
@@ -863,14 +885,22 @@ func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 			dstOff := y * rowElems
 			copy(g.cropFloat16[dstOff:dstOff+rowElems], srcRow)
 		}
-		ToneMapHDRToSDRInto(&HDRFrame{
+		frame := &HDRFrame{
 			Width:        w,
 			Height:       h,
 			SDRWhiteNits: g.mon.SDRWhiteNits,
 			Float16:      g.cropFloat16,
-		}, dst)
+		}
+		if g.sessionPeak <= 0 {
+			g.sessionPeak = DetectHDRPeak(frame)
+		}
+		ToneMapHDRToSDRWithPeakInto(frame, dst, g.sessionPeak)
 
 	case dxgiFormatB8G8R8A8Unorm:
+		minRowPitch := uint32(g.relRect.Max.X) * 4
+		if mapped.RowPitch < minRowPitch {
+			return nil, fmt.Errorf("winapi: unexpected BGRA RowPitch %d < %d", mapped.RowPitch, minRowPitch)
+		}
 		minXBytes := uintptr(g.relRect.Min.X) * 4
 		rowBytes := w * 4
 		for y := 0; y < h; y++ {

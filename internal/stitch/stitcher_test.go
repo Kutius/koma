@@ -427,3 +427,75 @@ func TestStitcherSmoothSmallStepsOnSparseDarkPage(t *testing.T) {
 		t.Fatalf("smooth dark TotalHeight = %d, want %d", st.TotalHeight(), viewH+off)
 	}
 }
+
+func TestStitcherVariableSmoothStepsNotLockedToMomentum(t *testing.T) {
+	// Variable 1-3px decelerating/accelerating smooth scroll steps on a sparse dark page:
+	// momentum tie-breaking must never reject an exact err=0 shift in favor of a stale lastShiftY.
+	const w, viewH, contentH = 640, 400, 900
+	page := image.NewRGBA(image.Rect(0, 0, w, contentH))
+	for y := 0; y < contentH; y++ {
+		for x := 0; x < w; x++ {
+			c := color.RGBA{18, 18, 20, 255}
+			if y%44 >= 16 && y%44 <= 22 && x >= 60 && x < 260+((y/44)*37)%180 {
+				if ((x + (y/44)*13) % 9) < 5 {
+					c = color.RGBA{72, 76, 86, 255}
+				}
+			}
+			page.SetRGBA(x, y, c)
+		}
+	}
+
+	st := New(sliceFrame(page, 0, viewH), DefaultMaxHeight)
+	steps := []int{12, 11, 13, 10, 14, 9, 15, 11}
+	off := 0
+	for i, dy := range steps {
+		off += dy
+		res := st.Feed(sliceFrame(page, off, viewH))
+		if res.Status != StatusStitched || res.ShiftY != dy {
+			t.Fatalf("step %d (dy=%d, off=%d): got %+v, want ShiftY=%d", i, dy, off, res, dy)
+		}
+	}
+	if st.TotalHeight() != viewH+off {
+		t.Fatalf("variable smooth TotalHeight = %d, want %d", st.TotalHeight(), viewH+off)
+	}
+}
+
+func TestStitcherStaticSidebarWithBlankBottomDoesNotLockFakeFooter(t *testing.T) {
+	// Textured static left sidebar + scrollable main pane whose bottom 60px is blank
+	// on frame 0..1 must NOT trick detectStickyBands into locking a fake 60px footer.
+	const w, viewH, contentH = 800, 480, 1400
+	const sidebarW = 240
+	content := makeSyntheticPage(w-sidebarW, contentH)
+	// Clear a blank section at y=[420..560) inside the scrollable pane.
+	for y := 420; y < 560; y++ {
+		for x := 0; x < w-sidebarW; x++ {
+			content.SetRGBA(x, y, color.RGBA{250, 250, 252, 255})
+		}
+	}
+
+	makeFrame := func(off int) *image.RGBA {
+		f := image.NewRGBA(image.Rect(0, 0, w, viewH))
+		for y := 0; y < viewH; y++ {
+			for x := 0; x < sidebarW; x++ {
+				bg := color.RGBA{26, 29, 36, 255}
+				if y%24 >= 6 && y%24 <= 14 && x >= 16 && x < sidebarW-24 {
+					bg = color.RGBA{200, 210, 225, 255}
+				}
+				f.SetRGBA(x, y, bg)
+			}
+			srcRow := content.Pix[(off+y)*content.Stride : (off+y)*content.Stride+(w-sidebarW)*4]
+			dstRow := f.Pix[y*f.Stride+sidebarW*4 : y*f.Stride+w*4]
+			copy(dstRow, srcRow)
+		}
+		return f
+	}
+
+	st := New(makeFrame(0), DefaultMaxHeight)
+	res := st.Feed(makeFrame(80))
+	if res.Status != StatusStitched || res.ShiftY != 80 {
+		t.Fatalf("frame 1 failed: %+v", res)
+	}
+	if st.footerH != 0 {
+		t.Fatalf("expected footerH=0 when only static sidebar had bottom texture, got %d", st.footerH)
+	}
+}

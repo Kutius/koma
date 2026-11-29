@@ -168,15 +168,16 @@ func ToneMapHDRToSDR(frame *HDRFrame) *image.RGBA {
 	return ToneMapHDRToSDRInto(frame, nil)
 }
 
-// ToneMapHDRToSDRInto converts frame into dst (reusing dst if its bounds match
-// frame.Width×frame.Height) for zero-allocation steady-state HDR scrolling capture.
-func ToneMapHDRToSDRInto(frame *HDRFrame, dst *image.RGBA) *image.RGBA {
+// DetectHDRPeak scans frame and returns its normalized peak RGB value relative
+// to the monitor's SDR white level (clamped to [1.0, 25.0]). A pure SDR desktop
+// on an HDR monitor returns <= 1.005.
+func DetectHDRPeak(frame *HDRFrame) float32 {
 	if frame == nil || frame.Width <= 0 || frame.Height <= 0 {
-		return nil
+		return 1.0
 	}
 	totalPix := frame.Width * frame.Height
 	if len(frame.Float16) < totalPix*4 {
-		return nil
+		return 1.0
 	}
 	initHDRLUTs()
 
@@ -184,7 +185,6 @@ func ToneMapHDRToSDRInto(frame *HDRFrame, dst *image.RGBA) *image.RGBA {
 	invSDR := float32(80.0) / sdrNits
 	src := frame.Float16
 
-	// Pass 1: fast peak detection (stride 2 on large frames to stay sub-millisecond).
 	step := 1
 	if totalPix > 512*512 {
 		step = 2
@@ -212,6 +212,42 @@ func ToneMapHDRToSDRInto(frame *HDRFrame, dst *image.RGBA) *image.RGBA {
 	if maxPeak > 25.0 {
 		maxPeak = 25.0
 	}
+	return maxPeak
+}
+
+// ToneMapHDRToSDRInto converts frame into dst (reusing dst if its bounds and
+// packed stride match frame.Width×frame.Height) for zero-allocation HDR capture.
+func ToneMapHDRToSDRInto(frame *HDRFrame, dst *image.RGBA) *image.RGBA {
+	return ToneMapHDRToSDRWithPeakInto(frame, dst, 0)
+}
+
+// ToneMapHDRToSDRWithPeakInto converts frame into dst using either a caller-supplied
+// fixedPeak (> 0, locking the highlight shoulder across scrolling frames to prevent
+// mid-scroll brightness pumping) or automatic per-frame peak detection when fixedPeak <= 0.
+func ToneMapHDRToSDRWithPeakInto(frame *HDRFrame, dst *image.RGBA, fixedPeak float32) *image.RGBA {
+	if frame == nil || frame.Width <= 0 || frame.Height <= 0 {
+		return nil
+	}
+	totalPix := frame.Width * frame.Height
+	if len(frame.Float16) < totalPix*4 {
+		return nil
+	}
+	initHDRLUTs()
+
+	sdrNits := effectiveSDRWhiteNits(frame.SDRWhiteNits)
+	invSDR := float32(80.0) / sdrNits
+	src := frame.Float16
+
+	maxPeak := fixedPeak
+	if maxPeak <= 0 || math.IsNaN(float64(maxPeak)) || math.IsInf(float64(maxPeak), 0) {
+		maxPeak = DetectHDRPeak(frame)
+	} else {
+		if maxPeak < 1.0 {
+			maxPeak = 1.0
+		} else if maxPeak > 25.0 {
+			maxPeak = 25.0
+		}
+	}
 
 	// Determine whether HDR highlight compression is needed.
 	const pureSDRThreshold float32 = 1.005
@@ -237,7 +273,7 @@ func ToneMapHDRToSDRInto(frame *HDRFrame, dst *image.RGBA) *image.RGBA {
 		}
 	}
 
-	if dst == nil || dst.Bounds().Dx() != frame.Width || dst.Bounds().Dy() != frame.Height || dst.Bounds().Min != (image.Point{}) {
+	if dst == nil || dst.Bounds().Dx() != frame.Width || dst.Bounds().Dy() != frame.Height || dst.Bounds().Min != (image.Point{}) || dst.Stride != frame.Width*4 || len(dst.Pix) < totalPix*4 {
 		dst = image.NewRGBA(image.Rect(0, 0, frame.Width, frame.Height))
 	}
 	pix := dst.Pix

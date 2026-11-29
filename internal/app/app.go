@@ -33,13 +33,16 @@ const (
 // HistoryEntry keeps a compressed PNG screenshot and a small thumbnail in session memory
 // so repeated captures keep RAM footprint tiny (~200-500 KB per capture instead of 15-35 MB).
 type HistoryEntry struct {
-	ID         int
-	Title      string
-	CapturedAt time.Time
-	PNG        []byte
-	Thumb      *ui.Bitmap
-	Width      int
-	Height     int
+	ID           int
+	Title        string
+	CapturedAt   time.Time
+	PNG          []byte
+	Thumb        *ui.Bitmap
+	Width        int
+	Height       int
+	persisted    bool
+	thumbLoading bool
+	thumbFailed  bool
 }
 
 // DecodeImage decodes the compressed history PNG back into an *image.RGBA on demand.
@@ -66,9 +69,14 @@ type App struct {
 	editor        *EditorState
 	trayTrimTimer *time.Timer
 
-	history       []HistoryEntry
-	nextHistoryID int
-	historyIOMu   sync.Mutex
+	history          []HistoryEntry
+	nextHistoryID    int
+	historyIOMu      sync.Mutex
+	historyIOStateMu sync.Mutex
+	historyIOPending bool
+	historyIORunning bool
+	historyIODone    chan struct{}
+	thumbSem         chan struct{}
 
 	// Preferences & settings
 	settingsPath   string
@@ -126,6 +134,7 @@ func New() *App {
 		hotkeyFull:       DefaultHotkeyFull,
 		hotkeyDelay:      DefaultHotkeyDelay,
 		hotkeyPin:        DefaultHotkeyPin,
+		thumbSem:         make(chan struct{}, 2),
 	}
 	a.ppocr = ocr.NewPPOCREngine("")
 	a.toastHUD = newGlobalToastHUD(a)
@@ -208,6 +217,7 @@ func (a *App) Run() error {
 
 	mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
 		mygo.GlobalShortcut.UnregisterAll()
+		a.WaitHistoryIO()
 		if a.tray != nil {
 			a.tray.Destroy()
 			a.tray = nil
@@ -841,7 +851,7 @@ func (a *App) AddHistoryEntryWithPNG(img *image.RGBA, pngBytes []byte, title str
 	w := a.editorWin
 	a.mu.Unlock()
 	if persist {
-		a.syncPersistedHistory()
+		a.scheduleHistoryDiskSync()
 	}
 	if w != nil {
 		w.Update(func() {})
@@ -886,7 +896,7 @@ func (a *App) DeleteHistoryEntry(id int) {
 	persist := a.persistHistory
 	a.mu.Unlock()
 	if removed && persist {
-		a.syncPersistedHistory()
+		a.scheduleHistoryDiskSync()
 	}
 	reclaimMemoryAsync()
 }

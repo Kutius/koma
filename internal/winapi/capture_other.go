@@ -33,7 +33,8 @@ type WindowInfo struct {
 
 func ListMonitors() []Monitor                       { return nil }
 func VirtualDesktopBounds() image.Rectangle         { return image.Rectangle{} }
-func CaptureRect(image.Rectangle) (*image.RGBA, error) { return nil, errors.New("unsupported platform") }
+func CaptureRect(image.Rectangle) (*image.RGBA, error)     { return nil, errors.New("unsupported platform") }
+func CaptureRectAuto(image.Rectangle) (*image.RGBA, error) { return nil, errors.New("unsupported platform") }
 func CaptureMonitor(Monitor) (MonitorCapture, error) {
 	return MonitorCapture{}, errors.New("unsupported platform")
 }
@@ -54,7 +55,8 @@ func NewScreenGrabber(image.Rectangle) (*ScreenGrabber, error) {
 func (*ScreenGrabber) GrabInto(*image.RGBA) (*image.RGBA, error) {
 	return nil, errors.New("unsupported platform")
 }
-func (*ScreenGrabber) Close()                                {}
+func (*ScreenGrabber) ResetSessionPeak() {}
+func (*ScreenGrabber) Close()            {}
 func ScrollWindowAt(int, int, int, bool) bool                { return false }
 func ActivateWindowAt(int, int) bool                         { return false }
 func GetCursorPosPx() (int, int, bool)                       { return 0, 0, false }

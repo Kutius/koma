@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -29,6 +30,7 @@ func TestHistoryPersistenceOptInRoundTripAndPrivacyPurge(t *testing.T) {
 
 	// 1. In default privacy mode, adding history must NOT create disk files.
 	a.AddHistoryEntry(img1, "first")
+	a.WaitHistoryIO()
 	if _, err := os.Stat(histDir); !os.IsNotExist(err) {
 		t.Fatalf("expected no history dir on disk while PersistHistory=false, stat err=%v", err)
 	}
@@ -36,6 +38,7 @@ func TestHistoryPersistenceOptInRoundTripAndPrivacyPurge(t *testing.T) {
 	// 2. Enabling PersistHistory immediately persists existing in-memory entry + subsequent captures.
 	a.SetPersistHistory(true)
 	a.AddHistoryEntry(img2, "second")
+	a.WaitHistoryIO()
 
 	if _, err := os.Stat(filepath.Join(histDir, "index.json")); err != nil {
 		t.Fatalf("expected index.json after enabling PersistHistory: %v", err)
@@ -74,12 +77,14 @@ func TestHistoryPersistenceOptInRoundTripAndPrivacyPurge(t *testing.T) {
 	// 4. Deleting an entry prunes its PNG file from disk.
 	delID := b.history[1].ID
 	b.DeleteHistoryEntry(delID)
+	b.WaitHistoryIO()
 	if _, err := os.Stat(filepath.Join(histDir, "capture_1.png")); !os.IsNotExist(err) {
 		t.Fatalf("expected deleted capture PNG to be removed from disk, err=%v", err)
 	}
 
 	// 5. Disabling PersistHistory purges disk cache immediately while keeping in-memory session history.
 	b.SetPersistHistory(false)
+	b.WaitHistoryIO()
 	if _, err := os.Stat(histDir); !os.IsNotExist(err) {
 		t.Fatalf("expected history dir purged on disk when disabling PersistHistory, err=%v", err)
 	}
@@ -96,6 +101,7 @@ func TestHistoryPersistenceEnforcesQuotaAndPrunesOrphans(t *testing.T) {
 	a.SetSettingsPath(filepath.Join(tmp, "settings.json"))
 	a.SetHistoryDataDir(histDir)
 	a.SetPersistHistory(true)
+	a.WaitHistoryIO()
 
 	// Drop an orphan file into the history directory to ensure pruning removes it.
 	if err := os.MkdirAll(histDir, 0o755); err != nil {
@@ -112,6 +118,7 @@ func TestHistoryPersistenceEnforcesQuotaAndPrunesOrphans(t *testing.T) {
 	for i := 0; i < 15; i++ {
 		a.AddHistoryEntryWithPNG(img, payload, "bulk")
 	}
+	a.WaitHistoryIO()
 
 	if len(a.history) > maxHistoryEntries {
 		t.Fatalf("in-memory history exceeded entry cap: %d > %d", len(a.history), maxHistoryEntries)
@@ -138,6 +145,95 @@ func TestHistoryPersistenceEnforcesQuotaAndPrunesOrphans(t *testing.T) {
 	}
 	if pngCount != len(a.history) {
 		t.Fatalf("on-disk PNG count = %d, want %d (matching retained history)", pngCount, len(a.history))
+	}
+}
+
+func TestHistoryPersistenceConcurrentCaptureAndPrivacyPurgeNoResurrection(t *testing.T) {
+	tmp := t.TempDir()
+	histDir := filepath.Join(tmp, "history")
+
+	a := New()
+	a.SetSettingsPath(filepath.Join(tmp, "settings.json"))
+	a.SetHistoryDataDir(histDir)
+	a.SetPersistHistory(true)
+
+	img := solidTestRGBA(64, 48, color.RGBA{R: 40, G: 120, B: 220, A: 255})
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 4; j++ {
+				a.AddHistoryEntry(img, "concurrent")
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Disable persistence while disk worker may still be active: final on-disk state must be purged.
+	a.SetPersistHistory(false)
+	a.WaitHistoryIO()
+	if _, err := os.Stat(histDir); !os.IsNotExist(err) {
+		t.Fatalf("expected privacy purge to leave no history dir on disk, stat err=%v", err)
+	}
+}
+
+func TestHistoryLoadHardeningAndCorruptThumbFailureFlag(t *testing.T) {
+	tmp := t.TempDir()
+	histDir := filepath.Join(tmp, "history")
+	if err := os.MkdirAll(histDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid PNG header with truncated/corrupt body (mimics partial file on disk).
+	corruptPNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0x00, 0x00}
+	if err := os.WriteFile(filepath.Join(histDir, "capture_1.png"), corruptPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Non-PNG text file masquerading as capture_2.png.
+	if err := os.WriteFile(filepath.Join(histDir, "capture_2.png"), []byte("not a png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	indexJSON := `{
+  "version": 1,
+  "next_id": 5,
+  "items": [
+    {"id": 1, "file": "capture_1.png", "title": "corrupt", "width": 32, "height": 32},
+    {"id": 1, "file": "capture_1.png", "title": "duplicate", "width": 32, "height": 32},
+    {"id": 2, "file": "capture_2.png", "title": "non-png", "width": 32, "height": 32},
+    {"id": 3, "file": "index.json", "title": "self-ref", "width": 32, "height": 32},
+    {"id": 4, "file": "CON", "title": "dos-device", "width": 32, "height": 32},
+    {"id": 5, "file": "../escape.png", "title": "traversal", "width": 32, "height": 32}
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(histDir, "index.json"), []byte(indexJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New()
+	a.SetSettingsPath(filepath.Join(tmp, "settings.json"))
+	a.SetHistoryDataDir(histDir)
+	a.mu.Lock()
+	a.persistHistory = true
+	a.mu.Unlock()
+
+	if err := a.LoadPersistedHistory(); err != nil {
+		t.Fatalf("LoadPersistedHistory failed: %v", err)
+	}
+	// Only ID=1 (deduplicated, canonical filename, PNG magic) should survive load.
+	if len(a.history) != 1 || a.history[0].ID != 1 {
+		t.Fatalf("unexpected loaded history entries: %+v", a.history)
+	}
+	// Decoding the corrupt PNG must mark thumbFailed=true so View() never loops.
+	if bmp := a.EnsureHistoryThumb(1); bmp != nil {
+		t.Fatalf("expected nil thumbnail for corrupt PNG")
+	}
+	a.mu.Lock()
+	failed := a.history[0].thumbFailed
+	a.mu.Unlock()
+	if !failed {
+		t.Fatalf("expected corrupt history entry to be marked thumbFailed=true")
 	}
 }
 
@@ -170,4 +266,5 @@ func TestSettingsPersistHistoryToggleHeadless(t *testing.T) {
 	if a.PersistHistory() {
 		t.Fatalf("expected second click to disable PersistHistory")
 	}
+	a.WaitHistoryIO()
 }
