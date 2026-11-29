@@ -74,19 +74,29 @@ koma/
 └── internal/
     ├── app/
     │   ├── app.go                # App lifecycle, system tray, global shortcuts, compressed PNG history, theme sync, GC reclaim
-    │   ├── overlay.go            # Per-monitor DPI fullscreen frozen capture overlay, QQ in-place tools, loupe, ComputeToolbarLayout
+    │   ├── history_store.go      # Opt-in disk-persisted history (12 / 24 MiB cap), serialized async sync/purge, lazy async thumbs
+    │   ├── overlay.go            # Per-monitor DPI fullscreen frozen capture session, selection/annotation state & commit actions
+    │   ├── overlay_view.go       # Overlay canvas rendering, pointer/keyboard input handling, inline text editing
+    │   ├── overlay_toolbar.go    # Floating double-tier QQ toolbar, loupe, ComputeToolbarLayout
     │   ├── scroll.go             # 3-window non-activating live scrolling capture (frame, preview, bar), 25fps capture loop, wheel forwarding
-    │   ├── editor.go             # Minimalist Home stage & Studio editor, floating bottom dock, history drawer, help sheet
+    │   ├── editor.go             # Studio document/annotation state, undo/redo, tray park/restore
+    │   ├── editor_canvas.go      # Studio viewport pan/zoom, vector canvas rendering, inline text input
+    │   ├── editor_chrome.go      # Minimalist Home stage, top floating capsules, bottom dock, floating history drawer
+    │   ├── editor_sheets.go      # Help sheet and 2-column Liquid Glass Settings sheet
+    │   ├── settings.go           # Persisted settings (theme, hotkeys, save prefs, OCR engine, persist_history)
+    │   ├── updater.go            # MyGo native updater plugin integration & defaultAppVersion
     │   ├── pin.go                # Always-on-top frameless desktop Pin windows (scroll zoom / tall scroll, Alt+scroll opacity)
     │   └── sample.go             # Synthetic dashboard canvas & demo annotations used by tests
     ├── canvas/
     │   ├── types.go              # Tool enum, Annotation model, Snapshot, Apple HIG palette
     │   ├── painter.go            # Live GPU vector annotation rendering inside ui.Painter
-    │   ├── render.go             # Export compositor: 3-pass separable blur, pixelate, spotlight, SVG CJK/Unicode rasterization
+    │   ├── render.go             # Export compositor: 3-pass separable blur, modern mosaics, spotlight, SVG CJK/Unicode rasterization
     │   └── render_test.go        # Composite & PNG encoding tests
+    ├── ocr/                      # Offline OCR engine selector & on-demand PP-OCRv6 ONNX Runtime engine
+    ├── redact/                   # Offline smart redaction (regex/keyword detection, token refinement)
     ├── stitch/
-    │   ├── stitcher.go           # Zero-alloc incremental vertical long-screenshot stitcher (sticky header/footer/scrollbar resilience, 16,000px cap)
-    │   └── stitcher_test.go      # Exact shift, sticky bands, upward/too-fast, and preview rendering tests
+    │   ├── stitcher.go           # Zero-alloc incremental vertical long-screenshot stitcher (sticky header/footer/sidebar/scrollbar resilience, 16,000px cap)
+    │   └── stitcher_test.go      # Exact shift, sticky bands, static sidebar, variable smooth steps, upward/too-fast, and preview rendering tests
     ├── glasswork/
     │   ├── glasswork.go          # Physical Liquid Glass Kage GPU shader (PresetLens, PresetCard, PresetTinted) + BuildMaterial
     │   ├── motion.go             # Bilalgursen spring physics, ApplyLiquidButton, SlidingLens, flicker-free panel transitions
@@ -97,7 +107,9 @@ koma/
     │   └── icons.go              # Solar Icons IconPair{Idle: Line Duotone, Active: Bold Duotone} + procedural AppIconPNG
     └── winapi/
         ├── capture_windows.go    # Pure-Go GDI BitBlt multi-monitor capture, EnumDisplayMonitors, Per-Monitor DPI v2
-        ├── scroll_windows.go     # Reusable GDI ScreenGrabber, ActivateWindowAt (Z-order focus handoff), ScrollWindowAt, global Esc check
+        ├── hdr.go                # scRGB float16 peak detection, SDR-faithful soft-shoulder tone mapping, 16-bit BT.2020 PQ PNG encoder
+        ├── hdr_windows.go        # DisplayConfig HDR detection, DXGI Desktop Duplication static + persistent dxgiHDRGrabber
+        ├── scroll_windows.go     # Reusable HDR/GDI ScreenGrabber, CaptureRectAuto, ActivateWindowAt, ScrollWindowAt, global Esc check
         ├── capture_other.go      # Non-Windows compile stubs
         ├── windows_windows.go    # DWM visible window enumeration (DWMWA_EXTENDED_FRAME_BOUNDS, cloaked filtering)
         ├── measure.go            # Shottr-style 4-ray perceptual edge-distance pixel ruler
@@ -161,6 +173,6 @@ Read these rules carefully before modifying UI, shaders, overlays, or lifecycle 
 
 ## 5. Verification Checklist Before Finishing Changes
 
-1. Run `go test -v -count=1 ./...` and ensure all packages (`koma`, `app`, `canvas`, `stitch`, `glasswork`, `winapi`) pass.
+1. Run `go test -v -count=1 ./...` and ensure all packages (`koma`, `app`, `canvas`, `glasswork`, `ocr`, `redact`, `stitch`, `winapi`) pass.
 2. When modifying UI, shaders, icons, or layout, dump previews via `KOMA_PREVIEW_DIR` and visually inspect the rendered PNGs (`Home`, `QQ overlay`, `100% fullscreen overlay`, `Studio`, `Scroll overlay`) to check contrast, alignment, icon z-order, and absence of border/clip artifacts.
 3. Stop any background `Koma` tray process and run `go tool mygo build` to confirm both `Koma.exe` and `koma-setup-<version>-amd64.exe` compile cleanly.
