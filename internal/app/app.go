@@ -68,6 +68,7 @@ type App struct {
 
 	history       []HistoryEntry
 	nextHistoryID int
+	historyIOMu   sync.Mutex
 
 	// Preferences & settings
 	settingsPath   string
@@ -80,6 +81,8 @@ type App struct {
 	saveDir        string
 	saveFormat     string
 	quickSave      bool
+	persistHistory bool
+	historyDataDir string
 
 	// Offline OCR engine selection & on-demand PP-OCRv6 model manager
 	ocrEngine       ocr.Engine
@@ -176,6 +179,7 @@ func (a *App) Run() error {
 	mygo.App.WhenReady(func() {
 		a.initSettingsPath()
 		_ = a.LoadSettings()
+		_ = a.LoadPersistedHistory()
 		a.SyncOpenAtLogin()
 		a.SyncUpdaterState()
 		a.setupTray()
@@ -833,8 +837,12 @@ func (a *App) AddHistoryEntryWithPNG(img *image.RGBA, pngBytes []byte, title str
 	}
 	a.history = append([]HistoryEntry{entry}, a.history...)
 	a.trimHistoryLocked()
+	persist := a.persistHistory
 	w := a.editorWin
 	a.mu.Unlock()
+	if persist {
+		a.syncPersistedHistory()
+	}
 	if w != nil {
 		w.Update(func() {})
 	}
@@ -865,15 +873,21 @@ func (a *App) trimHistoryLocked() {
 // DeleteHistoryEntry removes a history item by ID and frees its buffers.
 func (a *App) DeleteHistoryEntry(id int) {
 	a.mu.Lock()
+	removed := false
 	for i, h := range a.history {
 		if h.ID == id {
 			a.history[i].PNG = nil
 			a.history[i].Thumb = nil
 			a.history = append(a.history[:i], a.history[i+1:]...)
+			removed = true
 			break
 		}
 	}
+	persist := a.persistHistory
 	a.mu.Unlock()
+	if removed && persist {
+		a.syncPersistedHistory()
+	}
 	reclaimMemoryAsync()
 }
 

@@ -1,0 +1,173 @@
+package app
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestHistoryPersistenceOptInRoundTripAndPrivacyPurge(t *testing.T) {
+	tmp := t.TempDir()
+	settingsPath := filepath.Join(tmp, "settings.json")
+	histDir := filepath.Join(tmp, "history")
+
+	a := New()
+	a.SetSettingsPath(settingsPath)
+	a.SetHistoryDataDir(histDir)
+
+	if a.PersistHistory() {
+		t.Fatalf("expected PersistHistory to default to false (privacy mode)")
+	}
+
+	img1 := solidTestRGBA(64, 48, color.RGBA{R: 20, G: 110, B: 240, A: 255})
+	img2 := solidTestRGBA(80, 50, color.RGBA{R: 240, G: 90, B: 40, A: 255})
+
+	// 1. In default privacy mode, adding history must NOT create disk files.
+	a.AddHistoryEntry(img1, "first")
+	if _, err := os.Stat(histDir); !os.IsNotExist(err) {
+		t.Fatalf("expected no history dir on disk while PersistHistory=false, stat err=%v", err)
+	}
+
+	// 2. Enabling PersistHistory immediately persists existing in-memory entry + subsequent captures.
+	a.SetPersistHistory(true)
+	a.AddHistoryEntry(img2, "second")
+
+	if _, err := os.Stat(filepath.Join(histDir, "index.json")); err != nil {
+		t.Fatalf("expected index.json after enabling PersistHistory: %v", err)
+	}
+
+	// 3. Simulated app restart: fresh App loads settings + persisted history without eager thumbs.
+	b := New()
+	b.SetSettingsPath(settingsPath)
+	b.SetHistoryDataDir(histDir)
+	if err := b.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings failed: %v", err)
+	}
+	if !b.PersistHistory() {
+		t.Fatalf("expected PersistHistory=true to persist in settings.json")
+	}
+	if err := b.LoadPersistedHistory(); err != nil {
+		t.Fatalf("LoadPersistedHistory failed: %v", err)
+	}
+
+	if len(b.history) != 2 {
+		t.Fatalf("restored history count = %d, want 2", len(b.history))
+	}
+	if b.history[0].Title != "second" || b.history[1].Title != "first" {
+		t.Fatalf("unexpected restored order: [%q, %q]", b.history[0].Title, b.history[1].Title)
+	}
+	if b.history[0].Thumb != nil || b.history[1].Thumb != nil {
+		t.Fatalf("expected cold LoadPersistedHistory to defer Thumb bitmap decoding until UI renders")
+	}
+	if decoded := b.history[0].DecodeImage(); decoded == nil || decoded.Bounds().Dx() != 80 || decoded.Bounds().Dy() != 50 {
+		t.Fatalf("restored PNG decode mismatch: %v", decoded)
+	}
+	if bmp := b.EnsureHistoryThumb(b.history[0].ID); bmp == nil {
+		t.Fatalf("expected EnsureHistoryThumb to lazily build thumbnail bitmap")
+	}
+
+	// 4. Deleting an entry prunes its PNG file from disk.
+	delID := b.history[1].ID
+	b.DeleteHistoryEntry(delID)
+	if _, err := os.Stat(filepath.Join(histDir, "capture_1.png")); !os.IsNotExist(err) {
+		t.Fatalf("expected deleted capture PNG to be removed from disk, err=%v", err)
+	}
+
+	// 5. Disabling PersistHistory purges disk cache immediately while keeping in-memory session history.
+	b.SetPersistHistory(false)
+	if _, err := os.Stat(histDir); !os.IsNotExist(err) {
+		t.Fatalf("expected history dir purged on disk when disabling PersistHistory, err=%v", err)
+	}
+	if len(b.history) != 1 {
+		t.Fatalf("disabling disk persistence should keep current session history in memory, got %d", len(b.history))
+	}
+}
+
+func TestHistoryPersistenceEnforcesQuotaAndPrunesOrphans(t *testing.T) {
+	tmp := t.TempDir()
+	histDir := filepath.Join(tmp, "history")
+
+	a := New()
+	a.SetSettingsPath(filepath.Join(tmp, "settings.json"))
+	a.SetHistoryDataDir(histDir)
+	a.SetPersistHistory(true)
+
+	// Drop an orphan file into the history directory to ensure pruning removes it.
+	if err := os.MkdirAll(histDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(histDir, "stale_orphan.png")
+	if err := os.WriteFile(orphan, []byte("orphan"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add 15 entries (> maxHistoryEntries=12) with 3 MiB synthetic payloads (> 24 MiB cap).
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	payload := bytes.Repeat([]byte{0x89, 0x50, 0x4E, 0x47}, (3<<20)/4)
+	for i := 0; i < 15; i++ {
+		a.AddHistoryEntryWithPNG(img, payload, "bulk")
+	}
+
+	if len(a.history) > maxHistoryEntries {
+		t.Fatalf("in-memory history exceeded entry cap: %d > %d", len(a.history), maxHistoryEntries)
+	}
+	totalMem := 0
+	for _, h := range a.history {
+		totalMem += len(h.PNG)
+	}
+	if totalMem > maxHistoryBytes {
+		t.Fatalf("in-memory history exceeded byte budget: %d > %d", totalMem, maxHistoryBytes)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("expected orphan file pruned from history directory")
+	}
+	entries, err := os.ReadDir(histDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pngCount := 0
+	for _, de := range entries {
+		if filepath.Ext(de.Name()) == ".png" {
+			pngCount++
+		}
+	}
+	if pngCount != len(a.history) {
+		t.Fatalf("on-disk PNG count = %d, want %d (matching retained history)", pngCount, len(a.history))
+	}
+}
+
+func TestSettingsPersistHistoryToggleHeadless(t *testing.T) {
+	tmp := t.TempDir()
+	a := New()
+	a.SetSettingsPath(filepath.Join(tmp, "settings.json"))
+	a.SetHistoryDataDir(filepath.Join(tmp, "history"))
+	a.editor.OpenSettings()
+
+	tt := ui.NewTesterWith(a.editor.View, 1180, 760, ui.TesterOptions{
+		Preferences: ui.Preferences{
+			ReduceMotion:       true,
+			ReduceTransparency: true,
+		},
+	})
+
+	if a.PersistHistory() {
+		t.Fatalf("expected PersistHistory initially false")
+	}
+	if err := tt.Click("跨重启保留历史"); err != nil {
+		t.Fatalf("failed clicking persist history switch: %v", err)
+	}
+	if !a.PersistHistory() {
+		t.Fatalf("expected clicking switch to enable PersistHistory")
+	}
+	if err := tt.Click("跨重启保留历史"); err != nil {
+		t.Fatalf("failed toggling persist history switch off: %v", err)
+	}
+	if a.PersistHistory() {
+		t.Fatalf("expected second click to disable PersistHistory")
+	}
+}

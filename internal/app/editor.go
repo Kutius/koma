@@ -116,6 +116,7 @@ type EditorState struct {
 	openAtLoginToggle      bool
 	autoCheckUpdatesToggle bool
 	quickSaveToggle        bool
+	persistHistoryToggle   bool
 	themeChoice            ThemeMode
 	themeChoiceSynced      ThemeMode
 	themeSelectOpen        bool

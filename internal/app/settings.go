@@ -87,6 +87,7 @@ type persistedSettings struct {
 	SaveDir        *string `json:"save_dir,omitempty"`
 	SaveFormat     *string `json:"save_format,omitempty"`
 	QuickSave      *bool   `json:"quick_save,omitempty"`
+	PersistHistory *bool   `json:"persist_history,omitempty"`
 	OCREngine      *string `json:"ocr_engine,omitempty"`
 	RedactKeywords *string `json:"redact_keywords,omitempty"`
 }
@@ -164,6 +165,9 @@ func (a *App) LoadSettings() error {
 	if ps.QuickSave != nil {
 		a.quickSave = *ps.QuickSave
 	}
+	if ps.PersistHistory != nil {
+		a.persistHistory = *ps.PersistHistory
+	}
 	if ps.OCREngine != nil {
 		a.ocrEngine = ocr.NormalizeEngine(*ps.OCREngine)
 	}
@@ -188,6 +192,7 @@ func (a *App) SaveSettings() error {
 	saveDir := a.saveDir
 	saveFmt := normalizeSaveFormat(a.saveFormat)
 	quickSave := a.quickSave
+	persistHistory := a.persistHistory
 	ocrEng := string(ocr.NormalizeEngine(string(a.ocrEngine)))
 	redactKw := a.redactKeywords
 	a.mu.Unlock()
@@ -209,6 +214,7 @@ func (a *App) SaveSettings() error {
 		SaveDir:        &saveDir,
 		SaveFormat:     &saveFmt,
 		QuickSave:      &quickSave,
+		PersistHistory: &persistHistory,
 		OCREngine:      &ocrEng,
 		RedactKeywords: &redactKw,
 	}

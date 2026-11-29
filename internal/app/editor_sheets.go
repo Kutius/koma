@@ -24,6 +24,7 @@ func (e *EditorState) OpenSettings() {
 	e.openAtLoginToggle = e.app.OpenAtLogin()
 	e.autoCheckUpdatesToggle = e.app.AutomaticUpdateChecks()
 	e.quickSaveToggle = e.app.QuickSave()
+	e.persistHistoryToggle = e.app.PersistHistory()
 	e.redactKeywordsInput = e.app.RedactKeywords()
 	e.syncSettingsSelectChoices()
 	e.themeSelectOpen = false
@@ -237,6 +238,17 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 									},
 								})
 							})
+
+							e.renderLiquidSwitchRowTip(c, tk, "settings-persist-history", "跨重启保留历史",
+								"开启后在本地保留最近最多 12 张压缩截图（上限 24 MB）；关闭时仅存内存并清理磁盘缓存",
+								&e.persistHistoryToggle, func(on bool) {
+									e.app.SetPersistHistory(on)
+									if on {
+										e.SetToast("已开启跨重启保留最近截图（上限 12 张 / 24 MB）")
+									} else {
+										e.SetToast("已切换为纯内存隐私模式并清理历史缓存")
+									}
+								})
 						})
 
 						// Section 2: Save Preferences
@@ -737,10 +749,17 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 }
 
 func (e *EditorState) renderLiquidSwitchRow(c *ui.Context, tk appleTokens, key, label string, on *bool, onChanged func(bool)) {
+	e.renderLiquidSwitchRowTip(c, tk, key, label, "", on, onChanged)
+}
+
+func (e *EditorState) renderLiquidSwitchRowTip(c *ui.Context, tk appleTokens, key, label, tip string, on *bool, onChanged func(bool)) {
 	sw := ui.SwitchBase(c.Key(key), on).
 		Height(38).Padding(0, 12, 0, 12).Radius(13).
 		Background(tk.hoverFill.Alpha(0.55)).AlignItems(ui.Center).
 		Label(label).Cursor(ui.CursorPointer)
+	if tip != "" {
+		sw.Tooltip(tip)
+	}
 	if sw.Hovered() {
 		sw.Background(tk.hoverFill)
 	}

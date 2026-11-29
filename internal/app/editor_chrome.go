@@ -205,9 +205,13 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 						Transition(glasswork.StaggeredEnterTransition(i))
 					glasswork.ApplyLiquidButton(card, glasswork.CardHoverOpts())
 					card.Children(func() {
-						if it.Thumb != nil {
+						thumb := it.Thumb
+						if thumb == nil {
+							thumb = e.app.EnsureHistoryThumb(it.ID)
+						}
+						if thumb != nil {
 							ui.Box(c).Height(84).Radius(10).Background(tk.canvasBg).Center().Children(func() {
-								ui.Image(c, it.Thumb).Fill().Fit(ui.Contain).Radius(10)
+								ui.Image(c, thumb).Fill().Fit(ui.Contain).Radius(10)
 							})
 						}
 					})
@@ -788,9 +792,13 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 				}
 				glasswork.ApplyLiquidButton(card, glasswork.CardHoverOpts())
 				card.Children(func() {
-					if it.Thumb != nil {
+					thumb := it.Thumb
+					if thumb == nil {
+						thumb = e.app.EnsureHistoryThumb(it.ID)
+					}
+					if thumb != nil {
 						ui.Box(c).Height(96).Radius(8).Background(tk.canvasBg).Center().Children(func() {
-							ui.Image(c, it.Thumb).Fill().Fit(ui.Contain).Radius(8)
+							ui.Image(c, thumb).Fill().Fit(ui.Contain).Radius(8)
 						})
 					}
 					ui.Row(c).Padding(0, 3, 0, 3).AlignItems(ui.Center).Gap(4).Children(func() {
