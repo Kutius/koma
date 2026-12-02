@@ -83,6 +83,8 @@ koma/
     │   ├── editor_canvas.go      # Studio viewport pan/zoom, vector canvas rendering, inline text input
     │   ├── editor_chrome.go      # Minimalist Home stage, top floating capsules, bottom dock, floating history drawer
     │   ├── editor_sheets.go      # Help sheet and 2-column Liquid Glass Settings sheet
+    │   ├── ocr.go                # Offline OCR engine dispatch, redaction helpers, editable fallback text window
+    │   ├── ocr_live.go           # In-place Live Text OCR state, async worker/cache, Apple optical scan aura, selection & floating controls
     │   ├── settings.go           # Persisted settings (theme, hotkeys, save prefs, OCR engine, persist_history)
     │   ├── updater.go            # MyGo native updater plugin integration & defaultAppVersion
     │   ├── pin.go                # Always-on-top frameless desktop Pin windows (scroll zoom / tall scroll, Alt+scroll opacity)
@@ -92,7 +94,7 @@ koma/
     │   ├── painter.go            # Live GPU vector annotation rendering inside ui.Painter
     │   ├── render.go             # Export compositor: 3-pass separable blur, modern mosaics, spotlight, SVG CJK/Unicode rasterization
     │   └── render_test.go        # Composite & PNG encoding tests
-    ├── ocr/                      # Offline OCR engine selector & on-demand PP-OCRv6 ONNX Runtime engine
+    ├── ocr/                      # Offline OCR engine selector, shared reading-line layout, and on-demand PP-OCRv6 ONNX Runtime engine
     ├── redact/                   # Offline smart redaction (regex/keyword detection, token refinement)
     ├── stitch/
     │   ├── stitcher.go           # Zero-alloc incremental vertical long-screenshot stitcher (sticky header/footer/sidebar/scrollbar resilience, 16,000px cap)
