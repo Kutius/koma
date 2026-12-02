@@ -10,6 +10,7 @@ import (
 	"koma/internal/canvas"
 	"koma/internal/glasswork"
 	"koma/internal/icons"
+	"koma/internal/ocr"
 )
 
 func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
@@ -90,10 +91,8 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			}
 			appleGlassDivider(c, tk)
 
-			if appleIconBtn(c, tk, icons.OCR, "提取文字", "文字识别 OCR", false) {
-				if comp := e.ExportComposite(); comp != nil {
-					e.app.RecognizeTextFromImage(comp)
-				}
+			if appleIconBtn(c, tk, icons.OCR, "提取文字", "提取文字 (Shift+O)", e.liveOCR.Active) {
+				e.toggleLiveOCR()
 			}
 			if appleIconBtn(c, tk, icons.Pin, "贴图", "贴图到桌面 (Ctrl+P)", false) {
 				e.pinComposite()
@@ -285,6 +284,9 @@ func drawAppleMeshWallpaper(pt *ui.Painter, r ui.Rect, dark bool) {
 }
 
 func (e *EditorState) hasContextualControls() bool {
+	if e.liveOCR.Active {
+		return true
+	}
 	switch e.tool {
 	case canvas.ToolSelect:
 		return (e.selectedIdx >= 0 && e.selectedIdx < len(e.annotations)) || len(e.annotations) > 0
@@ -314,6 +316,24 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 				sub.Clicked()
 
 				sub.Children(func() {
+					if e.liveOCR.Active {
+						renderLiveOCRSubControls(c, e.app, &e.liveOCR, tk.inks, liveOCRBarCallbacks{
+							KeyPrefix: "studio-ocr",
+							OnSwitchEngine: func(next ocr.Engine) {
+								e.startLiveOCR(next, true)
+							},
+							OnOpenSettings: func() {
+								e.OpenSettings()
+							},
+							OnCopy: func() {
+								e.copyLiveOCRText()
+							},
+							OnOpenTextWindow: func() {
+								e.openLiveOCRTextWindow()
+							},
+						})
+						return
+					}
 					switch e.tool {
 					case canvas.ToolSelect:
 						if e.selectedIdx >= 0 && e.selectedIdx < len(e.annotations) {
@@ -564,10 +584,11 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 					if idx == 1 || idx == 9 || idx == 11 {
 						appleGlassDivider(c, tk)
 					}
-					active := e.tool == item.tool
+					active := !e.liveOCR.Active && e.tool == item.tool
 					tip := fmt.Sprintf("%s (%s)", item.tool.Name(), item.tool.Shortcut())
 					if appleDockToolBtn(c, tk, item.ic, item.tool.Name(), tip, active) {
 						e.commitTextEdit()
+						e.exitLiveOCR()
 						e.tool = item.tool
 						if item.tool != canvas.ToolSelect {
 							e.setSelectedAnnotation(-1)
@@ -576,6 +597,44 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 				}
 			})
 		})
+}
+
+func (e *EditorState) renderStudioLiveOCRSelectionPill(c *ui.Context, tk appleTokens) {
+	if e.baseImg == nil {
+		return
+	}
+	selPx, ok := e.liveOCR.SelectionBoundsPx()
+	if !ok {
+		return
+	}
+	viewW, viewH := c.Size()
+	if viewW <= 0 || viewH <= 0 {
+		return
+	}
+	_, _, imgOffX, imgOffY := e.docDisplaySize()
+	ox := e.panX + float32(imgOffX)*e.zoom
+	oy := e.panY + float32(imgOffY)*e.zoom
+	selDip := ui.Rect{
+		X: ox + float32(selPx.Min.X)*e.zoom,
+		Y: oy + float32(selPx.Min.Y)*e.zoom,
+		W: float32(selPx.Dx()) * e.zoom,
+		H: float32(selPx.Dy()) * e.zoom,
+	}
+	avoid := []ui.Rect{
+		{X: 0, Y: 0, W: viewW, H: 60},
+		{X: 0, Y: viewH - 122, W: viewW, H: 122},
+	}
+	renderLiveOCRQuickCopyPill(
+		c,
+		"studio-ocr-copy-pill",
+		selDip,
+		viewW, viewH,
+		avoid,
+		tk.glass, tk.inks,
+		e.liveOCR.SelectedText(),
+		func() { e.copyLiveOCRText() },
+		func() { e.liveOCR.ClearSelection() },
+	)
 }
 
 func (e *EditorState) renderAppleColorDots(c *ui.Context, tk appleTokens) {

@@ -44,6 +44,12 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 	switch {
 	case e.panning:
 		cur = ui.CursorGrabbing
+	case e.liveOCR.Active:
+		if e.liveOCR.Dragging || e.liveOCR.HoverValid {
+			cur = ui.CursorText
+		} else {
+			cur = ui.CursorDefault
+		}
 	case e.movingAnn:
 		cur = ui.CursorMove
 	case e.tool == canvas.ToolSelect:
@@ -126,6 +132,10 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				e.cancelTextEdit()
 				return true
 			}
+			if ev.Button == 1 && e.liveOCR.Active {
+				e.exitLiveOCR()
+				return true
+			}
 			if ev.Button == 2 || (ev.Button == 0 && c.KeyDown(ui.KeySpace)) {
 				e.panning = true
 				e.panLastX, e.panLastY = ev.X, ev.Y
@@ -135,6 +145,15 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				return false
 			}
 			ix, iy := viewToImg(ev.X, ev.Y)
+
+			if e.liveOCR.Active {
+				if ix >= 0 && ix <= bw && iy >= 0 && iy <= bh {
+					e.liveOCR.PointerDown(ix, iy, ev.Clicks, ev.Mods)
+				} else {
+					e.liveOCR.ClearSelection()
+				}
+				return true
+			}
 
 			if e.textEditing {
 				e.commitTextEdit()
@@ -276,12 +295,24 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			}
 			ix, iy := viewToImg(ev.X, ev.Y)
 
+			if e.liveOCR.Active {
+				if e.liveOCR.Dragging {
+					e.liveOCR.PointerMove(clamp32(ix, 0, bw), clamp32(iy, 0, bh))
+					return true
+				}
+				if ix >= 0 && ix <= bw && iy >= 0 && iy <= bh {
+					e.liveOCR.UpdateHover(ix, iy)
+				} else {
+					e.liveOCR.ClearHover()
+				}
+			}
+
 			px, py := int(math.Floor(float64(ix))), int(math.Floor(float64(iy)))
 			if r, g, b, ok := winapi.ColorAt(e.baseImg, px, py); ok {
 				e.hoverValid = true
 				e.hoverImgX, e.hoverImgY = px, py
 				e.hoverR, e.hoverG, e.hoverB = r, g, b
-				if e.tool == canvas.ToolMeasure && (px != e.lastMeasX || py != e.lastMeasY) {
+				if !e.liveOCR.Active && e.tool == canvas.ToolMeasure && (px != e.lastMeasX || py != e.lastMeasY) {
 					e.liveMeasure = winapi.MeasureEdges(e.baseImg, px, py, e.measureSens)
 					e.lastMeasX, e.lastMeasY = px, py
 				}
@@ -356,6 +387,11 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 		case ui.InputPointerUp:
 			if e.panning {
 				e.panning = false
+				return true
+			}
+			if e.liveOCR.Active && e.liveOCR.Dragging {
+				ix, iy := viewToImg(ev.X, ev.Y)
+				e.liveOCR.PointerUp(clamp32(ix, 0, bw), clamp32(iy, 0, bh), ev.Mods, ev.Canceled)
 				return true
 			}
 			if e.movingAnn {
@@ -484,7 +520,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			if e.drawing {
 				canvas.DrawAnnotationLive(pt, e.draftAnn, ox, oy, e.zoom, false, true)
 			}
-			if !e.drawing && (e.tool == canvas.ToolPixelate || e.tool == canvas.ToolBlur) && e.hoverValid {
+			if !e.liveOCR.Active && !e.drawing && (e.tool == canvas.ToolPixelate || e.tool == canvas.ToolBlur) && e.hoverValid {
 				if hoverRemoveIdx >= 0 && hoverRemoveIdx < len(e.annotations) {
 					minX, minY, maxX, maxY := e.annotations[hoverRemoveIdx].Bounds()
 					hr := ui.Rect{
@@ -505,7 +541,13 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				}
 			}
 
-			if e.tool == canvas.ToolMeasure && e.hoverValid && e.liveMeasure.Valid {
+			if e.liveOCR.Active {
+				pt.Clip(docRect, 8, func() {
+					e.liveOCR.Draw(pt, docRect, ox, oy, e.zoom, e.zoom, c.Preferences().ReduceMotion)
+				})
+			}
+
+			if !e.liveOCR.Active && e.tool == canvas.ToolMeasure && e.hoverValid && e.liveMeasure.Valid {
 				m := e.liveMeasure
 				preview := canvas.Annotation{
 					Kind:       canvas.ToolMeasure,
@@ -519,7 +561,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				canvas.DrawAnnotationLive(pt, preview, ox, oy, e.zoom, false, true)
 			}
 
-			if e.tool == canvas.ToolCrop && e.hasCrop {
+			if !e.liveOCR.Active && e.tool == canvas.ToolCrop && e.hasCrop {
 				bw := float32(e.baseImg.Bounds().Dx())
 				bh := float32(e.baseImg.Bounds().Dy())
 				x0, x1 := e.cropX0, e.cropX1

@@ -65,6 +65,7 @@ func (p *overlayPane) view(c *ui.Context) {
 	viewW, viewH := c.Size()
 	p.lastViewW, p.lastViewH = viewW, viewH
 	p.drainPendingRedact()
+	p.drainPendingLiveOCR()
 
 	otherHasSelection := p.session != nil && p.session.otherSelectionPane(p) != nil
 
@@ -72,6 +73,10 @@ func (p *overlayPane) view(c *ui.Context) {
 	if c.Shortcut(0, ui.KeyEscape) {
 		if p.textEditing {
 			p.cancelTextEdit()
+			return
+		}
+		if p.liveOCR.Active {
+			p.exitLiveOCR()
 			return
 		}
 		p.session.closeAll()
@@ -117,6 +122,20 @@ func (p *overlayPane) view(c *ui.Context) {
 			}
 		}
 	} else if p.hasSelection {
+		if c.Shortcut(ui.Shift, ui.KeyO) && !c.FocusTakesText() {
+			p.toggleLiveOCR(viewW, viewH)
+			return
+		}
+		if p.liveOCR.Active && !c.FocusTakesText() {
+			if c.Shortcut(ui.Ctrl, ui.KeyA) && !p.liveOCR.Loading {
+				p.liveOCR.SelectAll()
+				return
+			}
+			if (c.Shortcut(0, ui.KeyEnter) || c.Shortcut(ui.Ctrl, ui.KeyC)) && !p.liveOCR.Loading && p.liveOCR.HasText() {
+				p.copyLiveOCRText(true)
+				return
+			}
+		}
 		if c.Shortcut(0, ui.KeyEnter) && !c.FocusTakesText() {
 			p.commitCopy(viewW, viewH)
 			return
@@ -204,6 +223,7 @@ func (p *overlayPane) view(c *ui.Context) {
 
 			if c.Shortcut(0, ui.KeyB) {
 				p.commitTextEdit()
+				p.exitLiveOCR()
 				if p.activeTool == canvas.ToolPixelate && p.mosaicStyle == canvas.MosaicBlur {
 					p.activeTool = canvas.ToolSelect
 				} else {
@@ -230,6 +250,7 @@ func (p *overlayPane) view(c *ui.Context) {
 			for _, sk := range shortcuts {
 				if c.Shortcut(0, sk.k) {
 					p.commitTextEdit()
+					p.exitLiveOCR()
 					if p.activeTool == sk.t {
 						p.activeTool = canvas.ToolSelect
 					} else {
@@ -252,7 +273,26 @@ func (p *overlayPane) view(c *ui.Context) {
 
 	cur := ui.CursorCrosshair
 	if p.hasSelection && p.dragMode == dragNone {
-		if p.movingAnn {
+		if p.liveOCR.Active {
+			switch p.hitHandle(p.mouseX, p.mouseY) {
+			case dragResizeNW, dragResizeSE:
+				cur = ui.CursorResizeNWSE
+			case dragResizeNE, dragResizeSW:
+				cur = ui.CursorResizeNESW
+			case dragResizeN, dragResizeS:
+				cur = ui.CursorResizeNS
+			case dragResizeE, dragResizeW:
+				cur = ui.CursorResizeEW
+			case dragMove:
+				if p.liveOCR.Dragging || p.liveOCR.HoverValid {
+					cur = ui.CursorText
+				} else {
+					cur = ui.CursorDefault
+				}
+			default:
+				cur = ui.CursorDefault
+			}
+		} else if p.movingAnn {
 			cur = ui.CursorMove
 		} else if p.activeTool == canvas.ToolText {
 			cur = ui.CursorText
@@ -368,6 +408,15 @@ func (p *overlayPane) view(c *ui.Context) {
 					p.session.activateHoverPane(p)
 				}
 
+				if p.liveOCR.Active && p.liveOCR.Dragging {
+					x0, y0, x1, y1 := p.normSel()
+					cx := clamp32(ev.X, x0, x1)
+					cy := clamp32(ev.Y, y0, y1)
+					px, py := p.dipToPxF(cx, cy, viewW, viewH)
+					p.liveOCR.PointerMove(px, py)
+					return true
+				}
+
 				if p.movingAnn && p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
 					px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
 					if !p.moveAnnMoved {
@@ -449,6 +498,14 @@ func (p *overlayPane) view(c *ui.Context) {
 								p.lastMeasurePxX, p.lastMeasurePxY = px, py
 							}
 						}
+					} else if p.liveOCR.Active {
+						x0, y0, x1, y1 := p.normSel()
+						if ev.X >= x0 && ev.X <= x1 && ev.Y >= y0 && ev.Y <= y1 {
+							px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
+							p.liveOCR.UpdateHover(px, py)
+						} else {
+							p.liveOCR.ClearHover()
+						}
 					} else if p.activeTool == canvas.ToolMeasure {
 						px, py := p.dipToPx(ev.X, ev.Y, viewW, viewH)
 						if px != p.lastMeasurePxX || py != p.lastMeasurePxY {
@@ -499,6 +556,10 @@ func (p *overlayPane) view(c *ui.Context) {
 				if ev.Button == 1 {
 					if p.textEditing {
 						p.cancelTextEdit()
+						return true
+					}
+					if p.liveOCR.Active {
+						p.exitLiveOCR()
 						return true
 					}
 					if p.hasSelection {
@@ -564,6 +625,23 @@ func (p *overlayPane) view(c *ui.Context) {
 				if p.hasSelection {
 					x0, y0, x1, y1 := p.normSel()
 					insideSel := ev.X >= x0 && ev.X <= x1 && ev.Y >= y0 && ev.Y <= y1
+
+					if p.liveOCR.Active {
+						mode := p.hitHandle(ev.X, ev.Y)
+						if mode != dragNone && mode != dragMove {
+							p.selectedAnnIdx = -1
+							p.selX0, p.selY0, p.selX1, p.selY1 = p.normSel()
+							p.origX0, p.origY0, p.origX1, p.origY1 = p.selX0, p.selY0, p.selX1, p.selY1
+							p.dragStartX, p.dragStartY = ev.X, ev.Y
+							p.dragMode = mode
+							return true
+						}
+						if insideSel {
+							px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
+							p.liveOCR.PointerDown(px, py, ev.Clicks, ev.Mods)
+							return true
+						}
+					}
 
 					if p.activeTool != canvas.ToolSelect && insideSel {
 						px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
@@ -723,6 +801,14 @@ func (p *overlayPane) view(c *ui.Context) {
 				if ev.Button != 0 {
 					return false
 				}
+				if p.liveOCR.Active && p.liveOCR.Dragging {
+					x0, y0, x1, y1 := p.normSel()
+					cx := clamp32(ev.X, x0, x1)
+					cy := clamp32(ev.Y, y0, y1)
+					px, py := p.dipToPxF(cx, cy, viewW, viewH)
+					p.liveOCR.PointerUp(px, py, ev.Mods, ev.Canceled)
+					return true
+				}
 				if p.movingAnn {
 					moved := p.moveAnnMoved
 					fromText := p.moveAnnFromTextTool
@@ -819,7 +905,12 @@ func (p *overlayPane) view(c *ui.Context) {
 					}
 				} else if mode != dragNone {
 					p.selX0, p.selY0, p.selX1, p.selY1 = p.normSel()
+					wasLiveOCR := p.liveOCR.Active
+					prevEng := p.liveOCR.Engine
 					p.clearRedactCache()
+					if wasLiveOCR {
+						p.startLiveOCR(viewW, viewH, prevEng, true)
+					}
 				}
 				return true
 			}
@@ -879,7 +970,7 @@ func (p *overlayPane) view(c *ui.Context) {
 						if p.drawing {
 							canvas.DrawAnnotationLive(pt, p.draftAnn, 0, 0, scale, false, true)
 						}
-						if !p.drawing && (p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolBlur) && p.mouseInside {
+						if !p.liveOCR.Active && !p.drawing && (p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolBlur) && p.mouseInside {
 							if hoverRemoveIdx >= 0 && hoverRemoveIdx < len(p.annotations) {
 								minX, minY, maxX, maxY := p.annotations[hoverRemoveIdx].Bounds()
 								hr := ui.Rect{
@@ -899,7 +990,10 @@ func (p *overlayPane) view(c *ui.Context) {
 								drawWordRedactHint(pt, wr, hoverWordIsLine)
 							}
 						}
-						if p.activeTool == canvas.ToolMeasure && p.mouseInside && p.lastMeasure.Valid {
+						if p.liveOCR.Active {
+							p.liveOCR.Draw(pt, selRect, 0, 0, pxToDipX, pxToDipY, c.Preferences().ReduceMotion)
+						}
+						if !p.liveOCR.Active && p.activeTool == canvas.ToolMeasure && p.mouseInside && p.lastMeasure.Valid {
 							m := p.lastMeasure
 							preview := canvas.Annotation{
 								Kind:       canvas.ToolMeasure,
@@ -918,7 +1012,7 @@ func (p *overlayPane) view(c *ui.Context) {
 				pt.Stroke(ui.Rect{X: selRect.X - 1, Y: selRect.Y - 1, W: selRect.W + 2, H: selRect.H + 2}, ui.RGBA(255, 255, 255, 0.72), 2, 1)
 				pt.Stroke(selRect, appleBlue, 1, 1.8)
 
-				if p.hasSelection && p.dragMode == dragNone && !p.drawing {
+				if p.hasSelection && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Dragging {
 					cx, cy := (bx0+bx1)/2, (by0+by1)/2
 					pts := [8][2]float32{
 						{bx0, by0}, {cx, by0}, {bx1, by0},
@@ -1003,8 +1097,13 @@ func (p *overlayPane) view(c *ui.Context) {
 			p.renderInlineTextEditor(c, viewW, viewH)
 		}
 
+		// SIBLING layer above `surface`: Floating quick-copy pill beside active Live Text selection
+		if p.hasSelection && p.liveOCR.Active && !p.liveOCR.Loading && p.liveOCR.HasSelection() && !p.liveOCR.Dragging && p.dragMode == dragNone {
+			p.renderLiveOCRSelectionPill(c, viewW, viewH)
+		}
+
 		// SIBLING layer above `surface`: QQ-style Glasswork Liquid Glass Toolbar!
-		if p.hasSelection && p.dragMode == dragNone && !p.drawing {
+		if p.hasSelection && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Dragging {
 			p.renderQQGlassToolbar(c, viewW, viewH)
 		}
 	})

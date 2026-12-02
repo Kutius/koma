@@ -13,6 +13,7 @@ import (
 
 	"koma/internal/canvas"
 	"koma/internal/glasswork"
+	"koma/internal/ocr"
 	"koma/internal/redact"
 	"koma/internal/winapi"
 )
@@ -118,7 +119,7 @@ type overlayPane struct {
 	nextAnnID       int
 	nextCounter     int
 
-	// Offline smart redaction & point-to-redact OCR word cache (scoped to current selection)
+	// Offline smart redaction & in-place Live Text OCR state (scoped to current selection)
 	redactMu      sync.Mutex
 	redactBusy    bool
 	redactGen     int
@@ -128,6 +129,7 @@ type overlayPane struct {
 	pendingRedact *pendingRedactOutcome
 	redactNotice  string
 	redactUntil   time.Time
+	liveOCR       liveTextState
 
 	annotations []canvas.Annotation
 	undoStack   [][]canvas.Annotation
@@ -317,6 +319,8 @@ func (p *overlayPane) clearHoverState() bool {
 type pendingRedactOutcome struct {
 	gen       int
 	selRect   image.Rectangle
+	res       winapi.OCRResult
+	eng       ocr.Engine
 	words     []winapi.OCRWord
 	kind      canvas.Tool
 	style     canvas.MosaicStyle
@@ -347,6 +351,7 @@ func (p *overlayPane) clearRedactCache() {
 	p.ocrWords = nil
 	p.ocrLines = nil
 	p.ocrSelRect = image.Rectangle{}
+	p.liveOCR.Reset()
 	p.redactNotice = ""
 	p.redactUntil = time.Time{}
 }
@@ -457,6 +462,41 @@ func (h *TestOverlayHandle) Annotations() []canvas.Annotation {
 }
 func (h *TestOverlayHandle) ApplyOCRWordsForTest(words []winapi.OCRWord) int {
 	return h.pane.applySmartRedactWords(words, h.pane.capture.Image.Bounds(), h.pane.activeTool, h.pane.mosaicStyle, int(math.Round(h.pane.blockSize)))
+}
+func (h *TestOverlayHandle) LiveOCRActive() bool        { return h.pane.liveOCR.Active }
+func (h *TestOverlayHandle) LiveOCRSelectedText() string { return h.pane.liveOCR.SelectedText() }
+func (h *TestOverlayHandle) LiveOCRAllText() string      { return h.pane.liveOCR.AllText() }
+func (h *TestOverlayHandle) ApplyLiveOCRResultForTest(res winapi.OCRResult) {
+	sel := h.pane.selectionPxRect(h.pane.lastViewW, h.pane.lastViewH)
+	if sel.Empty() && h.pane.capture.Image != nil {
+		sel = h.pane.capture.Image.Bounds()
+	}
+	eng := ocr.EngineSystem
+	if h.pane.session != nil && h.pane.session.app != nil {
+		eng = h.pane.session.app.OCREngine()
+	}
+	h.pane.activeTool = canvas.ToolSelect
+	h.pane.selectedAnnIdx = -1
+	h.pane.liveOCR.CacheResult(res, eng, sel)
+	h.pane.cacheSmartRedactWords(res.Words, sel)
+	h.pane.liveOCR.SetResult(res, eng, sel.Min, h.pane.capture.Image, sel)
+}
+
+func (h *TestOverlayHandle) BeginLiveOCRScanForTest() {
+	sel := h.pane.selectionPxRect(h.pane.lastViewW, h.pane.lastViewH)
+	if sel.Empty() && h.pane.capture.Image != nil {
+		sel = h.pane.capture.Image.Bounds()
+	}
+	darkBg := false
+	if h.pane.capture.Image != nil {
+		if samp, ok := glasswork.SampleRegion(h.pane.capture.Image, sel); ok {
+			darkBg = samp.Luminance < 0.45
+		}
+	}
+	h.pane.activeTool = canvas.ToolSelect
+	h.pane.selectedAnnIdx = -1
+	h.pane.liveOCR.BeginLoading(ocr.EngineSystem, darkBg)
+	h.pane.liveOCR.ScanStart = time.Now().Add(-520 * time.Millisecond)
 }
 func (h *TestOverlayHandle) SelectedAnnIdx() int { return h.pane.selectedAnnIdx }
 func (h *TestOverlayHandle) TextEditing() bool   { return h.pane.textEditing }
@@ -1290,15 +1330,94 @@ func (p *overlayPane) commitSaveHDR(viewW, viewH float32) {
 	go app.SaveHDRPreferred(hdrCrop, nil)
 }
 
-func (p *overlayPane) commitOCR(viewW, viewH float32) {
+func (p *overlayPane) toggleLiveOCR(viewW, viewH float32) {
 	p.commitTextEdit()
-	finalImg := p.renderFinalSelection(viewW, viewH)
-	if finalImg == nil {
+	if p.liveOCR.Active {
+		p.exitLiveOCR()
 		return
 	}
+	p.activeTool = canvas.ToolSelect
+	p.selectedAnnIdx = -1
+	eng := ocr.EngineSystem
+	if p.session != nil && p.session.app != nil {
+		eng = p.session.app.OCREngine()
+	}
+	p.startLiveOCR(viewW, viewH, eng, false)
+}
+
+func (p *overlayPane) exitLiveOCR() {
+	p.liveOCR.Exit()
+}
+
+func (p *overlayPane) startLiveOCR(viewW, viewH float32, eng ocr.Engine, force bool) {
+	if !p.hasSelection || p.capture.Image == nil {
+		return
+	}
+	relPx := p.selectionPxRect(viewW, viewH)
+	winRef := p.win
+	p.liveOCR.StartAsync(p.session.app, p.capture.Image, relPx, eng, force, func() {
+		if winRef != nil {
+			winRef.Update(func() {})
+		}
+	})
+}
+
+func (p *overlayPane) drainPendingLiveOCR() {
+	p.liveOCR.Drain(p.capture.Image, func(res winapi.OCRResult, region image.Rectangle) {
+		p.cacheSmartRedactWords(res.Words, region)
+	})
+}
+
+func (p *overlayPane) cacheSmartRedactWords(words []winapi.OCRWord, selRect image.Rectangle) {
+	if p.capture.Image == nil || len(words) == 0 {
+		return
+	}
+	shifted := make([]winapi.OCRWord, 0, len(words))
+	for _, w := range words {
+		shifted = append(shifted, winapi.OCRWord{
+			Text: w.Text,
+			Rect: w.Rect.Add(selRect.Min),
+		})
+	}
+	p.ocrWords, p.ocrLines = redact.BuildInteractiveTokens(shifted, p.capture.Image)
+	p.ocrSelRect = selRect
+}
+
+func (p *overlayPane) copyLiveOCRText(closeAfter bool) {
+	txt, _ := p.liveOCR.TextForCopy()
+	if strings.TrimSpace(txt) == "" {
+		return
+	}
+	n := len([]rune(txt))
+	mygo.Clipboard.WriteText(txt)
+	if closeAfter {
+		app := p.session.app
+		p.session.closeAll()
+		if app != nil {
+			app.NotifyToast(fmt.Sprintf("已复制 %d 字到剪贴板", n))
+		}
+		return
+	}
+	p.setRedactNotice(fmt.Sprintf("已复制 %d 字", n))
+}
+
+func (p *overlayPane) openLiveOCRTextWindow(viewW, viewH float32) {
+	txt := p.liveOCR.AllText()
+	lines := p.liveOCR.LineCount()
+	eng := p.liveOCR.Engine
+	finalImg := p.renderFinalSelection(viewW, viewH)
 	app := p.session.app
 	p.session.closeAll()
-	app.RecognizeTextFromImage(finalImg)
+	if app == nil {
+		return
+	}
+	if strings.TrimSpace(txt) != "" {
+		app.OpenOCRTextWindow(finalImg, txt, lines, eng)
+		return
+	}
+	if finalImg != nil {
+		app.RecognizeTextFromImage(finalImg)
+	}
 }
 
 func (p *overlayPane) commitLongCapture(viewW, viewH float32) {
@@ -1388,6 +1507,7 @@ func (p *overlayPane) drainPendingRedact() {
 		p.setRedactNotice(out.errMsg)
 		return
 	}
+	p.liveOCR.CacheResult(out.res, out.eng, out.selRect)
 	n := p.applySmartRedactWords(out.words, out.selRect, out.kind, out.style, out.blockSize)
 	if n > 0 {
 		p.setRedactNotice(fmt.Sprintf("已智能打码 %d 处", n))
@@ -1434,6 +1554,7 @@ func (p *overlayPane) triggerSmartRedact(viewW, viewH float32) {
 		return
 	}
 	p.commitTextEdit()
+	p.exitLiveOCR()
 	kind := p.activeTool
 	if kind != canvas.ToolBlur {
 		kind = canvas.ToolPixelate
@@ -1489,10 +1610,12 @@ func (p *overlayPane) triggerSmartRedact(viewW, viewH float32) {
 		if appRef == nil {
 			out.errMsg = "离线识别不可用"
 		} else {
-			res, _, err := appRef.RecognizeOCR(crop)
+			res, usedEng, err := appRef.RecognizeOCR(crop)
 			if err != nil {
 				out.errMsg = "识别失败"
 			} else {
+				out.res = res
+				out.eng = usedEng
 				out.words = res.Words
 			}
 		}

@@ -10,6 +10,7 @@ import (
 	"koma/internal/canvas"
 	"koma/internal/glasswork"
 	"koma/internal/icons"
+	"koma/internal/ocr"
 	"koma/internal/winapi"
 )
 
@@ -156,7 +157,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		subW = 540
 	}
 
-	showSub := p.activeTool != canvas.ToolSelect
+	showSub := p.activeTool != canvas.ToolSelect || p.liveOCR.Active
 	barX, barY, subX, subY, placeSubBelow := ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW, showSub)
 
 	// Sample adaptive glass surface once per bar placement so it never flickers between Light/Dark!
@@ -207,6 +208,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			tip := fmt.Sprintf("%s (%s)", item.t.Name(), item.t.Shortcut())
 			if glassToolBtnScoped(c, inks, item.ic, item.t.Name(), tip, active, false, "qq-tool") {
 				p.commitTextEdit()
+				p.exitLiveOCR()
 				if active {
 					p.activeTool = canvas.ToolSelect
 				} else {
@@ -230,8 +232,8 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		if glassToolBtn(c, inks, icons.LongCapture, "长截图", "滚动长截图 (L)", false, false) {
 			p.commitLongCapture(viewW, viewH)
 		}
-		if glassToolBtn(c, inks, icons.OCR, "提取文字", "文字识别 OCR", false, false) {
-			p.commitOCR(viewW, viewH)
+		if glassToolBtn(c, inks, icons.OCR, "提取文字", "提取文字 (Shift+O)", p.liveOCR.Active, false) {
+			p.toggleLiveOCR(viewW, viewH)
 		}
 		if glassToolBtn(c, inks, icons.Pin, "贴图", "贴图到桌面", false, false) {
 			p.commitPin(viewW, viewH)
@@ -311,6 +313,28 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		subBar.Clicked()
 
 		subBar.Children(func() {
+			if p.liveOCR.Active {
+				renderLiveOCRSubControls(c, p.session.app, &p.liveOCR, inks, liveOCRBarCallbacks{
+					KeyPrefix: "qq-ocr",
+					OnSwitchEngine: func(next ocr.Engine) {
+						p.startLiveOCR(viewW, viewH, next, true)
+					},
+					OnOpenSettings: func() {
+						app := p.session.app
+						p.session.closeAll()
+						if app != nil {
+							app.ShowSettings()
+						}
+					},
+					OnCopy: func() {
+						p.copyLiveOCRText(true)
+					},
+					OnOpenTextWindow: func() {
+						p.openLiveOCRTextWindow(viewW, viewH)
+					},
+				})
+				return
+			}
 			switch p.activeTool {
 			case canvas.ToolPixelate, canvas.ToolBlur:
 				styles := []canvas.MosaicStyle{
@@ -491,6 +515,58 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			}
 		})
 	}
+}
+
+func (p *overlayPane) renderLiveOCRSelectionPill(c *ui.Context, viewW, viewH float32) {
+	if p.capture.Image == nil || viewW <= 0 || viewH <= 0 {
+		return
+	}
+	selPx, ok := p.liveOCR.SelectionBoundsPx()
+	if !ok {
+		return
+	}
+	iw := float32(max(1, p.capture.Image.Bounds().Dx()))
+	ih := float32(max(1, p.capture.Image.Bounds().Dy()))
+	pxToDipX := viewW / iw
+	pxToDipY := viewH / ih
+	selDip := ui.Rect{
+		X: float32(selPx.Min.X) * pxToDipX,
+		Y: float32(selPx.Min.Y) * pxToDipY,
+		W: float32(selPx.Dx()) * pxToDipX,
+		H: float32(selPx.Dy()) * pxToDipY,
+	}
+
+	// Compute toolbar rects to avoid overlapping qq-main-bar / qq-sub-bar.
+	x0, y0, x1, y1 := p.normSel()
+	mainW := p.measuredMainW
+	if mainW < 520 {
+		mainW = 706
+	}
+	subW := p.measuredSubW
+	if subW < 180 {
+		subW = 540
+	}
+	barX, barY, subX, subY, _ := ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW, true)
+	avoid := []ui.Rect{
+		{X: barX, Y: barY, W: mainW, H: 44},
+		{X: subX, Y: subY, W: subW, H: 40},
+	}
+
+	surf, inks := p.barSurf, p.barInks
+	if !p.hasBarKind {
+		surf, inks = glasswork.Dark(), glasswork.KindDark.Inks()
+	}
+	renderLiveOCRQuickCopyPill(
+		c,
+		"qq-ocr-copy-pill",
+		selDip,
+		viewW, viewH,
+		avoid,
+		surf, inks,
+		p.liveOCR.SelectedText(),
+		func() { p.copyLiveOCRText(true) },
+		func() { p.liveOCR.ClearSelection() },
+	)
 }
 
 func (p *overlayPane) renderOverlayColorDots(c *ui.Context, inks glasswork.InkColors) {

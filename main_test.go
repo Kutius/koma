@@ -130,6 +130,70 @@ func TestLiquidGlassShadersRenderSmoke(t *testing.T) {
 	if img := ttStudio.Image(); img == nil || img.Bounds().Empty() {
 		t.Fatalf("expected non-empty Liquid Glass Studio render")
 	}
+
+	if dumpDir := os.Getenv("KOMA_PREVIEW_DIR"); dumpDir != "" {
+		// Dark screenshot Live OCR contrast check
+		ovDark := app.NewTestOverlayView(a, sample, canvas.ToolSelect)
+		ttDark := ui.NewTesterWith(ovDark.View, 860, 520, opts)
+		ovDark.ApplyLiveOCRResultForTest(winapi.OCRResult{
+			Text:  "P99 LATENCY\n14.2 ms\n-18.4% vs last week\nTHROUGHPUT\n48.9k/s\n99.99% uptime\nFrame Render Time (D3D11 Native GPU)",
+			Lines: []string{"P99 LATENCY", "14.2 ms", "-18.4% vs last week", "THROUGHPUT", "48.9k/s", "99.99% uptime", "Frame Render Time (D3D11 Native GPU)"},
+			Words: []winapi.OCRWord{
+				{Text: "P99", Rect: image.Rect(120, 30, 145, 44)},
+				{Text: "LATENCY", Rect: image.Rect(149, 30, 204, 44)},
+				{Text: "THROUGHPUT", Rect: image.Rect(322, 30, 408, 44)},
+				{Text: "14.2", Rect: image.Rect(120, 54, 178, 82)},
+				{Text: "ms", Rect: image.Rect(184, 54, 224, 82)},
+				{Text: "48.9k/s", Rect: image.Rect(322, 54, 424, 82)},
+				{Text: "-18.4%", Rect: image.Rect(120, 90, 162, 104)},
+				{Text: "vs", Rect: image.Rect(166, 90, 180, 104)},
+				{Text: "last", Rect: image.Rect(184, 90, 206, 104)},
+				{Text: "week", Rect: image.Rect(210, 90, 240, 104)},
+				{Text: "99.99%", Rect: image.Rect(322, 90, 366, 104)},
+				{Text: "uptime", Rect: image.Rect(370, 90, 412, 104)},
+				{Text: "Frame", Rect: image.Rect(124, 156, 168, 174)},
+				{Text: "Render", Rect: image.Rect(172, 156, 224, 174)},
+				{Text: "Time", Rect: image.Rect(228, 156, 264, 174)},
+				{Text: "(D3D11", Rect: image.Rect(268, 156, 322, 174)},
+				{Text: "Native", Rect: image.Rect(326, 156, 372, 174)},
+				{Text: "GPU)", Rect: image.Rect(376, 156, 412, 174)},
+			},
+		})
+		ttDark.ClickAt(513, 138)
+		savePreview(t, dumpDir, "v3_02c_qq_overlay_live_ocr.png", ttDark.Image())
+
+		// Light document screenshot Live OCR contrast check
+		lightSVG := ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="860" height="520" viewBox="0 0 860 520">
+  <rect width="860" height="520" fill="#F8FAFC"/>
+  <rect x="160" y="92" width="540" height="296" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="190" y="138" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="22" font-weight="700">Koma Live Text Contrast</text>
+  <text x="190" y="182" fill="#334155" font-family="Segoe UI, sans-serif" font-size="16">Endpoint: https://api.koma.dev/v1/capture</text>
+  <text x="190" y="220" fill="#334155" font-family="Segoe UI, sans-serif" font-size="16">Contact: support@koma.dev · Token: sk_live_94f2a8c1</text>
+</svg>`))
+		lightImg := lightSVG.Image(860, 520, color.White)
+		for i := 3; i < len(lightImg.Pix); i += 4 {
+			lightImg.Pix[i] = 255
+		}
+		ovLight := app.NewTestOverlayView(a, lightImg, canvas.ToolSelect)
+		ttLight := ui.NewTesterWith(ovLight.View, 860, 520, opts)
+		ovLight.ApplyLiveOCRResultForTest(winapi.OCRResult{
+			Text:  "Koma Live Text Contrast\nEndpoint: https://api.koma.dev/v1/capture\nContact: support@koma.dev",
+			Lines: []string{"Koma Live Text Contrast", "Endpoint: https://api.koma.dev/v1/capture", "Contact: support@koma.dev"},
+			Words: []winapi.OCRWord{
+				{Text: "Koma", Rect: image.Rect(50, 48, 112, 74)},
+				{Text: "Live", Rect: image.Rect(118, 48, 160, 74)},
+				{Text: "Text", Rect: image.Rect(166, 48, 212, 74)},
+				{Text: "Contrast", Rect: image.Rect(218, 48, 306, 74)},
+				{Text: "Endpoint:", Rect: image.Rect(50, 96, 122, 116)},
+				{Text: "https://api.koma.dev/v1/capture", Rect: image.Rect(128, 96, 366, 116)},
+				{Text: "Contact:", Rect: image.Rect(50, 134, 116, 154)},
+				{Text: "support@koma.dev", Rect: image.Rect(122, 134, 268, 154)},
+			},
+		})
+		// Click "https://api.koma.dev/v1/capture" (140+240=380, 70+106=176)
+		ttLight.ClickAt(380, 176)
+		savePreview(t, dumpDir, "v3_02e_qq_overlay_live_ocr_light.png", ttLight.Image())
+	}
 }
 
 func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
@@ -235,6 +299,50 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 		t.Fatalf("Ctrl+Z should restore clicked-off mosaic block: got %d annotations, want %d", got, beforeRemove)
 	}
 
+	// In-place Live Text OCR previews on QQ overlay (Apple optical scanning aura + clean borderless highlights on real text)
+	if dumpDir != "" {
+		ovScan := app.NewTestOverlayView(a, sample, canvas.ToolSelect)
+		ttScan := ui.NewTesterWith(ovScan.View, 860, 520, ui.TesterOptions{
+			Preferences: ui.Preferences{ReduceMotion: false, ReduceTransparency: false},
+		})
+		ovScan.BeginLiveOCRScanForTest()
+		ttScan.Frame()
+		savePreview(t, dumpDir, "v3_02d_qq_overlay_live_ocr_scan.png", ttScan.Image())
+
+		ovOCR := app.NewTestOverlayView(a, sample, canvas.ToolSelect)
+		ttOCR := ui.NewTester(ovOCR.View, 860, 520)
+		// Selection is (140,70)..(740,410); boxes align directly with real sample.go text
+		ovOCR.ApplyLiveOCRResultForTest(winapi.OCRResult{
+			Text:  "P99 LATENCY\n14.2 ms\n-18.4% vs last week\nTHROUGHPUT\n48.9k/s\n99.99% uptime\nFrame Render Time (D3D11 Native GPU)",
+			Lines: []string{"P99 LATENCY", "14.2 ms", "-18.4% vs last week", "THROUGHPUT", "48.9k/s", "99.99% uptime", "Frame Render Time (D3D11 Native GPU)"},
+			Words: []winapi.OCRWord{
+				{Text: "P99", Rect: image.Rect(120, 30, 145, 44)},
+				{Text: "LATENCY", Rect: image.Rect(149, 30, 204, 44)},
+				{Text: "THROUGHPUT", Rect: image.Rect(322, 30, 408, 44)},
+				{Text: "14.2", Rect: image.Rect(120, 54, 178, 82)},
+				{Text: "ms", Rect: image.Rect(184, 54, 224, 82)},
+				{Text: "48.9k/s", Rect: image.Rect(322, 54, 424, 82)},
+				{Text: "-18.4%", Rect: image.Rect(120, 90, 162, 104)},
+				{Text: "vs", Rect: image.Rect(166, 90, 180, 104)},
+				{Text: "last", Rect: image.Rect(184, 90, 206, 104)},
+				{Text: "week", Rect: image.Rect(210, 90, 240, 104)},
+				{Text: "99.99%", Rect: image.Rect(322, 90, 366, 104)},
+				{Text: "uptime", Rect: image.Rect(370, 90, 412, 104)},
+				{Text: "Frame", Rect: image.Rect(124, 156, 168, 174)},
+				{Text: "Render", Rect: image.Rect(172, 156, 224, 174)},
+				{Text: "Time", Rect: image.Rect(228, 156, 264, 174)},
+				{Text: "(D3D11", Rect: image.Rect(268, 156, 322, 174)},
+				{Text: "Native", Rect: image.Rect(326, 156, 372, 174)},
+				{Text: "GPU)", Rect: image.Rect(376, 156, 412, 174)},
+			},
+		})
+		ttOCR.Advance(400 * time.Millisecond)
+		// Click "48.9k/s" (selection origin 140,70 + center 373,68 => 513, 138)
+		ttOCR.ClickAt(513, 138)
+		ttOCR.Advance(250 * time.Millisecond)
+		savePreview(t, dumpDir, "v3_02c_qq_overlay_live_ocr.png", ttOCR.Image())
+	}
+
 	// Verify 100% fullscreen selection keeps the ENTIRE toolbar (including rightmost 完成) strictly inside viewport!
 	ov.SetSelectionBounds(0, 0, 860, 520)
 	ttFull := newUITester(ov.View, 860, 520, dumpDir)
@@ -301,6 +409,30 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 		a.ToggleDarkMode()
 		ttStudioDark := ui.NewTester(ed.View, 1220, 780)
 		savePreview(t, dumpDir, "v3_05_studio_dark_glasswork.png", ttStudioDark.Image())
+
+		ed.ApplyLiveOCRResultForTest(winapi.OCRResult{
+			Text:  "Production Telemetry\n14.2 ms\n48.9k/s\nFrame Render Time (D3D11 Native GPU)",
+			Lines: []string{"Production Telemetry", "14.2 ms", "48.9k/s", "Frame Render Time (D3D11 Native GPU)"},
+			Words: []winapi.OCRWord{
+				{Text: "Production", Rect: image.Rect(242, 28, 360, 52)},
+				{Text: "Telemetry", Rect: image.Rect(366, 28, 474, 52)},
+				{Text: "14.2", Rect: image.Rect(260, 124, 318, 152)},
+				{Text: "ms", Rect: image.Rect(324, 124, 364, 152)},
+				{Text: "48.9k/s", Rect: image.Rect(462, 124, 564, 152)},
+				{Text: "Frame", Rect: image.Rect(264, 226, 308, 244)},
+				{Text: "Render", Rect: image.Rect(312, 226, 364, 244)},
+				{Text: "Time", Rect: image.Rect(368, 226, 404, 244)},
+				{Text: "(D3D11", Rect: image.Rect(408, 226, 462, 244)},
+				{Text: "Native", Rect: image.Rect(466, 226, 512, 244)},
+				{Text: "GPU)", Rect: image.Rect(516, 226, 552, 244)},
+			},
+		})
+		ttStudioDark.Advance(400 * time.Millisecond)
+		// Studio fits 860x520 centered at ~(180, 105) at zoom=1.0; click "48.9k/s" at ~(180+513, 105+138)
+		ttStudioDark.ClickAt(693, 243)
+		ttStudioDark.Advance(250 * time.Millisecond)
+		savePreview(t, dumpDir, "v3_05b_studio_live_ocr.png", ttStudioDark.Image())
+		ttStudioDark.Key(0, ui.KeyEscape)
 		a.ToggleDarkMode()
 
 		brightBg := image.NewRGBA(image.Rect(0, 0, 860, 520))

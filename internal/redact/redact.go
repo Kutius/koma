@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"koma/internal/ocr"
 	"koma/internal/winapi"
 )
 
@@ -89,19 +90,6 @@ func ParseKeywords(raw string) []string {
 	return out
 }
 
-type runeBox struct {
-	x0, x1 float64
-	y0, y1 int
-}
-
-type textLine struct {
-	text  string
-	runes []rune
-	boxes []runeBox
-	y0    int
-	y1    int
-}
-
 // Detect scans OCR words (grouped into visual reading lines) for sensitive
 // information and custom keywords, returning merged pixel bounding boxes.
 func Detect(words []winapi.OCRWord, imgBounds image.Rectangle, customKeywords []string) []Finding {
@@ -109,14 +97,14 @@ func Detect(words []winapi.OCRWord, imgBounds image.Rectangle, customKeywords []
 		return nil
 	}
 
-	lines := groupWordsIntoLines(words)
+	lines := ocr.GroupWordsIntoLines(words)
 	var rawFindings []Finding
 
 	for _, ln := range lines {
-		if len(ln.runes) == 0 {
+		if len(ln.Runes) == 0 {
 			continue
 		}
-		spans := detectSpansInLine(ln.text, customKeywords)
+		spans := detectSpansInLine(ln.Text, customKeywords)
 		for _, sp := range spans {
 			rect, ok := runeSpanToRect(ln, sp.startRune, sp.endRune, imgBounds)
 			if !ok {
@@ -124,7 +112,7 @@ func Detect(words []winapi.OCRWord, imgBounds image.Rectangle, customKeywords []
 			}
 			rawFindings = append(rawFindings, Finding{
 				Category: sp.cat,
-				Text:     string(ln.runes[sp.startRune:sp.endRune]),
+				Text:     string(ln.Runes[sp.startRune:sp.endRune]),
 				Rect:     rect,
 			})
 		}
@@ -184,16 +172,16 @@ func narrowWordTokenAt(w winapi.OCRWord, px float64) winapi.OCRWord {
 		return w
 	}
 
-	boxes := interpolateRuneBoxes(runes, w.Rect)
+	boxes := ocr.InterpolateRuneBoxes(runes, w.Rect)
 	hitIdx := -1
 	for i, b := range boxes {
-		if px >= b.x0 && px <= b.x1 {
+		if px >= b.X0 && px <= b.X1 {
 			hitIdx = i
 			break
 		}
 	}
 	if hitIdx < 0 {
-		if px < boxes[0].x0 {
+		if px < boxes[0].X0 {
 			hitIdx = 0
 		} else {
 			hitIdx = len(boxes) - 1
@@ -213,8 +201,8 @@ func narrowWordTokenAt(w winapi.OCRWord, px float64) winapi.OCRWord {
 	for hi < len(runes) && !isSep(runes[hi]) {
 		hi++
 	}
-	x0 := int(math.Floor(boxes[lo].x0))
-	x1 := int(math.Ceil(boxes[hi-1].x1))
+	x0 := int(math.Floor(boxes[lo].X0))
+	x1 := int(math.Ceil(boxes[hi-1].X1))
 	if x1 <= x0 {
 		return w
 	}
@@ -387,172 +375,27 @@ func validLuhnDigits(s string) bool {
 	return sum%10 == 0
 }
 
-func groupWordsIntoLines(words []winapi.OCRWord) []textLine {
-	valid := make([]winapi.OCRWord, 0, len(words))
-	for _, w := range words {
-		if strings.TrimSpace(w.Text) != "" && !w.Rect.Empty() {
-			valid = append(valid, w)
-		}
-	}
-	if len(valid) == 0 {
-		return nil
-	}
-
-	sort.Slice(valid, func(i, j int) bool {
-		ci := valid[i].Rect.Min.Y + valid[i].Rect.Max.Y
-		cj := valid[j].Rect.Min.Y + valid[j].Rect.Max.Y
-		if ci != cj {
-			return ci < cj
-		}
-		return valid[i].Rect.Min.X < valid[j].Rect.Min.X
-	})
-
-	type rowBucket struct {
-		y0, y1 int
-		words  []winapi.OCRWord
-	}
-	var buckets []rowBucket
-	for _, w := range valid {
-		placed := false
-		for bi := range buckets {
-			ov := min(buckets[bi].y1, w.Rect.Max.Y) - max(buckets[bi].y0, w.Rect.Min.Y)
-			minH := min(buckets[bi].y1-buckets[bi].y0, w.Rect.Dy())
-			if minH > 0 && float64(ov)/float64(minH) >= 0.45 {
-				buckets[bi].words = append(buckets[bi].words, w)
-				buckets[bi].y0 = min(buckets[bi].y0, w.Rect.Min.Y)
-				buckets[bi].y1 = max(buckets[bi].y1, w.Rect.Max.Y)
-				placed = true
-				break
-			}
-		}
-		if !placed {
-			buckets = append(buckets, rowBucket{y0: w.Rect.Min.Y, y1: w.Rect.Max.Y, words: []winapi.OCRWord{w}})
-		}
-	}
-
-	sort.Slice(buckets, func(i, j int) bool { return buckets[i].y0 < buckets[j].y0 })
-
-	out := make([]textLine, 0, len(buckets))
-	for _, bk := range buckets {
-		sort.Slice(bk.words, func(i, j int) bool { return bk.words[i].Rect.Min.X < bk.words[j].Rect.Min.X })
-		var runes []rune
-		var boxes []runeBox
-		for wi, w := range bk.words {
-			wr := []rune(w.Text)
-			if len(wr) == 0 {
-				continue
-			}
-			if wi > 0 && len(runes) > 0 {
-				prev := bk.words[wi-1]
-				gap := w.Rect.Min.X - prev.Rect.Max.X
-				avgH := float64(prev.Rect.Dy()+w.Rect.Dy()) * 0.5
-				if shouldJoinWithSpace(runes[len(runes)-1], wr[0], gap, avgH) {
-					gx0 := float64(prev.Rect.Max.X)
-					gx1 := float64(w.Rect.Min.X)
-					if gx1 < gx0 {
-						gx1 = gx0
-					}
-					runes = append(runes, ' ')
-					boxes = append(boxes, runeBox{x0: gx0, x1: gx1, y0: bk.y0, y1: bk.y1})
-				}
-			}
-			wBoxes := interpolateRuneBoxes(wr, w.Rect)
-			runes = append(runes, wr...)
-			boxes = append(boxes, wBoxes...)
-		}
-		out = append(out, textLine{
-			text:  string(runes),
-			runes: runes,
-			boxes: boxes,
-			y0:    bk.y0,
-			y1:    bk.y1,
-		})
-	}
-	return out
-}
-
-func shouldJoinWithSpace(prevLast, nextFirst rune, gapPx int, avgH float64) bool {
-	if float64(gapPx) > avgH*0.28 {
-		return true
-	}
-	if unicode.In(prevLast, unicode.Han) && unicode.In(nextFirst, unicode.Han) {
-		return false
-	}
-	// Avoid breaking contiguous emails / tokens / paths split at punctuation by WinRT OCR.
-	if nextFirst == '@' || prevLast == '@' || nextFirst == '.' || prevLast == '.' ||
-		nextFirst == '-' || prevLast == '-' || nextFirst == '_' || prevLast == '_' ||
-		nextFirst == '/' || prevLast == '/' || nextFirst == ':' || prevLast == ':' {
-		return float64(gapPx) > avgH*0.45
-	}
-	return float64(gapPx) > avgH*0.18
-}
-
-func runeVisualWeight(r rune) float64 {
-	if unicode.IsSpace(r) {
-		return 0.36
-	}
-	if r >= 0x2E80 && r <= 0x9FFF || r >= 0xF900 && r <= 0xFAFF || r >= 0xFF00 && r <= 0xFFEF {
-		return 1.0
-	}
-	switch r {
-	case 'i', 'l', 'I', '!', '|', '.', ',', ':', ';', '\'', '`':
-		return 0.34
-	case 'm', 'w', 'M', 'W', '@', '%':
-		return 0.78
-	default:
-		return 0.56
-	}
-}
-
-func interpolateRuneBoxes(runes []rune, rect image.Rectangle) []runeBox {
-	n := len(runes)
-	boxes := make([]runeBox, n)
-	if n == 0 {
-		return boxes
-	}
-	totalW := 0.0
-	weights := make([]float64, n)
-	for i, r := range runes {
-		w := runeVisualWeight(r)
-		weights[i] = w
-		totalW += w
-	}
-	if totalW <= 0 {
-		totalW = float64(n)
-	}
-	rx0 := float64(rect.Min.X)
-	rw := float64(rect.Dx())
-	acc := 0.0
-	for i := 0; i < n; i++ {
-		x0 := rx0 + rw*(acc/totalW)
-		acc += weights[i]
-		x1 := rx0 + rw*(acc/totalW)
-		boxes[i] = runeBox{x0: x0, x1: x1, y0: rect.Min.Y, y1: rect.Max.Y}
-	}
-	return boxes
-}
-
-func runeSpanToRect(ln textLine, r0, r1 int, bounds image.Rectangle) (image.Rectangle, bool) {
-	if r0 < 0 || r1 <= r0 || r1 > len(ln.boxes) {
+func runeSpanToRect(ln ocr.TextLine, r0, r1 int, bounds image.Rectangle) (image.Rectangle, bool) {
+	if r0 < 0 || r1 <= r0 || r1 > len(ln.Boxes) {
 		return image.Rectangle{}, false
 	}
-	minX := ln.boxes[r0].x0
-	maxX := ln.boxes[r0].x1
-	minY := ln.boxes[r0].y0
-	maxY := ln.boxes[r0].y1
+	minX := ln.Boxes[r0].X0
+	maxX := ln.Boxes[r0].X1
+	minY := ln.Boxes[r0].Y0
+	maxY := ln.Boxes[r0].Y1
 	for i := r0 + 1; i < r1; i++ {
-		b := ln.boxes[i]
-		if b.x0 < minX {
-			minX = b.x0
+		b := ln.Boxes[i]
+		if b.X0 < minX {
+			minX = b.X0
 		}
-		if b.x1 > maxX {
-			maxX = b.x1
+		if b.X1 > maxX {
+			maxX = b.X1
 		}
-		if b.y0 < minY {
-			minY = b.y0
+		if b.Y0 < minY {
+			minY = b.Y0
 		}
-		if b.y1 > maxY {
-			maxY = b.y1
+		if b.Y1 > maxY {
+			maxY = b.Y1
 		}
 	}
 

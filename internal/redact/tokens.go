@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"koma/internal/ocr"
 	"koma/internal/winapi"
 )
 
@@ -43,19 +44,19 @@ func BuildInteractiveTokens(words []winapi.OCRWord, img *image.RGBA) (tokens []w
 		bounds = img.Bounds()
 	}
 
-	grouped := groupWordsIntoLines(words)
+	grouped := ocr.GroupWordsIntoLines(words)
 	for _, ln := range grouped {
-		if len(ln.runes) == 0 || len(ln.boxes) == 0 {
+		if len(ln.Runes) == 0 || len(ln.Boxes) == 0 {
 			continue
 		}
 
 		// 1. Build whole-line interactive box (used by Alt+Click / Alt+Hover).
-		if lineRect, ok := rawRuneSpanRect(ln, 0, len(ln.runes), bounds); ok {
+		if lineRect, ok := rawRuneSpanRect(ln, 0, len(ln.Runes), bounds); ok {
 			if img != nil {
 				lineRect = TightenRectToInk(img, lineRect)
 			}
 			lines = append(lines, winapi.OCRWord{
-				Text: strings.TrimSpace(ln.text),
+				Text: strings.TrimSpace(ln.Text),
 				Rect: lineRect,
 			})
 		}
@@ -67,7 +68,7 @@ func BuildInteractiveTokens(words []winapi.OCRWord, img *image.RGBA) (tokens []w
 			if !ok {
 				continue
 			}
-			txt := strings.TrimSpace(string(ln.runes[sp[0]:sp[1]]))
+			txt := strings.TrimSpace(string(ln.Runes[sp[0]:sp[1]]))
 			if txt == "" {
 				continue
 			}
@@ -112,15 +113,15 @@ func FindLineAt(lines []winapi.OCRWord, px, py float32) (winapi.OCRWord, bool) {
 	return lines[bestIdx], true
 }
 
-func segmentLineIntoTokens(ln textLine) [][2]int {
-	n := len(ln.runes)
+func segmentLineIntoTokens(ln ocr.TextLine) [][2]int {
+	n := len(ln.Runes)
 	if n == 0 {
 		return nil
 	}
 
 	// Step A: Find atomic compound entities (emails, URLs, API keys, JWTs, phones,
 	// IDs, bank cards, IPs) so internal punctuation never splits them apart.
-	atomic := findAtomicEntitySpans(ln.text, n)
+	atomic := findAtomicEntitySpans(ln.Text, n)
 
 	// Step B: Walk non-atomic gaps and split them cleanly at separators, brackets,
 	// quotes, CJK↔Latin/Digit transitions, and Chinese label prefixes.
@@ -202,29 +203,29 @@ func findAtomicEntitySpans(line string, totalRunes int) [][2]int {
 	return disjoint
 }
 
-func splitNormalSubspan(ln textLine, start, end int) [][2]int {
+func splitNormalSubspan(ln ocr.TextLine, start, end int) [][2]int {
 	var chunks [][2]int
 	i := start
 	for i < end {
 		// Skip spaces and hard delimiter/wrapper punctuation so brackets & quotes are never included.
-		for i < end && isHardTokenDelim(ln.runes[i]) {
+		for i < end && isHardTokenDelim(ln.Runes[i]) {
 			i++
 		}
 		if i >= end {
 			break
 		}
 		j := i + 1
-		for j < end && !isHardTokenDelim(ln.runes[j]) {
+		for j < end && !isHardTokenDelim(ln.Runes[j]) {
 			// Also split if there is a clear visual gap between two adjacent characters.
-			if j < len(ln.boxes) && j-1 >= 0 {
-				h := float64(max(1, ln.y1-ln.y0))
-				if ln.boxes[j].x0-ln.boxes[j-1].x1 > math.Max(5.0, h*0.32) {
+			if j < len(ln.Boxes) && j-1 >= 0 {
+				h := float64(max(1, ln.Y1-ln.Y0))
+				if ln.Boxes[j].X0-ln.Boxes[j-1].X1 > math.Max(5.0, h*0.32) {
 					break
 				}
 			}
 			j++
 		}
-		chunks = append(chunks, splitSemanticRun(ln.runes, i, j)...)
+		chunks = append(chunks, splitSemanticRun(ln.Runes, i, j)...)
 		i = j
 	}
 	return chunks
@@ -335,27 +336,27 @@ func matchCNFieldPrefix(rs []rune) int {
 	return 0
 }
 
-func rawRuneSpanRect(ln textLine, r0, r1 int, bounds image.Rectangle) (image.Rectangle, bool) {
-	if r0 < 0 || r1 <= r0 || r1 > len(ln.boxes) {
+func rawRuneSpanRect(ln ocr.TextLine, r0, r1 int, bounds image.Rectangle) (image.Rectangle, bool) {
+	if r0 < 0 || r1 <= r0 || r1 > len(ln.Boxes) {
 		return image.Rectangle{}, false
 	}
-	minX := ln.boxes[r0].x0
-	maxX := ln.boxes[r0].x1
-	minY := ln.boxes[r0].y0
-	maxY := ln.boxes[r0].y1
+	minX := ln.Boxes[r0].X0
+	maxX := ln.Boxes[r0].X1
+	minY := ln.Boxes[r0].Y0
+	maxY := ln.Boxes[r0].Y1
 	for i := r0 + 1; i < r1; i++ {
-		b := ln.boxes[i]
-		if b.x0 < minX {
-			minX = b.x0
+		b := ln.Boxes[i]
+		if b.X0 < minX {
+			minX = b.X0
 		}
-		if b.x1 > maxX {
-			maxX = b.x1
+		if b.X1 > maxX {
+			maxX = b.X1
 		}
-		if b.y0 < minY {
-			minY = b.y0
+		if b.Y0 < minY {
+			minY = b.Y0
 		}
-		if b.y1 > maxY {
-			maxY = b.y1
+		if b.Y1 > maxY {
+			maxY = b.Y1
 		}
 	}
 	rc := image.Rect(int(math.Floor(minX)), minY, int(math.Ceil(maxX)), maxY)

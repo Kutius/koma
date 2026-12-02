@@ -50,13 +50,14 @@ type EditorState struct {
 	measureSens     float64
 	sliderUndoAnnID int
 
-	// Offline smart redaction & point-to-redact OCR cache (scoped to current document)
+	// Offline smart redaction & in-place Live Text OCR state (scoped to current document)
 	redactMu      sync.Mutex
 	redactBusy    bool
 	redactGen     int
 	ocrWords      []winapi.OCRWord
 	ocrLines      []winapi.OCRWord
 	pendingRedact *pendingEditorRedact
+	liveOCR       liveTextState
 
 	selectedIdx         int
 	drawing             bool
@@ -411,6 +412,26 @@ func (e *EditorState) ApplyOCRWordsForTest(words []winapi.OCRWord) int {
 	return e.applySmartRedactWords(words, e.tool, e.mosaicStyle, int(math.Round(e.blockSize)))
 }
 
+// LiveOCRActive reports whether Studio's in-place Live Text OCR mode is active.
+func (e *EditorState) LiveOCRActive() bool { return e.liveOCR.Active }
+
+// LiveOCRSelectedText returns the currently selected Live Text OCR snippet in Studio.
+func (e *EditorState) LiveOCRSelectedText() string { return e.liveOCR.SelectedText() }
+
+// ApplyLiveOCRResultForTest enters Studio Live Text OCR mode with synthetic results for headless UI tests.
+func (e *EditorState) ApplyLiveOCRResultForTest(res winapi.OCRResult) {
+	if e.baseImg == nil {
+		return
+	}
+	eng := ocr.EngineSystem
+	if e.app != nil {
+		eng = e.app.OCREngine()
+	}
+	e.liveOCR.CacheResult(res, eng, e.baseImg.Bounds())
+	e.ocrWords, e.ocrLines = redact.BuildInteractiveTokens(res.Words, e.baseImg)
+	e.liveOCR.SetResult(res, eng, image.Point{}, e.baseImg, e.baseImg.Bounds())
+}
+
 // LoadImage replaces the active document with an independent copy of img and fits it cleanly to viewport.
 func (e *EditorState) LoadImage(img *image.RGBA, title string) {
 	if img == nil {
@@ -421,6 +442,8 @@ func (e *EditorState) LoadImage(img *image.RGBA, title string) {
 
 type pendingEditorRedact struct {
 	gen       int
+	res       winapi.OCRResult
+	eng       ocr.Engine
 	words     []winapi.OCRWord
 	kind      canvas.Tool
 	style     canvas.MosaicStyle
@@ -436,6 +459,80 @@ func (e *EditorState) clearRedactCache() {
 	e.redactMu.Unlock()
 	e.ocrWords = nil
 	e.ocrLines = nil
+	e.liveOCR.Reset()
+}
+
+func (e *EditorState) toggleLiveOCR() {
+	if e.baseImg == nil {
+		return
+	}
+	e.commitTextEdit()
+	if e.liveOCR.Active {
+		e.exitLiveOCR()
+		return
+	}
+	e.selectedIdx = -1
+	eng := ocr.EngineSystem
+	if e.app != nil {
+		eng = e.app.OCREngine()
+	}
+	e.startLiveOCR(eng, false)
+}
+
+func (e *EditorState) exitLiveOCR() {
+	e.liveOCR.Exit()
+}
+
+func (e *EditorState) startLiveOCR(eng ocr.Engine, force bool) {
+	if e.baseImg == nil {
+		return
+	}
+	appRef := e.app
+	e.liveOCR.StartAsync(appRef, e.baseImg, e.baseImg.Bounds(), eng, force, func() {
+		if appRef == nil {
+			return
+		}
+		appRef.mu.Lock()
+		w := appRef.editorWin
+		appRef.mu.Unlock()
+		if w != nil {
+			w.Update(func() {})
+		}
+	})
+}
+
+func (e *EditorState) drainPendingLiveOCR() {
+	e.liveOCR.Drain(e.baseImg, func(res winapi.OCRResult, _ image.Rectangle) {
+		if e.baseImg != nil && len(res.Words) > 0 {
+			e.ocrWords, e.ocrLines = redact.BuildInteractiveTokens(res.Words, e.baseImg)
+		}
+	})
+}
+
+func (e *EditorState) copyLiveOCRText() {
+	txt, _ := e.liveOCR.TextForCopy()
+	if strings.TrimSpace(txt) == "" {
+		return
+	}
+	mygo.Clipboard.WriteText(txt)
+	e.SetToast(fmt.Sprintf("已复制 %d 字到剪贴板", len([]rune(txt))))
+}
+
+func (e *EditorState) openLiveOCRTextWindow() {
+	if e.app == nil {
+		return
+	}
+	txt := e.liveOCR.AllText()
+	lines := e.liveOCR.LineCount()
+	eng := e.liveOCR.Engine
+	comp := e.ExportComposite()
+	if strings.TrimSpace(txt) != "" {
+		e.app.OpenOCRTextWindow(comp, txt, lines, eng)
+		return
+	}
+	if comp != nil {
+		e.app.RecognizeTextFromImage(comp)
+	}
 }
 
 func (e *EditorState) isRedactBusy() bool {
@@ -457,6 +554,9 @@ func (e *EditorState) drainPendingRedact() {
 	if out.errMsg != "" {
 		e.SetToast(out.errMsg)
 		return
+	}
+	if e.baseImg != nil {
+		e.liveOCR.CacheResult(out.res, out.eng, e.baseImg.Bounds())
 	}
 	n := e.applySmartRedactWords(out.words, out.kind, out.style, out.blockSize)
 	if n > 0 {
@@ -502,6 +602,7 @@ func (e *EditorState) triggerSmartRedact() {
 	if e.baseImg == nil {
 		return
 	}
+	e.exitLiveOCR()
 	kind := e.tool
 	if kind != canvas.ToolBlur {
 		kind = canvas.ToolPixelate
@@ -543,10 +644,12 @@ func (e *EditorState) triggerSmartRedact() {
 		if appRef == nil {
 			out.errMsg = "离线识别不可用"
 		} else {
-			res, _, err := appRef.RecognizeOCR(src)
+			res, usedEng, err := appRef.RecognizeOCR(src)
 			if err != nil {
 				out.errMsg = "识别失败：" + err.Error()
 			} else {
+				out.res = res
+				out.eng = usedEng
 				out.words = res.Words
 			}
 		}
@@ -972,6 +1075,7 @@ func (e *EditorState) View(c *ui.Context) {
 	}
 	tk := e.tokens()
 	e.drainPendingRedact()
+	e.drainPendingLiveOCR()
 	e.handleShortcuts(c)
 
 	if e.baseImg != nil {
@@ -989,6 +1093,9 @@ func (e *EditorState) View(c *ui.Context) {
 			e.renderAppleHomeStage(c, tk)
 		} else {
 			e.renderCanvasViewport(c, tk)
+			if e.liveOCR.Active && !e.liveOCR.Loading && e.liveOCR.HasSelection() && !e.liveOCR.Dragging {
+				e.renderStudioLiveOCRSelectionPill(c, tk)
+			}
 			if e.textEditing {
 				e.renderStudioInlineTextEditor(c, tk)
 			}
@@ -1072,6 +1179,10 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 			e.cancelTextEdit()
 			return
 		}
+		if e.liveOCR.Active {
+			e.exitLiveOCR()
+			return
+		}
 		if e.settingsOpen {
 			e.CloseSettings()
 			return
@@ -1095,6 +1206,20 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		return
 	}
 
+	if e.baseImg != nil && c.Shortcut(ui.Shift, ui.KeyO) && !c.FocusTakesText() {
+		e.toggleLiveOCR()
+		return
+	}
+	if e.liveOCR.Active && !c.FocusTakesText() {
+		if c.Shortcut(ui.Ctrl, ui.KeyA) && !e.liveOCR.Loading {
+			e.liveOCR.SelectAll()
+			return
+		}
+		if (c.Shortcut(ui.Ctrl, ui.KeyC) || c.Shortcut(0, ui.KeyEnter)) && !e.liveOCR.Loading && e.liveOCR.HasText() {
+			e.copyLiveOCRText()
+			return
+		}
+	}
 	if c.Shortcut(ui.Ctrl, ui.KeyC) && !c.FocusTakesText() {
 		e.copyComposite()
 		return
@@ -1197,6 +1322,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 	}
 	if c.Shortcut(0, ui.KeyB) {
 		e.commitTextEdit()
+		e.exitLiveOCR()
 		e.tool = canvas.ToolPixelate
 		e.mosaicStyle = canvas.MosaicBlur
 		e.setSelectedAnnotation(-1)
@@ -1224,6 +1350,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 	for _, item := range toolKeys {
 		if c.Shortcut(0, item.key) {
 			e.commitTextEdit()
+			e.exitLiveOCR()
 			e.tool = item.tool
 			if item.tool != canvas.ToolSelect {
 				e.setSelectedAnnotation(-1)

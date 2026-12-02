@@ -1,0 +1,1492 @@
+package app
+
+import (
+	"image"
+	"math"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/egoist/mygo/ui"
+
+	"koma/internal/glasswork"
+	"koma/internal/icons"
+	"koma/internal/ocr"
+	"koma/internal/redact"
+	"koma/internal/winapi"
+)
+
+const (
+	liveOCRRevealDuration = 280 * time.Millisecond
+	liveOCRScanPeriod     = 1450 * time.Millisecond
+)
+
+var (
+	reLiveURL   = regexp.MustCompile(`(?i)\bhttps?://[^\s"'` + "`" + `<>()\[\]{}，。；、]+`)
+	reLiveEmail = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,128}\.[A-Za-z]{2,12}\b`)
+	reLiveIPv4  = regexp.MustCompile(`\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b`)
+	reLivePhone = regexp.MustCompile(`(?:(?:\+?86[\s\-]?)?1[3-9]\d[\s\-]?\d{4}[\s\-]?\d{4})`)
+)
+
+// liveTextLine is one visual reading line reconstructed from OCRWord boxes while
+// preserving all punctuation, spaces, and exact characters for crisp copy fidelity.
+type liveTextLine struct {
+	Text        string
+	Runes       []rune
+	RuneBoxes   []ocr.RuneBox
+	Bounds      image.Rectangle   // ink-tightened line bounds in target image pixel space
+	VisualRects []image.Rectangle // contiguous highlight segments (avoids bridging wide column gutters)
+	WordSpans   [][2]int          // semantic click-word rune spans [start, end)
+}
+
+// liveTextPos identifies a character boundary (Line, Rune) in reading order.
+type liveTextPos struct {
+	Line int
+	Rune int
+}
+
+func cmpLivePos(a, b liveTextPos) int {
+	if a.Line != b.Line {
+		if a.Line < b.Line {
+			return -1
+		}
+		return 1
+	}
+	if a.Rune != b.Rune {
+		if a.Rune < b.Rune {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+// liveTextRange represents a half-open [Start, End) reading-order selection range.
+type liveTextRange struct {
+	Start liveTextPos
+	End   liveTextPos
+}
+
+type pendingLiveOCRJob struct {
+	gen    int
+	region image.Rectangle
+	res    winapi.OCRResult
+	eng    ocr.Engine
+	errMsg string
+}
+
+// liveTextState manages Apple Live Text–style in-place OCR lifecycle, async job
+// coordination, result caching (shared with Smart Redact), optical scanning &
+// reveal rendering, and click/double-click/drag/multi text selection.
+type liveTextState struct {
+	Active       bool
+	Loading      bool
+	Engine       ocr.Engine
+	ErrMsg       string
+	FallbackText string // used only if engine returned text without word boxes
+
+	Lines      []liveTextLine
+	TotalRunes int
+	DarkBg     bool
+
+	ScanStart   time.Time
+	RevealStart time.Time
+
+	Ranges      []liveTextRange
+	Anchor      liveTextPos
+	HasAnchor   bool
+	Dragging    bool
+	DragMoved   bool
+	DragStartPx [2]float32
+	DragRange   liveTextRange
+	HasDragRng  bool
+
+	HoverValid bool
+	HoverLine  int
+	HoverSpan  [2]int
+
+	// Selection/document-scoped raw OCR cache & async worker state
+	mu         sync.Mutex
+	gen        int
+	pending    *pendingLiveOCRJob
+	cachedRes  winapi.OCRResult
+	cachedEng  ocr.Engine
+	cachedRect image.Rectangle
+}
+
+// Reset clears both UI state and cached OCR results, cancelling any in-flight job.
+func (s *liveTextState) Reset() {
+	s.mu.Lock()
+	s.gen++
+	s.pending = nil
+	s.mu.Unlock()
+
+	s.Active = false
+	s.Loading = false
+	s.Engine = ""
+	s.ErrMsg = ""
+	s.FallbackText = ""
+	s.Lines = nil
+	s.TotalRunes = 0
+	s.DarkBg = false
+	s.ScanStart = time.Time{}
+	s.RevealStart = time.Time{}
+	s.ClearSelection()
+	s.ClearHover()
+	s.cachedRes = winapi.OCRResult{}
+	s.cachedEng = ""
+	s.cachedRect = image.Rectangle{}
+}
+
+// Exit leaves Live Text OCR mode while retaining the cached OCR result so
+// re-entering OCR or running Smart Redact on the same region stays instant.
+func (s *liveTextState) Exit() {
+	if !s.Active {
+		return
+	}
+	s.mu.Lock()
+	s.gen++
+	s.pending = nil
+	s.mu.Unlock()
+
+	s.Active = false
+	s.Loading = false
+	s.ClearSelection()
+	s.ClearHover()
+}
+
+// CacheResult stores a raw OCR result (e.g. produced by Smart Redact) so
+// entering Live Text OCR on the same region reuses it immediately.
+func (s *liveTextState) CacheResult(res winapi.OCRResult, eng ocr.Engine, region image.Rectangle) {
+	if len(res.Words) == 0 && strings.TrimSpace(res.Text) == "" {
+		return
+	}
+	s.cachedRes = res
+	s.cachedEng = eng
+	s.cachedRect = region
+}
+
+// StartAsync enters Live Text OCR mode for region inside srcImg. It serves
+// directly from cache when region & engine match (unless force is true);
+// otherwise it launches an async offline OCR worker and calls notify on completion.
+func (s *liveTextState) StartAsync(
+	appRef *App,
+	srcImg *image.RGBA,
+	region image.Rectangle,
+	eng ocr.Engine,
+	force bool,
+	notify func(),
+) {
+	if srcImg == nil || region.Dx() < 6 || region.Dy() < 6 {
+		return
+	}
+	if eng == "" && appRef != nil {
+		eng = appRef.OCREngine()
+	}
+	if eng == ocr.EnginePPOCRv6 && (appRef == nil || !appRef.PPOCRInstalled()) {
+		eng = ocr.EngineSystem
+	}
+
+	if !force && s.cachedRect == region && s.cachedEng == eng &&
+		(len(s.cachedRes.Words) > 0 || strings.TrimSpace(s.cachedRes.Text) != "") {
+		s.SetResult(s.cachedRes, eng, region.Min, srcImg, region)
+		return
+	}
+
+	darkBg := false
+	if samp, ok := glasswork.SampleRegion(srcImg, region); ok {
+		darkBg = samp.Luminance < 0.45
+	}
+	s.BeginLoading(eng, darkBg)
+
+	s.mu.Lock()
+	s.gen++
+	gen := s.gen
+	s.pending = nil
+	s.mu.Unlock()
+
+	var target *image.RGBA
+	if region == srcImg.Bounds() {
+		target = srcImg
+	} else {
+		target = winapi.CropRGBA(srcImg, region)
+	}
+
+	go func() {
+		out := pendingLiveOCRJob{gen: gen, region: region, eng: eng}
+		if appRef == nil {
+			out.errMsg = "离线识别不可用"
+		} else {
+			res, usedEng, err := appRef.RecognizeOCRWithEngine(target, eng)
+			out.eng = usedEng
+			if err != nil {
+				out.errMsg = err.Error()
+			} else {
+				out.res = res
+			}
+		}
+		s.mu.Lock()
+		if s.gen == gen {
+			s.pending = &out
+		}
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+	}()
+}
+
+// Drain applies a finished background OCR job on the UI thread. When a result
+// arrives, onResult (if non-nil) receives the raw OCRResult & region so the
+// caller can warm Smart Redact's interactive token cache at the same time.
+func (s *liveTextState) Drain(srcImg *image.RGBA, onResult func(res winapi.OCRResult, region image.Rectangle)) {
+	s.mu.Lock()
+	out := s.pending
+	gen := s.gen
+	s.pending = nil
+	s.mu.Unlock()
+	if out == nil || out.gen != gen || !s.Active {
+		return
+	}
+	if out.errMsg != "" {
+		s.SetError(out.eng, out.errMsg)
+		return
+	}
+	s.CacheResult(out.res, out.eng, out.region)
+	if onResult != nil {
+		onResult(out.res, out.region)
+	}
+	s.SetResult(out.res, out.eng, out.region.Min, srcImg, out.region)
+}
+
+func (s *liveTextState) BeginLoading(eng ocr.Engine, darkBg bool) {
+	s.Active = true
+	s.Loading = true
+	s.Engine = eng
+	s.ErrMsg = ""
+	s.FallbackText = ""
+	s.Lines = nil
+	s.TotalRunes = 0
+	s.DarkBg = darkBg
+	s.ScanStart = time.Now()
+	s.RevealStart = time.Time{}
+	s.ClearSelection()
+	s.ClearHover()
+}
+
+func (s *liveTextState) SetError(eng ocr.Engine, msg string) {
+	s.Loading = false
+	s.Engine = eng
+	s.ErrMsg = msg
+	s.FallbackText = ""
+	s.Lines = nil
+	s.TotalRunes = 0
+	s.ClearSelection()
+	s.ClearHover()
+}
+
+// SetResult populates reading lines from raw OCRResult, shifted by offset into
+// target image coordinates (monitor pixels for overlay, document pixels for Studio).
+func (s *liveTextState) SetResult(res winapi.OCRResult, eng ocr.Engine, offset image.Point, srcImg *image.RGBA, region image.Rectangle) {
+	s.Active = true
+	s.Loading = false
+	s.Engine = eng
+	s.ErrMsg = ""
+	s.FallbackText = ""
+	s.ClearSelection()
+	s.ClearHover()
+
+	if srcImg != nil && !region.Empty() {
+		if samp, ok := glasswork.SampleRegion(srcImg, region); ok {
+			s.DarkBg = samp.Luminance < 0.45
+		}
+	}
+
+	s.Lines = buildLiveTextLines(res.Words, offset, srcImg)
+	total := 0
+	for _, ln := range s.Lines {
+		total += len(ln.Runes)
+	}
+	s.TotalRunes = total
+
+	if len(s.Lines) == 0 {
+		trimmed := strings.TrimSpace(res.Text)
+		if trimmed != "" {
+			s.FallbackText = trimmed
+			s.TotalRunes = len([]rune(trimmed))
+		} else {
+			s.ErrMsg = "未在选区中识别到文字"
+		}
+	}
+	s.RevealStart = time.Now()
+}
+
+func (s *liveTextState) HasText() bool {
+	return len(s.Lines) > 0 || strings.TrimSpace(s.FallbackText) != ""
+}
+
+func (s *liveTextState) LineCount() int {
+	if len(s.Lines) > 0 {
+		return len(s.Lines)
+	}
+	if strings.TrimSpace(s.FallbackText) != "" {
+		return len(strings.Split(s.FallbackText, "\n"))
+	}
+	return 0
+}
+
+func (s *liveTextState) ClearSelection() {
+	s.Ranges = nil
+	s.HasAnchor = false
+	s.Dragging = false
+	s.DragMoved = false
+	s.HasDragRng = false
+}
+
+func (s *liveTextState) ClearHover() {
+	s.HoverValid = false
+	s.HoverLine = -1
+	s.HoverSpan = [2]int{}
+}
+
+func (s *liveTextState) HasSelection() bool {
+	return len(s.Ranges) > 0 || (s.HasDragRng && cmpLivePos(s.DragRange.Start, s.DragRange.End) < 0)
+}
+
+func (s *liveTextState) SelectAll() {
+	if len(s.Lines) == 0 {
+		return
+	}
+	last := len(s.Lines) - 1
+	s.Ranges = []liveTextRange{{
+		Start: liveTextPos{Line: 0, Rune: 0},
+		End:   liveTextPos{Line: last, Rune: len(s.Lines[last].Runes)},
+	}}
+	s.Anchor = liveTextPos{Line: 0, Rune: 0}
+	s.HasAnchor = true
+	s.Dragging = false
+	s.HasDragRng = false
+}
+
+func (s *liveTextState) IsAllSelected() bool {
+	if len(s.Lines) == 0 || len(s.Ranges) != 1 {
+		return false
+	}
+	last := len(s.Lines) - 1
+	r := s.Ranges[0]
+	return r.Start == (liveTextPos{Line: 0, Rune: 0}) &&
+		r.End == (liveTextPos{Line: last, Rune: len(s.Lines[last].Runes)})
+}
+
+func (s *liveTextState) effectiveRanges() []liveTextRange {
+	if s.HasDragRng && cmpLivePos(s.DragRange.Start, s.DragRange.End) < 0 {
+		return []liveTextRange{s.DragRange}
+	}
+	return s.Ranges
+}
+
+// AllText returns the complete recognized text in reading order.
+func (s *liveTextState) AllText() string {
+	if len(s.Lines) == 0 {
+		return s.FallbackText
+	}
+	out := make([]string, 0, len(s.Lines))
+	for _, ln := range s.Lines {
+		if t := strings.TrimSpace(ln.Text); t != "" {
+			out = append(out, t)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// SelectedText returns the currently selected text in reading order (or "" if none).
+func (s *liveTextState) SelectedText() string {
+	ranges := s.effectiveRanges()
+	if len(ranges) == 0 || len(s.Lines) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	prevEndLine := -1
+	for ri, rg := range ranges {
+		if cmpLivePos(rg.Start, rg.End) >= 0 {
+			continue
+		}
+		if ri > 0 && sb.Len() > 0 {
+			if rg.Start.Line > prevEndLine {
+				sb.WriteByte('\n')
+			} else {
+				sb.WriteByte(' ')
+			}
+		}
+		for li := rg.Start.Line; li <= rg.End.Line && li < len(s.Lines); li++ {
+			ln := s.Lines[li]
+			r0 := 0
+			r1 := len(ln.Runes)
+			if li == rg.Start.Line {
+				r0 = winapi.ClampInt(rg.Start.Rune, 0, len(ln.Runes))
+			}
+			if li == rg.End.Line {
+				r1 = winapi.ClampInt(rg.End.Rune, 0, len(ln.Runes))
+			}
+			if li > rg.Start.Line {
+				sb.WriteByte('\n')
+			}
+			if r1 > r0 {
+				sb.WriteString(string(ln.Runes[r0:r1]))
+			}
+		}
+		prevEndLine = rg.End.Line
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+// TextForCopy returns SelectedText when a selection exists, otherwise AllText.
+func (s *liveTextState) TextForCopy() (text string, fromSelection bool) {
+	if sel := s.SelectedText(); sel != "" {
+		return sel, true
+	}
+	return s.AllText(), false
+}
+
+func (s *liveTextState) SelectedRuneCount() int {
+	return len([]rune(s.SelectedText()))
+}
+
+// SelectionBoundsPx returns the union pixel bounding box of all active selections.
+func (s *liveTextState) SelectionBoundsPx() (image.Rectangle, bool) {
+	rects := s.selectionPixelRects()
+	if len(rects) == 0 {
+		return image.Rectangle{}, false
+	}
+	u := rects[0]
+	for _, rc := range rects[1:] {
+		u = u.Union(rc)
+	}
+	return u, !u.Empty()
+}
+
+func (s *liveTextState) selectionPixelRects() []image.Rectangle {
+	ranges := s.effectiveRanges()
+	if len(ranges) == 0 || len(s.Lines) == 0 {
+		return nil
+	}
+	var out []image.Rectangle
+	for _, rg := range ranges {
+		if cmpLivePos(rg.Start, rg.End) >= 0 {
+			continue
+		}
+		for li := rg.Start.Line; li <= rg.End.Line && li < len(s.Lines); li++ {
+			ln := s.Lines[li]
+			r0 := 0
+			r1 := len(ln.Runes)
+			if li == rg.Start.Line {
+				r0 = winapi.ClampInt(rg.Start.Rune, 0, len(ln.Runes))
+			}
+			if li == rg.End.Line {
+				r1 = winapi.ClampInt(rg.End.Rune, 0, len(ln.Runes))
+			}
+			if rc, ok := ln.spanRect(r0, r1); ok {
+				out = append(out, rc)
+			}
+		}
+	}
+	return out
+}
+
+func (ln liveTextLine) spanRect(r0, r1 int) (image.Rectangle, bool) {
+	if r0 < 0 || r1 <= r0 || r1 > len(ln.RuneBoxes) {
+		return image.Rectangle{}, false
+	}
+	x0 := ln.RuneBoxes[r0].X0
+	x1 := ln.RuneBoxes[r1-1].X1
+	if x1 <= x0 {
+		return image.Rectangle{}, false
+	}
+	return image.Rect(int(math.Floor(x0)), ln.Bounds.Min.Y, int(math.Ceil(x1)), ln.Bounds.Max.Y), true
+}
+
+func (s *liveTextState) hitWordAt(px, py float32) (lineIdx int, span [2]int, ok bool) {
+	const tolX float32 = 5.0
+	const tolY float32 = 4.0
+	bestLine := -1
+	bestSpan := [2]int{}
+	bestDist := float32(math.MaxFloat32)
+
+	for li, ln := range s.Lines {
+		if px < float32(ln.Bounds.Min.X)-tolX || px > float32(ln.Bounds.Max.X)+tolX ||
+			py < float32(ln.Bounds.Min.Y)-tolY || py > float32(ln.Bounds.Max.Y)+tolY {
+			continue
+		}
+		cy := float32(ln.Bounds.Min.Y+ln.Bounds.Max.Y) * 0.5
+		dy := float32(math.Abs(float64(py - cy)))
+		for _, sp := range ln.WordSpans {
+			rc, valid := ln.spanRect(sp[0], sp[1])
+			if !valid {
+				continue
+			}
+			if px >= float32(rc.Min.X)-tolX && px <= float32(rc.Max.X)+tolX {
+				cx := float32(rc.Min.X+rc.Max.X) * 0.5
+				d := dy*3.0 + float32(math.Abs(float64(px-cx)))*0.15
+				if d < bestDist {
+					bestDist = d
+					bestLine = li
+					bestSpan = sp
+				}
+			}
+		}
+		if bestLine < 0 && len(ln.Runes) > 0 && dy < bestDist {
+			ri := ln.nearestRuneIndex(px)
+			bestDist = dy
+			bestLine = li
+			bestSpan = [2]int{ri, min(len(ln.Runes), ri+1)}
+		}
+	}
+	if bestLine < 0 {
+		return -1, [2]int{}, false
+	}
+	return bestLine, bestSpan, true
+}
+
+func (s *liveTextState) nearestBoundaryAt(px, py float32) (liveTextPos, bool) {
+	if len(s.Lines) == 0 {
+		return liveTextPos{}, false
+	}
+	bestLine := 0
+	bestScore := float32(math.MaxFloat32)
+	for li, ln := range s.Lines {
+		var dy float32
+		if py < float32(ln.Bounds.Min.Y) {
+			dy = float32(ln.Bounds.Min.Y) - py
+		} else if py > float32(ln.Bounds.Max.Y) {
+			dy = py - float32(ln.Bounds.Max.Y)
+		}
+		var dx float32
+		if px < float32(ln.Bounds.Min.X) {
+			dx = float32(ln.Bounds.Min.X) - px
+		} else if px > float32(ln.Bounds.Max.X) {
+			dx = px - float32(ln.Bounds.Max.X)
+		}
+		score := dy*6.0 + dx
+		if score < bestScore {
+			bestScore = score
+			bestLine = li
+		}
+	}
+
+	ln := s.Lines[bestLine]
+	if len(ln.RuneBoxes) == 0 {
+		return liveTextPos{Line: bestLine, Rune: 0}, true
+	}
+	fx := float64(px)
+	if fx <= ln.RuneBoxes[0].X0 {
+		return liveTextPos{Line: bestLine, Rune: 0}, true
+	}
+	last := len(ln.RuneBoxes) - 1
+	if fx >= ln.RuneBoxes[last].X1 {
+		return liveTextPos{Line: bestLine, Rune: len(ln.Runes)}, true
+	}
+	for i, b := range ln.RuneBoxes {
+		mid := (b.X0 + b.X1) * 0.5
+		if fx < mid {
+			return liveTextPos{Line: bestLine, Rune: i}, true
+		}
+		if fx <= b.X1 {
+			return liveTextPos{Line: bestLine, Rune: i + 1}, true
+		}
+	}
+	return liveTextPos{Line: bestLine, Rune: len(ln.Runes)}, true
+}
+
+func (ln liveTextLine) nearestRuneIndex(px float32) int {
+	if len(ln.RuneBoxes) == 0 {
+		return 0
+	}
+	best := 0
+	bestD := math.MaxFloat64
+	fx := float64(px)
+	for i, b := range ln.RuneBoxes {
+		d := math.Abs(fx - (b.X0+b.X1)*0.5)
+		if d < bestD {
+			bestD = d
+			best = i
+		}
+	}
+	return best
+}
+
+// UpdateHover updates the hovered word/token under image pixel (px, py).
+func (s *liveTextState) UpdateHover(px, py float32) bool {
+	if !s.Active || s.Loading || len(s.Lines) == 0 {
+		s.ClearHover()
+		return false
+	}
+	li, sp, ok := s.hitWordAt(px, py)
+	if !ok {
+		s.ClearHover()
+		return false
+	}
+	s.HoverValid = true
+	s.HoverLine = li
+	s.HoverSpan = sp
+	return true
+}
+
+// PointerDown handles left mouse press in Live Text mode.
+func (s *liveTextState) PointerDown(px, py float32, clicks int, mods ui.Modifiers) bool {
+	if !s.Active || s.Loading || len(s.Lines) == 0 {
+		return false
+	}
+	if clicks >= 3 {
+		s.SelectAll()
+		return true
+	}
+	if clicks == 2 {
+		if li, _, ok := s.hitWordAt(px, py); ok {
+			ln := s.Lines[li]
+			rg := liveTextRange{
+				Start: liveTextPos{Line: li, Rune: 0},
+				End:   liveTextPos{Line: li, Rune: len(ln.Runes)},
+			}
+			if mods&ui.Ctrl != 0 {
+				s.toggleRange(rg)
+			} else {
+				s.Ranges = []liveTextRange{rg}
+			}
+			s.Anchor = rg.Start
+			s.HasAnchor = true
+			s.Dragging = false
+			s.HasDragRng = false
+			return true
+		}
+	}
+	if mods&ui.Shift != 0 && s.HasAnchor {
+		if pos, ok := s.nearestBoundaryAt(px, py); ok {
+			if li, sp, hit := s.hitWordAt(px, py); hit {
+				if cmpLivePos(liveTextPos{Line: li, Rune: sp[1]}, s.Anchor) >= 0 {
+					pos = liveTextPos{Line: li, Rune: sp[1]}
+				} else {
+					pos = liveTextPos{Line: li, Rune: sp[0]}
+				}
+			}
+			a, b := s.Anchor, pos
+			if cmpLivePos(a, b) > 0 {
+				a, b = b, a
+			}
+			if cmpLivePos(a, b) < 0 {
+				s.Ranges = []liveTextRange{{Start: a, End: b}}
+			}
+			s.Dragging = false
+			s.HasDragRng = false
+			return true
+		}
+	}
+	anchor, ok := s.nearestBoundaryAt(px, py)
+	if !ok {
+		return false
+	}
+	s.Dragging = true
+	s.DragMoved = false
+	s.DragStartPx = [2]float32{px, py}
+	s.Anchor = anchor
+	s.HasAnchor = true
+	s.HasDragRng = false
+	return true
+}
+
+// PointerMove updates character-granular range selection while dragging.
+func (s *liveTextState) PointerMove(px, py float32) bool {
+	if !s.Dragging {
+		s.UpdateHover(px, py)
+		return false
+	}
+	if !s.DragMoved {
+		if float32(math.Hypot(float64(px-s.DragStartPx[0]), float64(py-s.DragStartPx[1]))) < 4.0 {
+			return true
+		}
+		s.DragMoved = true
+	}
+	cur, ok := s.nearestBoundaryAt(px, py)
+	if !ok {
+		return true
+	}
+	a, b := s.Anchor, cur
+	if cmpLivePos(a, b) > 0 {
+		a, b = b, a
+	}
+	if cmpLivePos(a, b) < 0 {
+		s.DragRange = liveTextRange{Start: a, End: b}
+		s.HasDragRng = true
+	} else {
+		s.HasDragRng = false
+	}
+	return true
+}
+
+// PointerUp finalizes either a drag range or a smart single-click token selection.
+func (s *liveTextState) PointerUp(px, py float32, mods ui.Modifiers, canceled bool) bool {
+	if !s.Dragging {
+		return false
+	}
+	moved := s.DragMoved
+	dragRng := s.DragRange
+	hasDrag := s.HasDragRng
+	s.Dragging = false
+	s.DragMoved = false
+	s.HasDragRng = false
+
+	if canceled {
+		return true
+	}
+	if moved {
+		if hasDrag && cmpLivePos(dragRng.Start, dragRng.End) < 0 {
+			if mods&ui.Ctrl != 0 {
+				s.mergeAddRange(dragRng)
+			} else {
+				s.Ranges = []liveTextRange{dragRng}
+			}
+		} else {
+			s.Ranges = nil
+		}
+		return true
+	}
+
+	li, sp, ok := s.hitWordAt(px, py)
+	if !ok {
+		if mods&ui.Ctrl == 0 {
+			s.ClearSelection()
+		}
+		return true
+	}
+	rg := liveTextRange{
+		Start: liveTextPos{Line: li, Rune: sp[0]},
+		End:   liveTextPos{Line: li, Rune: sp[1]},
+	}
+	s.Anchor = rg.Start
+	s.HasAnchor = true
+	if mods&ui.Ctrl != 0 {
+		s.toggleRange(rg)
+	} else {
+		s.Ranges = []liveTextRange{rg}
+	}
+	return true
+}
+
+func (s *liveTextState) toggleRange(target liveTextRange) {
+	for i, rg := range s.Ranges {
+		if rg == target {
+			s.Ranges = append(s.Ranges[:i], s.Ranges[i+1:]...)
+			return
+		}
+	}
+	s.mergeAddRange(target)
+}
+
+func (s *liveTextState) mergeAddRange(add liveTextRange) {
+	if cmpLivePos(add.Start, add.End) >= 0 {
+		return
+	}
+	s.Ranges = append(s.Ranges, add)
+	sort.Slice(s.Ranges, func(i, j int) bool {
+		if c := cmpLivePos(s.Ranges[i].Start, s.Ranges[j].Start); c != 0 {
+			return c < 0
+		}
+		return cmpLivePos(s.Ranges[i].End, s.Ranges[j].End) < 0
+	})
+	merged := s.Ranges[:0]
+	for _, rg := range s.Ranges {
+		if len(merged) == 0 {
+			merged = append(merged, rg)
+			continue
+		}
+		last := &merged[len(merged)-1]
+		if cmpLivePos(rg.Start, last.End) <= 0 {
+			if cmpLivePos(rg.End, last.End) > 0 {
+				last.End = rg.End
+			}
+		} else {
+			merged = append(merged, rg)
+		}
+	}
+	s.Ranges = merged
+}
+
+// Draw paints Apple-style ambient optical scanning while loading, a silky
+// top-to-bottom reveal shimmer, and clean borderless highlights over recognized,
+// hovered, and selected text regions.
+func (s *liveTextState) Draw(pt *ui.Painter, regionDip ui.Rect, ox, oy, sx, sy float32, reduceMotion bool) {
+	if !s.Active {
+		return
+	}
+
+	if s.Loading {
+		s.drawScanningAura(pt, regionDip, reduceMotion)
+		return
+	}
+	if len(s.Lines) == 0 {
+		return
+	}
+
+	revealElapsed := time.Since(s.RevealStart)
+	animatingReveal := !reduceMotion && !s.RevealStart.IsZero() && revealElapsed < liveOCRRevealDuration
+
+	toDip := func(rc image.Rectangle, padX, padY float32) ui.Rect {
+		return ui.Rect{
+			X: ox + float32(rc.Min.X)*sx - padX,
+			Y: oy + float32(rc.Min.Y)*sy - padY,
+			W: float32(rc.Dx())*sx + padX*2,
+			H: float32(rc.Dy())*sy + padY*2,
+		}
+	}
+
+	// 1. Clean, borderless translucent highlights on all recognized text regions.
+	//    When a selection is active, unselected highlights recede gently so the
+	//    selected span commands immediate visual hierarchy (Apple "Dim to Focus").
+	hasSel := s.HasSelection()
+	idleTint := ui.Hex("#007AFF")
+	shimmerTint := ui.Hex("#64D2FF")
+	baseAlpha := float32(0.17)
+	if s.DarkBg {
+		idleTint = ui.Hex("#E0F2FE")
+		shimmerTint = ui.Hex("#FFFFFF")
+		baseAlpha = 0.20
+	}
+	if hasSel && !animatingReveal {
+		baseAlpha *= 0.48
+	}
+
+	for _, ln := range s.Lines {
+		segs := ln.VisualRects
+		if len(segs) == 0 {
+			segs = []image.Rectangle{ln.Bounds}
+		}
+		for _, seg := range segs {
+			r := toDip(seg, 2.5, 1.5)
+			if r.W < 2 || r.H < 2 {
+				continue
+			}
+			rad := clamp32(min(r.W, r.H)*0.24, 3.0, 5.5)
+
+			p := float32(1.0)
+			shimmer := float32(0.0)
+			if animatingReveal {
+				relY := float32(0)
+				if regionDip.H > 1 {
+					relY = clamp32((r.Y-regionDip.Y)/regionDip.H, 0, 1)
+				}
+				delay := relY * 0.32
+				tNorm := float32(revealElapsed) / float32(liveOCRRevealDuration)
+				local := clamp32((tNorm-delay)/(1.0-delay), 0, 1)
+				inv := 1.0 - local
+				p = 1.0 - inv*inv*inv
+				shimmer = float32(math.Sin(float64(local) * math.Pi))
+			}
+			if p <= 0.01 {
+				continue
+			}
+
+			fillCol := idleTint
+			alpha := baseAlpha * p
+			if shimmer > 0.01 {
+				fillCol = idleTint.MixOklab(shimmerTint, shimmer*0.55)
+				alpha += shimmer * 0.16
+			}
+			pt.Fill(r, fillCol.Alpha(alpha), rad)
+		}
+	}
+
+	if animatingReveal {
+		pt.After(16 * time.Millisecond)
+	}
+
+	// 2. Crisp hover lift under I-beam cursor
+	if s.HoverValid && !s.Dragging && s.HoverLine >= 0 && s.HoverLine < len(s.Lines) {
+		if rc, ok := s.Lines[s.HoverLine].spanRect(s.HoverSpan[0], s.HoverSpan[1]); ok {
+			hr := toDip(rc, 2.5, 1.5)
+			rad := clamp32(min(hr.W, hr.H)*0.24, 3.0, 5.5)
+			if s.DarkBg {
+				pt.Fill(hr, ui.Hex("#38BDF8").Alpha(0.28), rad)
+			} else {
+				pt.Fill(hr, ui.Hex("#007AFF").Alpha(0.24), rad)
+			}
+		}
+	}
+
+	// 3. High-contrast active selection highlight:
+	//    Keep fill alpha balanced so bitmap glyphs stay razor-sharp underneath,
+	//    paired with a luminous halo and crisp optical rim so selected text pops
+	//    unmistakably against light, dark, and saturated backgrounds alike.
+	selRects := s.selectionPixelRects()
+	if len(selRects) > 0 {
+		selFill := ui.Hex("#007AFF").Alpha(0.32)
+		selGlow := ui.Hex("#007AFF").Alpha(0.32)
+		selRim := ui.Hex("#0066E6").Alpha(0.95)
+		selOuter := ui.RGBA(255, 255, 255, 0.72)
+		if s.DarkBg {
+			selFill = ui.Hex("#0EA5E9").Alpha(0.36)
+			selGlow = ui.Hex("#38BDF8").Alpha(0.45)
+			selRim = ui.Hex("#7DD3FC").Alpha(0.96)
+			selOuter = ui.RGBA(0, 0, 0, 0.42)
+		}
+		for _, rc := range selRects {
+			sr := toDip(rc, 3.0, 2.0)
+			rad := clamp32(min(sr.W, sr.H)*0.24, 3.5, 6.0)
+			pt.Shadow(sr, rad, 0, 1, 8, 0, selGlow)
+			pt.Fill(sr, selFill, rad)
+			pt.Stroke(ui.Rect{X: sr.X - 1, Y: sr.Y - 1, W: sr.W + 2, H: sr.H + 2}, selOuter, rad+1, 1.0)
+			pt.Stroke(sr, selRim, rad, 1.6)
+		}
+	}
+}
+
+// drawScanningAura paints an Apple-inspired diffused luminous optical wash
+// (drifting Oklab radial blooms + soft diagonal pearlescent sheen + calm
+// breathing inner halo) — avoiding mechanical barcode/laser scanlines.
+func (s *liveTextState) drawScanningAura(pt *ui.Painter, regionDip ui.Rect, reduceMotion bool) {
+	if regionDip.W < 4 || regionDip.H < 4 {
+		return
+	}
+
+	sapphire := ui.Hex("#0A84FF")
+	sky := ui.Hex("#64D2FF")
+	iris := ui.Hex("#A78BFA")
+	pearl := ui.Hex("#FFFFFF")
+
+	veilAlpha := float32(0.035)
+	if s.DarkBg {
+		veilAlpha = 0.055
+	}
+	pt.Fill(regionDip, sapphire.Alpha(veilAlpha), 0)
+
+	if reduceMotion {
+		pt.Stroke(ui.Rect{
+			X: regionDip.X + 1.5,
+			Y: regionDip.Y + 1.5,
+			W: max(0, regionDip.W-3),
+			H: max(0, regionDip.H-3),
+		}, sky.Alpha(0.32), 2, 1.5)
+		return
+	}
+
+	if s.ScanStart.IsZero() {
+		s.ScanStart = time.Now()
+	}
+	elapsed := float64(time.Since(s.ScanStart))
+	cycle := elapsed / float64(liveOCRScanPeriod)
+	angle := cycle * 2.0 * math.Pi
+	breath := float32(0.5 + 0.5*math.Sin(angle))
+
+	// Two slow counter-drifting Oklab radial light blooms (Apple Intelligence / Live Text feel)
+	rad := max(regionDip.W, regionDip.H) * 0.64
+	c1x := float32(0.50 + 0.30*math.Cos(angle))
+	c1y := float32(0.48 + 0.26*math.Sin(angle*0.85))
+	c2x := float32(0.50 - 0.28*math.Cos(angle*0.75+1.1))
+	c2y := float32(0.52 - 0.24*math.Sin(angle*0.95+0.6))
+
+	bloom1 := float32(0.13)
+	bloom2 := float32(0.10)
+	if s.DarkBg {
+		bloom1 = 0.17
+		bloom2 = 0.13
+	}
+	pt.FillRadialGradient(regionDip, ui.RadialGradient{
+		Center: ui.Point{X: c1x, Y: c1y},
+		Radius: rad,
+		Oklab:  true,
+		Stops: []ui.GradientStop{
+			{Color: sky.Alpha(bloom1), At: 0},
+			{Color: sapphire.Alpha(bloom1 * 0.45), At: 0.45},
+			{Color: ui.Transparent, At: 1},
+		},
+	}, 0)
+	pt.FillRadialGradient(regionDip, ui.RadialGradient{
+		Center: ui.Point{X: c2x, Y: c2y},
+		Radius: rad * 0.88,
+		Oklab:  true,
+		Stops: []ui.GradientStop{
+			{Color: iris.Alpha(bloom2), At: 0},
+			{Color: pearl.Alpha(bloom2 * 0.35), At: 0.42},
+			{Color: ui.Transparent, At: 1},
+		},
+	}, 0)
+
+	// Broad, ultra-feathered diagonal pearlescent caustic sheen (zero hard edge)
+	sweepPhase := float32(math.Mod(cycle, 1.0))
+	smooth := sweepPhase * sweepPhase * (3 - 2*sweepPhase)
+	center := -0.22 + smooth*1.44
+	const halfW float32 = 0.24
+	sheenPeak := float32(0.14)
+	if s.DarkBg {
+		sheenPeak = 0.18
+	}
+	s0 := clamp32(center-halfW, 0, 1)
+	s1 := clamp32(center-halfW*0.38, 0, 1)
+	s2 := clamp32(center, 0, 1)
+	s3 := clamp32(center+halfW*0.38, 0, 1)
+	s4 := clamp32(center+halfW, 0, 1)
+	if s4 > s0+0.01 {
+		pt.FillGradient(regionDip, ui.LinearGradient{
+			Angle: 122,
+			Oklab: true,
+			Stops: []ui.GradientStop{
+				{Color: ui.Transparent, At: s0},
+				{Color: sky.Alpha(sheenPeak * 0.48), At: s1},
+				{Color: pearl.Alpha(sheenPeak), At: s2},
+				{Color: sky.Alpha(sheenPeak * 0.48), At: s3},
+				{Color: ui.Transparent, At: s4},
+			},
+		}, 0)
+	}
+
+	// Calm breathing luminous inner halo around the active region
+	rimAlpha := 0.18 + 0.16*breath
+	innerR := ui.Rect{
+		X: regionDip.X + 1.5,
+		Y: regionDip.Y + 1.5,
+		W: max(0, regionDip.W-3),
+		H: max(0, regionDip.H-3),
+	}
+	pt.Stroke(innerR, sky.Alpha(rimAlpha*0.55), 3, 3.0)
+	pt.Stroke(innerR, pearl.Alpha(rimAlpha*0.85), 2, 1.0)
+
+	pt.After(16 * time.Millisecond)
+}
+
+// buildLiveTextLines builds punctuation-preserving reading lines from raw OCR
+// words using the shared ocr.GroupWordsIntoLines layout engine.
+func buildLiveTextLines(words []winapi.OCRWord, offset image.Point, srcImg *image.RGBA) []liveTextLine {
+	if len(words) == 0 {
+		return nil
+	}
+	shifted := words
+	if offset != (image.Point{}) {
+		shifted = make([]winapi.OCRWord, len(words))
+		for i, w := range words {
+			shifted[i] = winapi.OCRWord{Text: w.Text, Rect: w.Rect.Add(offset)}
+		}
+	}
+
+	grouped := ocr.GroupWordsIntoLines(shifted)
+	out := make([]liveTextLine, 0, len(grouped))
+	for _, ln := range grouped {
+		if len(ln.Runes) == 0 || len(ln.Boxes) == 0 {
+			continue
+		}
+		bounds := ln.Bounds()
+		if srcImg != nil && !bounds.Empty() {
+			tight := redact.TightenRectToInk(srcImg, bounds)
+			if !tight.Empty() {
+				bounds.Min.Y = tight.Min.Y
+				bounds.Max.Y = tight.Max.Y
+			}
+		}
+		out = append(out, liveTextLine{
+			Text:        ln.Text,
+			Runes:       ln.Runes,
+			RuneBoxes:   ln.Boxes,
+			Bounds:      bounds,
+			VisualRects: buildVisualSegments(ln.Runes, ln.Boxes, bounds),
+			WordSpans:   segmentLiveWordSpans(ln.Text, ln.Runes, ln.Boxes, bounds.Dy()),
+		})
+	}
+	return out
+}
+
+// buildVisualSegments splits a reading line into contiguous highlight rectangles
+// whenever a wide column gutter separates blocks (e.g. side-by-side KPI cards or
+// table columns), while keeping normal word spaces merged into one smooth band.
+func buildVisualSegments(runes []rune, boxes []ocr.RuneBox, bounds image.Rectangle) []image.Rectangle {
+	if len(boxes) == 0 || bounds.Empty() {
+		return nil
+	}
+	gutter := math.Max(14.0, float64(bounds.Dy())*1.4)
+	var segs []image.Rectangle
+	segX0 := -1.0
+	segX1 := -1.0
+	flush := func() {
+		if segX1 > segX0 && segX0 >= 0 {
+			segs = append(segs, image.Rect(int(math.Floor(segX0)), bounds.Min.Y, int(math.Ceil(segX1)), bounds.Max.Y))
+		}
+		segX0, segX1 = -1, -1
+	}
+	for i, b := range boxes {
+		if i < len(runes) && unicode.IsSpace(runes[i]) {
+			if b.X1-b.X0 > gutter {
+				flush()
+			}
+			continue
+		}
+		if segX0 < 0 {
+			segX0, segX1 = b.X0, b.X1
+			continue
+		}
+		if b.X0-segX1 > gutter {
+			flush()
+			segX0, segX1 = b.X0, b.X1
+		} else if b.X1 > segX1 {
+			segX1 = b.X1
+		}
+	}
+	flush()
+	if len(segs) == 0 {
+		return []image.Rectangle{bounds}
+	}
+	return segs
+}
+
+// segmentLiveWordSpans splits a reading line into clean clickable tokens for
+// single-click selection (keeping URLs, emails, IPs, phones, English words, and
+// contiguous Chinese phrases whole, without ever dropping characters from the line).
+func segmentLiveWordSpans(line string, runes []rune, boxes []ocr.RuneBox, lineH int) [][2]int {
+	n := len(runes)
+	if n == 0 {
+		return nil
+	}
+
+	var raw [][2]int
+	addBytes := func(b0, b1 int) {
+		if b0 < 0 || b1 <= b0 || b1 > len(line) {
+			return
+		}
+		r0 := len([]rune(line[:b0]))
+		r1 := r0 + len([]rune(line[b0:b1]))
+		if r1 > r0 && r1 <= n {
+			raw = append(raw, [2]int{r0, r1})
+		}
+	}
+	for _, loc := range reLiveURL.FindAllStringIndex(line, -1) {
+		addBytes(loc[0], loc[1])
+	}
+	for _, loc := range reLiveEmail.FindAllStringIndex(line, -1) {
+		addBytes(loc[0], loc[1])
+	}
+	for _, loc := range reLiveIPv4.FindAllStringIndex(line, -1) {
+		addBytes(loc[0], loc[1])
+	}
+	for _, loc := range reLivePhone.FindAllStringIndex(line, -1) {
+		addBytes(loc[0], loc[1])
+	}
+	sort.Slice(raw, func(i, j int) bool {
+		if raw[i][0] != raw[j][0] {
+			return raw[i][0] < raw[j][0]
+		}
+		return (raw[i][1] - raw[i][0]) > (raw[j][1] - raw[j][0])
+	})
+	var atomic [][2]int
+	for _, sp := range raw {
+		if len(atomic) == 0 || sp[0] >= atomic[len(atomic)-1][1] {
+			atomic = append(atomic, sp)
+		}
+	}
+
+	splitGap := func(start, end int) [][2]int {
+		var spans [][2]int
+		i := start
+		h := float64(max(1, lineH))
+		for i < end {
+			for i < end && isLiveWordBreak(runes[i]) {
+				i++
+			}
+			if i >= end {
+				break
+			}
+			j := i + 1
+			for j < end && !isLiveWordBreak(runes[j]) {
+				if j < len(boxes) && boxes[j].X0-boxes[j-1].X1 > math.Max(5.0, h*0.35) {
+					break
+				}
+				j++
+			}
+			spans = append(spans, [2]int{i, j})
+			i = j
+		}
+		return spans
+	}
+
+	var out [][2]int
+	cursor := 0
+	for _, a := range atomic {
+		if a[0] > cursor {
+			out = append(out, splitGap(cursor, a[0])...)
+		}
+		out = append(out, a)
+		cursor = a[1]
+	}
+	if cursor < n {
+		out = append(out, splitGap(cursor, n)...)
+	}
+	if len(out) == 0 {
+		out = append(out, [2]int{0, n})
+	}
+	return out
+}
+
+func isLiveWordBreak(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case ',', '，', '、', ';', '；', '|', '｜',
+		'(', ')', '（', '）', '[', ']', '【', '】', '{', '}', '「', '」', '『', '』',
+		'<', '>', '《', '》', '"', '\'', '“', '”', '‘', '’', '`',
+		'。', '！', '!', '？', '?', '：':
+		return true
+	}
+	return false
+}
+
+type liveOCRBarCallbacks struct {
+	KeyPrefix        string
+	OnSwitchEngine   func(next ocr.Engine)
+	OnOpenSettings   func()
+	OnCopy           func()
+	OnOpenTextWindow func()
+}
+
+// renderLiveOCRSubControls populates the secondary Liquid Glass bar when in-place
+// Live Text OCR mode is active in either the Capture Overlay or Companion Studio.
+func renderLiveOCRSubControls(
+	c *ui.Context,
+	appRef *App,
+	live *liveTextState,
+	inks glasswork.InkColors,
+	cb liveOCRBarCallbacks,
+) {
+	eng := live.Engine
+	if eng == "" && appRef != nil {
+		eng = appRef.OCREngine()
+	}
+	if eng == "" {
+		eng = ocr.EngineSystem
+	}
+	ppInstalled := appRef != nil && appRef.PPOCRInstalled()
+	engTip := "前往设置下载 PP-OCRv6"
+	if ppInstalled {
+		if eng == ocr.EnginePPOCRv6 {
+			engTip = "切换为系统原生"
+		} else {
+			engTip = "切换为 PP-OCRv6"
+		}
+	}
+
+	engBtn := ui.Row(c.Key(cb.KeyPrefix+"-engine")).
+		Height(24).Padding(0, 9, 0, 9).Radius(12).
+		AlignItems(ui.Center).Shrink(0).
+		Role(ui.RoleButton).Label("切换识别引擎").
+		Cursor(ui.CursorPointer).Tooltip(engTip)
+	engFg := inks.Primary
+	if eng == ocr.EnginePPOCRv6 {
+		engBtn.Background(inks.AccentFill).Border(1, inks.AccentBorder)
+		engFg = inks.Accent
+	} else if engBtn.Hovered() {
+		engBtn.Background(inks.Active)
+	} else {
+		engBtn.Background(inks.Hover)
+	}
+	engBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+	glasswork.ApplyLiquidButton(engBtn, glasswork.CompactButtonOpts())
+	engBtn.Children(func() {
+		ui.Text(c, eng.DisplayName()).FontSize(11.5).FontWeight(600).TextColor(engFg).SingleLine().Shrink(0)
+	})
+	if engBtn.Clicked() && !live.Loading {
+		if ppInstalled && cb.OnSwitchEngine != nil {
+			next := ocr.EnginePPOCRv6
+			if eng == ocr.EnginePPOCRv6 {
+				next = ocr.EngineSystem
+			}
+			if appRef != nil {
+				appRef.SetOCREngine(next)
+			}
+			cb.OnSwitchEngine(next)
+		} else if cb.OnOpenSettings != nil {
+			cb.OnOpenSettings()
+		}
+	}
+
+	glassSep(c, inks)
+
+	if live.Loading {
+		ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Icon(c, icons.OCR.Active).Size(14, 14).TextColor(inks.Accent).Shrink(0)
+			ui.Text(c, "正在识别文字…").FontSize(11.5).FontWeight(600).TextColor(inks.Secondary).SingleLine().Shrink(0)
+		})
+		return
+	}
+
+	if live.ErrMsg != "" && !live.HasText() {
+		ui.Text(c, live.ErrMsg).FontSize(11.5).FontWeight(600).TextColor(inks.Secondary).SingleLine().Shrink(0)
+		return
+	}
+
+	hasSel := live.HasSelection()
+	if hasSel {
+		selCount := live.SelectedRuneCount()
+		ui.Textf(c, "已选 %d 字", selCount).
+			FontSize(11.5).FontWeight(700).TextColor(inks.Accent).SingleLine().Shrink(0).
+			ContentTransition(glasswork.ContentNumeric)
+	} else {
+		ui.Textf(c, "%d 行 · %d 字", max(1, live.LineCount()), live.TotalRunes).
+			FontSize(11.5).FontWeight(600).TextColor(inks.Primary).SingleLine().Shrink(0).
+			ContentTransition(glasswork.ContentNumeric)
+	}
+
+	glassSep(c, inks)
+
+	if len(live.Lines) > 0 {
+		allSel := live.IsAllSelected()
+		selLabel := "全选"
+		if allSel {
+			selLabel = "取消全选"
+		}
+		if glassChip(c, inks, selLabel, allSel) {
+			if allSel {
+				live.ClearSelection()
+			} else {
+				live.SelectAll()
+			}
+		}
+	}
+
+	if cb.OnOpenTextWindow != nil {
+		txtBtn := ui.Row(c.Key(cb.KeyPrefix+"-text-win")).
+			Height(24).Padding(0, 9, 0, 8).Gap(4).Radius(12).
+			AlignItems(ui.Center).Shrink(0).
+			Role(ui.RoleButton).Label("文本窗口").
+			Cursor(ui.CursorPointer).Tooltip("在窗口中编辑文本")
+		if txtBtn.Hovered() {
+			txtBtn.Background(inks.Active)
+		} else {
+			txtBtn.Background(inks.Hover)
+		}
+		txtBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+		glasswork.ApplyLiquidButton(txtBtn, glasswork.CompactButtonOpts())
+		txtBtn.Children(func() {
+			ui.Icon(c, icons.EditStudio.For(txtBtn.Hovered() || txtBtn.Pressed())).
+				Size(13.5, 13.5).TextColor(inks.Primary).Shrink(0)
+			ui.Text(c, "文本窗口").FontSize(11.5).FontWeight(600).TextColor(inks.Primary).SingleLine().Shrink(0)
+		})
+		if txtBtn.Clicked() {
+			cb.OnOpenTextWindow()
+		}
+	}
+
+	if cb.OnCopy != nil && live.HasText() {
+		copyLabel := "复制全部"
+		copyTip := "复制全部 (Ctrl+C)"
+		if hasSel {
+			copyLabel = "复制选中"
+			copyTip = "复制选中 (Ctrl+C)"
+		}
+		copyBtn := ui.Row(c.Key(cb.KeyPrefix+"-copy")).
+			Height(26).Padding(0, 11, 0, 9).Gap(5).Radius(13).
+			AlignItems(ui.Center).Shrink(0).
+			Role(ui.RoleButton).Label(copyLabel).
+			Material(glasswork.Tinted(ui.Hex("#0A84FF"))).
+			Cursor(ui.CursorPointer).Tooltip(copyTip)
+		glasswork.ApplyLiquidButton(copyBtn, glasswork.PrimaryButtonOpts())
+		copyBtn.Children(func() {
+			ui.Icon(c, icons.Copy.Active).Size(14, 14).TextColor(ui.Hex("#FFFFFF")).Shrink(0)
+			ui.Text(c, copyLabel).FontSize(11.5).FontWeight(600).TextColor(ui.Hex("#FFFFFF")).SingleLine().Shrink(0)
+		})
+		if copyBtn.Clicked() {
+			cb.OnCopy()
+		}
+	}
+}
+
+// renderLiveOCRQuickCopyPill renders a compact floating Liquid Glass action pill
+// directly above (or below) the active text selection for immediate one-click copy.
+func renderLiveOCRQuickCopyPill(
+	c *ui.Context,
+	key string,
+	selDip ui.Rect,
+	viewW, viewH float32,
+	avoidRects []ui.Rect,
+	surf glasswork.Surface,
+	inks glasswork.InkColors,
+	selectedText string,
+	onCopy func(),
+	onClear func(),
+) {
+	const (
+		estW   float32 = 104
+		pillH  float32 = 34
+		gap    float32 = 8
+		margin float32 = 12
+	)
+	px := clamp32(selDip.X+(selDip.W-estW)*0.5, margin, max(margin, viewW-estW-margin))
+	py := selDip.Y - pillH - gap
+
+	overlapsAvoid := func(y float32) bool {
+		r := ui.Rect{X: px, Y: y, W: estW, H: pillH}
+		for _, a := range avoidRects {
+			if a.W <= 0 || a.H <= 0 {
+				continue
+			}
+			if r.X < a.X+a.W+4 && r.X+r.W+4 > a.X && r.Y < a.Y+a.H+4 && r.Y+r.H+4 > a.Y {
+				return true
+			}
+		}
+		return false
+	}
+
+	if py < margin || overlapsAvoid(py) {
+		altY := selDip.Y + selDip.H + gap
+		if altY+pillH <= viewH-margin && !overlapsAvoid(altY) {
+			py = altY
+		} else {
+			py = clamp32(py, margin, max(margin, viewH-pillH-margin))
+		}
+	}
+
+	pill := ui.Row(c.Key(key)).
+		Absolute().Left(px).Top(py).Height(pillH).
+		Padding(4, 5, 4, 5).Gap(4).
+		Radius(17).
+		Material(surf).
+		AlignItems(ui.Center).
+		Transition(glasswork.ToolbarAppearTransition(4))
+	pill.Clicked()
+	pill.Children(func() {
+		copyTip := "复制 (Ctrl+C)"
+		if preview := strings.ReplaceAll(strings.TrimSpace(selectedText), "\n", " "); preview != "" {
+			if rs := []rune(preview); len(rs) > 24 {
+				preview = string(rs[:23]) + "…"
+			}
+			copyTip = "复制「" + preview + "」"
+		}
+		copyBtn := ui.Row(c.Key(key+"-copy")).
+			Height(26).Padding(0, 10, 0, 8).Gap(4).Radius(13).
+			AlignItems(ui.Center).Shrink(0).
+			Role(ui.RoleButton).Label("复制文字").
+			Material(glasswork.Tinted(ui.Hex("#0A84FF"))).
+			Cursor(ui.CursorPointer).Tooltip(copyTip)
+		glasswork.ApplyLiquidButton(copyBtn, glasswork.PrimaryButtonOpts())
+		copyBtn.Children(func() {
+			ui.Icon(c, icons.Copy.Active).Size(13.5, 13.5).TextColor(ui.Hex("#FFFFFF")).Shrink(0)
+			ui.Text(c, "复制").FontSize(11.5).FontWeight(600).TextColor(ui.Hex("#FFFFFF")).SingleLine().Shrink(0)
+		})
+		if copyBtn.Clicked() && onCopy != nil {
+			onCopy()
+		}
+
+		clearBtn := ui.Box(c.Key(key+"-clear")).
+			Size(24, 24).Radius(12).Center().Shrink(0).
+			Role(ui.RoleButton).Label("取消选择").
+			Cursor(ui.CursorPointer).Tooltip("取消选择")
+		if clearBtn.Hovered() {
+			clearBtn.Background(inks.Hover)
+		}
+		clearBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+		glasswork.ApplyLiquidButton(clearBtn, glasswork.CompactButtonOpts())
+		clearBtn.Children(func() {
+			ui.Icon(c, icons.Close.For(clearBtn.Hovered() || clearBtn.Pressed())).
+				Size(13, 13).TextColor(inks.Secondary)
+		})
+		if clearBtn.Clicked() && onClear != nil {
+			onClear()
+		}
+	})
+}

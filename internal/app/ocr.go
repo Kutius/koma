@@ -36,10 +36,19 @@ type ocrResultWindow struct {
 // RecognizeOCR runs Koma's configured offline OCR engine (PP-OCRv6 with automatic
 // fallback to Windows native OCR) and returns lines plus per-word pixel bounding boxes.
 func (a *App) RecognizeOCR(img *image.RGBA) (winapi.OCRResult, ocr.Engine, error) {
+	return a.RecognizeOCRWithEngine(img, a.OCREngine())
+}
+
+// RecognizeOCRWithEngine runs the specified offline OCR engine (falling back to
+// Windows native OCR if PP-OCRv6 is unavailable or fails) and returns lines plus
+// per-word pixel bounding boxes.
+func (a *App) RecognizeOCRWithEngine(img *image.RGBA, eng ocr.Engine) (winapi.OCRResult, ocr.Engine, error) {
 	if img == nil {
 		return winapi.OCRResult{}, ocr.EngineSystem, fmt.Errorf("图像为空")
 	}
-	eng := a.OCREngine()
+	if eng == "" {
+		eng = a.OCREngine()
+	}
 	if eng == ocr.EnginePPOCRv6 && !a.PPOCRInstalled() {
 		eng = ocr.EngineSystem
 	}
@@ -219,6 +228,32 @@ func (a *App) RecognizeTextFromImage(img *image.RGBA) {
 	}
 	ow := a.openOCRWindow()
 	ow.runRecognition(img, eng)
+}
+
+// OpenOCRTextWindow presents already-recognized OCR text in the editable floating
+// text window without re-running recognition (while still allowing engine switching).
+func (a *App) OpenOCRTextWindow(img *image.RGBA, text string, lines int, eng ocr.Engine) {
+	if eng == "" {
+		eng = a.OCREngine()
+	}
+	ow := a.openOCRWindow()
+	ow.mu.Lock()
+	ow.srcImg = img
+	ow.engine = eng
+	ow.loading = false
+	ow.text = text
+	ow.lines = max(1, lines)
+	if strings.TrimSpace(text) == "" {
+		ow.errMsg = "未在选区中识别到可提取的文字"
+		ow.lines = 0
+	} else {
+		ow.errMsg = ""
+	}
+	w := ow.win
+	ow.mu.Unlock()
+	if w != nil {
+		w.Update(func() {})
+	}
 }
 
 func (o *ocrResultWindow) runRecognition(img *image.RGBA, eng ocr.Engine) {
