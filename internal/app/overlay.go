@@ -1283,7 +1283,7 @@ func (p *overlayPane) renderFinalSelectionOpts(viewW, viewH float32, allowShadow
 		out = canvas.RenderComposite(cropped, p.shiftedAnnotations(r))
 	}
 	if p.cleanWindow {
-		out = canvas.RenderCleanWindow(out, p.cleanWindowOptions(viewW, allowShadow))
+		out = canvas.RenderCleanWindowInPlace(out, p.cleanWindowOptions(viewW, allowShadow))
 	}
 	return out
 }
@@ -1346,7 +1346,7 @@ func (p *overlayPane) commitEdit(viewW, viewH float32) {
 	anns := p.shiftedAnnotations(r)
 	if p.cleanWindow && cropped != nil {
 		opts := p.cleanWindowOptions(viewW, true)
-		cropped = canvas.RenderCleanWindow(cropped, opts)
+		cropped = canvas.RenderCleanWindowInPlace(cropped, opts)
 		if opts.Shadow {
 			padX, padTop, _ := canvas.CleanWindowShadowPadding(opts.Scale)
 			for i := range anns {

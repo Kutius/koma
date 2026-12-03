@@ -104,6 +104,31 @@ func BenchmarkRenderCleanWindow_1080p_Rounded(b *testing.B) {
 	}
 }
 
+func BenchmarkRenderCleanWindowInPlace_1080p_Rounded(b *testing.B) {
+	src := solidOpaqueRGBA(1920, 1080, color.RGBA{R: 245, G: 248, B: 252, A: 255})
+	opts := CleanWindowOptions{CornerRadiusPx: 12, Shadow: false, Scale: 1.5}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = RenderCleanWindowInPlace(src, opts)
+	}
+}
+
+func TestRenderCleanWindowInPlaceZeroCopyRounded(t *testing.T) {
+	src := solidOpaqueRGBA(240, 160, color.RGBA{R: 240, G: 244, B: 250, A: 255})
+	out := RenderCleanWindowInPlace(src, CleanWindowOptions{CornerRadiusPx: 12, Shadow: false, Scale: 1.5})
+	if out != src {
+		t.Fatalf("expected RenderCleanWindowInPlace without shadow to mutate and return src directly")
+	}
+	if c := out.RGBAAt(0, 0); c.A != 0 {
+		t.Fatalf("expected transparent corner pixel, got %+v", c)
+	}
+	if c := out.RGBAAt(120, 80); c.A != 255 {
+		t.Fatalf("expected opaque interior pixel, got %+v", c)
+	}
+	assertValidPremultipliedPNG(t, out)
+}
+
 func BenchmarkRenderCleanWindow_1080p_Shadow(b *testing.B) {
 	src := solidOpaqueRGBA(1920, 1080, color.RGBA{R: 245, G: 248, B: 252, A: 255})
 	opts := CleanWindowOptions{CornerRadiusPx: 12, Shadow: true, Scale: 1.5}

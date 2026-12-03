@@ -6,6 +6,7 @@ import (
 	"image"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -32,14 +33,15 @@ const (
 	uiaTreeScopeElement = 0x1
 
 	uiaPropBoundingRectangle = 30001
-	uiaPropControlType       = 30003
 	uiaPropName              = 30005
 	uiaPropIsOffscreen       = 30022
 
-	// IUIAutomation vtable slots (Windows SDK UIAutomationClient.h)
+	// IUIAutomation / IUIAutomation2 vtable slots (Windows SDK UIAutomationClient.h)
 	vtblUIAElementFromHandleBuildCache = 10
 	vtblUIAGetControlViewWalker        = 14
 	vtblUIACreateCacheRequest          = 20
+	vtblUIA2PutConnectionTimeout       = 61
+	vtblUIA2PutTransactionTimeout      = 63
 
 	// IUIAutomationTreeWalker vtable slots
 	vtblWalkerFirstChildBuildCache  = 10
@@ -50,11 +52,26 @@ const (
 	vtblCacheReqPutTreeScope = 7
 
 	// IUIAutomationElement vtable slots
-	vtblElemGetCachedControlType       = 53
 	vtblElemGetCachedName              = 55
 	vtblElemGetCachedIsOffscreen       = 70
 	vtblElemGetCachedBoundingRectangle = 75
 )
+
+// CLSID_CUIAutomation8 = {E22AD333-B25F-460C-83D0-0581107395C9}
+var clsidCUIAutomation8 = windows.GUID{
+	Data1: 0xE22AD333,
+	Data2: 0xB25F,
+	Data3: 0x460C,
+	Data4: [8]byte{0x83, 0xD0, 0x05, 0x81, 0x10, 0x73, 0x95, 0xC9},
+}
+
+// IID_IUIAutomation2 = {34723AFF-0C9D-49D0-9896-7AB52DF8CD8A}
+var iidIUIAutomation2 = windows.GUID{
+	Data1: 0x34723AFF,
+	Data2: 0x0C9D,
+	Data3: 0x49D0,
+	Data4: [8]byte{0x98, 0x96, 0x7A, 0xB5, 0x2D, 0xF8, 0xCD, 0x8A},
+}
 
 // CLSID_CUIAutomation = {FF48DBA4-60EF-4201-AA87-54103EEF594E}
 var clsidCUIAutomation = windows.GUID{
@@ -196,24 +213,30 @@ type elemProbeReq struct {
 	hwnd      uintptr
 	winBounds image.Rectangle
 	pt        image.Point
+	gen       uint64
 	reply     chan []SnapRect
 }
 
 // ElementProber manages a single overlay-session-scoped COM MTA worker thread
 // for querying Windows UI Automation element bounds by HWND (bypassing Koma's
-// AlwaysOnTop overlay windows cleanly) with zero leaked threads or COM objects.
+// AlwaysOnTop overlay windows cleanly) with latest-wins point coalescing and
+// zero leaked threads or COM objects.
 type ElementProber struct {
-	reqCh     chan elemProbeReq
-	closeOnce sync.Once
-	closedCh  chan struct{}
-	doneCh    chan struct{}
+	mu           sync.Mutex
+	closed       bool
+	shallowQueue []elemProbeReq
+	pendingPoint *elemProbeReq
+	pointGen     atomic.Uint64
+	wakeCh       chan struct{}
+	closedCh     chan struct{}
+	doneCh       chan struct{}
 }
 
 // NewElementProber starts a dedicated COM MTA UI Automation prober thread.
 // Call Close() when the capture session ends.
 func NewElementProber() *ElementProber {
 	p := &ElementProber{
-		reqCh:    make(chan elemProbeReq, 8),
+		wakeCh:   make(chan struct{}, 1),
 		closedCh: make(chan struct{}),
 		doneCh:   make(chan struct{}),
 	}
@@ -221,14 +244,34 @@ func NewElementProber() *ElementProber {
 	return p
 }
 
+func (p *ElementProber) signalWake() {
+	select {
+	case p.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
 // Close shuts down the COM worker thread and releases all UIA objects.
 func (p *ElementProber) Close() {
 	if p == nil {
 		return
 	}
-	p.closeOnce.Do(func() {
-		close(p.closedCh)
-	})
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	if p.pendingPoint != nil {
+		p.pendingPoint.reply <- nil
+		p.pendingPoint = nil
+	}
+	for i := range p.shallowQueue {
+		p.shallowQueue[i].reply <- nil
+	}
+	p.shallowQueue = nil
+	close(p.closedCh)
+	p.mu.Unlock()
 }
 
 // CollectShallow queries shallow structural sub-regions of hwnd (combining fast
@@ -238,16 +281,20 @@ func (p *ElementProber) CollectShallow(hwnd uintptr, winBounds image.Rectangle) 
 		return EnumChildWindowRects(hwnd, winBounds)
 	}
 	reply := make(chan []SnapRect, 1)
-	select {
-	case <-p.closedCh:
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
 		return nil
-	case p.reqCh <- elemProbeReq{
+	}
+	p.shallowQueue = append(p.shallowQueue, elemProbeReq{
 		kind:      probeShallow,
 		hwnd:      hwnd,
 		winBounds: winBounds,
 		reply:     reply,
-	}:
-	}
+	})
+	p.mu.Unlock()
+	p.signalWake()
+
 	select {
 	case <-p.closedCh:
 		return nil
@@ -258,29 +305,62 @@ func (p *ElementProber) CollectShallow(hwnd uintptr, winBounds image.Rectangle) 
 
 // ProbePoint performs a point-guided UIA containment drill-down inside hwnd at
 // physical point pt (supporting deep Chromium/Electron/WinUI hierarchies in
-// ~5-15ms without walking unrelated subtrees).
+// ~5-15ms without walking unrelated subtrees). Rapid calls coalesce via
+// latest-wins so stale mouse positions never build up a COM queue backlog.
 func (p *ElementProber) ProbePoint(hwnd uintptr, winBounds image.Rectangle, pt image.Point) []SnapRect {
 	if p == nil || hwnd == 0 || winBounds.Empty() || !pt.In(winBounds) {
 		return nil
 	}
 	reply := make(chan []SnapRect, 1)
-	select {
-	case <-p.closedCh:
+	gen := p.pointGen.Add(1)
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
 		return nil
-	case p.reqCh <- elemProbeReq{
+	}
+	if p.pendingPoint != nil {
+		p.pendingPoint.reply <- nil
+	}
+	p.pendingPoint = &elemProbeReq{
 		kind:      probePoint,
 		hwnd:      hwnd,
 		winBounds: winBounds,
 		pt:        pt,
+		gen:       gen,
 		reply:     reply,
-	}:
 	}
+	p.mu.Unlock()
+	p.signalWake()
+
 	select {
 	case <-p.closedCh:
 		return nil
 	case res := <-reply:
 		return res
 	}
+}
+
+func (p *ElementProber) nextRequest() (elemProbeReq, bool, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return elemProbeReq{}, false, true
+	}
+	// Prioritize the latest cursor point probe so interactive hover feels instant,
+	// falling back to queued per-window shallow structural probes.
+	if p.pendingPoint != nil {
+		req := *p.pendingPoint
+		p.pendingPoint = nil
+		return req, true, false
+	}
+	if len(p.shallowQueue) > 0 {
+		req := p.shallowQueue[0]
+		copy(p.shallowQueue, p.shallowQueue[1:])
+		p.shallowQueue[len(p.shallowQueue)-1] = elemProbeReq{}
+		p.shallowQueue = p.shallowQueue[:len(p.shallowQueue)-1]
+		return req, true, false
+	}
+	return elemProbeReq{}, false, false
 }
 
 type uiaSession struct {
@@ -306,15 +386,34 @@ func (u *uiaSession) close() {
 
 func newUIASession() (*uiaSession, bool) {
 	var uia *comObj
+	// Prefer CUIAutomation8 + IUIAutomation2 so we can cap cross-process COM
+	// connection/transaction timeouts and never stall on a hung desktop app.
 	hr, _, _ := procCoCreateInstance.Call(
-		uintptr(unsafe.Pointer(&clsidCUIAutomation)),
+		uintptr(unsafe.Pointer(&clsidCUIAutomation8)),
 		0,
 		clsctxInprocServer,
-		uintptr(unsafe.Pointer(&iidIUIAutomation)),
+		uintptr(unsafe.Pointer(&iidIUIAutomation2)),
 		uintptr(unsafe.Pointer(&uia)),
 	)
-	if int32(hr) < 0 || uia == nil {
-		return nil, false
+	if int32(hr) >= 0 && uia != nil {
+		const (
+			uiaConnectionTimeoutMs  = 150
+			uiaTransactionTimeoutMs = 250
+		)
+		syscall.SyscallN(uia.vtblSlot(vtblUIA2PutConnectionTimeout), uintptr(unsafe.Pointer(uia)), uiaConnectionTimeoutMs)
+		syscall.SyscallN(uia.vtblSlot(vtblUIA2PutTransactionTimeout), uintptr(unsafe.Pointer(uia)), uiaTransactionTimeoutMs)
+	} else {
+		uia = nil
+		hr, _, _ = procCoCreateInstance.Call(
+			uintptr(unsafe.Pointer(&clsidCUIAutomation)),
+			0,
+			clsctxInprocServer,
+			uintptr(unsafe.Pointer(&iidIUIAutomation)),
+			uintptr(unsafe.Pointer(&uia)),
+		)
+		if int32(hr) < 0 || uia == nil {
+			return nil, false
+		}
 	}
 
 	var walker *comObj
@@ -344,7 +443,6 @@ func newUIASession() (*uiaSession, bool) {
 	syscall.SyscallN(cacheReq.vtblSlot(vtblCacheReqAddProperty), uintptr(unsafe.Pointer(cacheReq)), uiaPropBoundingRectangle)
 	syscall.SyscallN(cacheReq.vtblSlot(vtblCacheReqAddProperty), uintptr(unsafe.Pointer(cacheReq)), uiaPropIsOffscreen)
 	syscall.SyscallN(cacheReq.vtblSlot(vtblCacheReqAddProperty), uintptr(unsafe.Pointer(cacheReq)), uiaPropName)
-	syscall.SyscallN(cacheReq.vtblSlot(vtblCacheReqAddProperty), uintptr(unsafe.Pointer(cacheReq)), uiaPropControlType)
 
 	return &uiaSession{uia: uia, walker: walker, cacheReq: cacheReq}, true
 }
@@ -394,9 +492,9 @@ func (u *uiaSession) nextSibling(elem *comObj) *comObj {
 	return next
 }
 
-func readCachedElement(elem *comObj, winBounds image.Rectangle) (bounds image.Rectangle, title string, ok bool) {
+func readCachedBounds(elem *comObj, winBounds image.Rectangle) (image.Rectangle, bool) {
 	if elem == nil {
-		return image.Rectangle{}, "", false
+		return image.Rectangle{}, false
 	}
 	var offscreen int32
 	hr, _, _ := syscall.SyscallN(
@@ -405,7 +503,7 @@ func readCachedElement(elem *comObj, winBounds image.Rectangle) (bounds image.Re
 		uintptr(unsafe.Pointer(&offscreen)),
 	)
 	if int32(hr) >= 0 && offscreen != 0 {
-		return image.Rectangle{}, "", false
+		return image.Rectangle{}, false
 	}
 	var rc winRect
 	hr, _, _ = syscall.SyscallN(
@@ -414,22 +512,29 @@ func readCachedElement(elem *comObj, winBounds image.Rectangle) (bounds image.Re
 		uintptr(unsafe.Pointer(&rc)),
 	)
 	if int32(hr) < 0 {
-		return image.Rectangle{}, "", false
+		return image.Rectangle{}, false
 	}
 	b := image.Rect(int(rc.Left), int(rc.Top), int(rc.Right), int(rc.Bottom)).Intersect(winBounds)
 	if b.Dx() < minSnapElemW || b.Dy() < minSnapElemH {
-		return image.Rectangle{}, "", false
+		return image.Rectangle{}, false
+	}
+	return b, true
+}
+
+func readCachedName(elem *comObj) string {
+	if elem == nil {
+		return ""
 	}
 	var bstr *uint16
-	hr, _, _ = syscall.SyscallN(
+	hr, _, _ := syscall.SyscallN(
 		elem.vtblSlot(vtblElemGetCachedName),
 		uintptr(unsafe.Pointer(elem)),
 		uintptr(unsafe.Pointer(&bstr)),
 	)
 	if int32(hr) >= 0 && bstr != nil {
-		title = sanitizeSnapTitle(bstrToGoStringAndFree(bstr))
+		return sanitizeSnapTitle(bstrToGoStringAndFree(bstr))
 	}
-	return b, title, true
+	return ""
 }
 
 func (p *ElementProber) run() {
@@ -445,11 +550,18 @@ func (p *ElementProber) run() {
 	} else if uint32(hr) != rpcEChangedMode {
 		// Drain pending requests gracefully if COM init fails.
 		for {
+			req, hasReq, closed := p.nextRequest()
+			if closed {
+				return
+			}
+			if hasReq {
+				req.reply <- nil
+				continue
+			}
 			select {
 			case <-p.closedCh:
 				return
-			case req := <-p.reqCh:
-				req.reply <- nil
+			case <-p.wakeCh:
 			}
 		}
 	}
@@ -460,27 +572,34 @@ func (p *ElementProber) run() {
 	}
 
 	for {
-		select {
-		case <-p.closedCh:
+		req, hasReq, closed := p.nextRequest()
+		if closed {
 			return
-		case req := <-p.reqCh:
-			switch req.kind {
-			case probeShallow:
-				res := EnumChildWindowRects(req.hwnd, req.winBounds)
-				if ok {
-					uiaRects := p.collectShallowUIA(uia, req.hwnd, req.winBounds)
-					if len(uiaRects) > 0 {
-						res = DedupeSnapRects(req.winBounds, append(res, uiaRects...))
-					}
-				}
-				req.reply <- res
-			case probePoint:
-				if !ok {
-					req.reply <- nil
-					continue
-				}
-				req.reply <- p.probePointUIA(uia, req.hwnd, req.winBounds, req.pt)
+		}
+		if !hasReq {
+			select {
+			case <-p.closedCh:
+				return
+			case <-p.wakeCh:
 			}
+			continue
+		}
+		switch req.kind {
+		case probeShallow:
+			res := EnumChildWindowRects(req.hwnd, req.winBounds)
+			if ok && !p.isClosed() {
+				uiaRects := p.collectShallowUIA(uia, req.hwnd, req.winBounds)
+				if len(uiaRects) > 0 {
+					res = DedupeSnapRects(req.winBounds, append(res, uiaRects...))
+				}
+			}
+			req.reply <- res
+		case probePoint:
+			if !ok || p.isClosed() || p.pointGen.Load() != req.gen {
+				req.reply <- nil
+				continue
+			}
+			req.reply <- p.probePointUIA(uia, req.hwnd, req.winBounds, req.pt, req.gen)
 		}
 	}
 }
@@ -532,15 +651,6 @@ func (p *ElementProber) collectShallowUIA(u *uiaSession, hwnd uintptr, winBounds
 			cur.elem.release()
 			break
 		}
-		if cur.depth > 0 {
-			if b, title, valid := readCachedElement(cur.elem, winBounds); valid {
-				out = append(out, SnapRect{
-					Title:  title,
-					Bounds: b,
-					Depth:  cur.depth,
-				})
-			}
-		}
 		if cur.depth < maxDepth {
 			child := u.firstChild(cur.elem)
 			siblings := 0
@@ -548,9 +658,19 @@ func (p *ElementProber) collectShallowUIA(u *uiaSession, hwnd uintptr, winBounds
 				visited++
 				siblings++
 				next := u.nextSibling(child)
-				// Enqueue only on-screen non-tiny children.
-				if _, _, valid := readCachedElement(child, winBounds); valid {
-					queue = append(queue, node{elem: child, depth: cur.depth + 1})
+				// Read cached bounds & name exactly once per valid child.
+				if b, valid := readCachedBounds(child, winBounds); valid {
+					nextDepth := cur.depth + 1
+					out = append(out, SnapRect{
+						Title:  readCachedName(child),
+						Bounds: b,
+						Depth:  nextDepth,
+					})
+					if nextDepth < maxDepth {
+						queue = append(queue, node{elem: child, depth: nextDepth})
+					} else {
+						child.release()
+					}
 				} else {
 					child.release()
 				}
@@ -565,7 +685,7 @@ func (p *ElementProber) collectShallowUIA(u *uiaSession, hwnd uintptr, winBounds
 	return out
 }
 
-func (p *ElementProber) probePointUIA(u *uiaSession, hwnd uintptr, winBounds image.Rectangle, pt image.Point) []SnapRect {
+func (p *ElementProber) probePointUIA(u *uiaSession, hwnd uintptr, winBounds image.Rectangle, pt image.Point, gen uint64) []SnapRect {
 	cur := u.elementFromHandle(hwnd)
 	if cur == nil {
 		return nil
@@ -587,7 +707,7 @@ func (p *ElementProber) probePointUIA(u *uiaSession, hwnd uintptr, winBounds ima
 	out := make([]SnapRect, 0, 12)
 
 	for depth := 1; depth <= maxDepth; depth++ {
-		if p.isClosed() || checks >= maxChecks || time.Now().After(deadline) {
+		if p.isClosed() || p.pointGen.Load() != gen || checks >= maxChecks || time.Now().After(deadline) {
 			break
 		}
 		child := u.firstChild(cur)
@@ -597,15 +717,15 @@ func (p *ElementProber) probePointUIA(u *uiaSession, hwnd uintptr, winBounds ima
 
 		var bestElem *comObj
 		var bestRect image.Rectangle
-		var bestTitle string
 		var bestArea int64 = -1
 		siblings := 0
 
-		for child != nil && siblings < maxSibling && checks < maxChecks && !p.isClosed() && !time.Now().After(deadline) {
+		for child != nil && siblings < maxSibling && checks < maxChecks && !p.isClosed() && p.pointGen.Load() == gen && !time.Now().After(deadline) {
 			checks++
 			siblings++
 			next := u.nextSibling(child)
-			if b, title, valid := readCachedElement(child, winBounds); valid && pt.In(b) {
+			// Check cheap cached bounds first; defer BSTR Name read until winning sibling is chosen.
+			if b, valid := readCachedBounds(child, winBounds); valid && pt.In(b) {
 				area := int64(b.Dx()) * int64(b.Dy())
 				if bestElem == nil || area < bestArea {
 					if bestElem != nil {
@@ -613,7 +733,6 @@ func (p *ElementProber) probePointUIA(u *uiaSession, hwnd uintptr, winBounds ima
 					}
 					bestElem = child
 					bestRect = b
-					bestTitle = title
 					bestArea = area
 				} else {
 					child.release()
@@ -631,7 +750,7 @@ func (p *ElementProber) probePointUIA(u *uiaSession, hwnd uintptr, winBounds ima
 			break
 		}
 		out = append(out, SnapRect{
-			Title:  bestTitle,
+			Title:  readCachedName(bestElem),
 			Bounds: bestRect,
 			Depth:  depth,
 		})

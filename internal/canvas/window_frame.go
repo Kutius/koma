@@ -74,8 +74,9 @@ func windowRoundedSDF(px, py, cx, cy, hx, hy, r float64) float64 {
 // RenderCleanWindow masks src with anti-aliased rounded corners (stripping
 // background bleed behind Win11 rounded windows) and optionally composites a
 // restrained, macOS-style dual-layer drop shadow on a transparent RGBA canvas.
-// Uses a zero-scratch-buffer analytical Gaussian SDF shadow that skips the
-// entire opaque window interior.
+// It never mutates src; callers that already own an exclusive RGBA buffer should
+// prefer RenderCleanWindowInPlace to avoid an unnecessary full-frame copy when
+// opts.Shadow is false.
 func RenderCleanWindow(src *image.RGBA, opts CleanWindowOptions) *image.RGBA {
 	if src == nil {
 		return nil
@@ -83,6 +84,23 @@ func RenderCleanWindow(src *image.RGBA, opts CleanWindowOptions) *image.RGBA {
 	w, h := src.Bounds().Dx(), src.Bounds().Dy()
 	if w <= 0 || h <= 0 {
 		return CloneRGBA(src)
+	}
+	if !opts.Shadow {
+		return RenderCleanWindowInPlace(CloneRGBA(src), opts)
+	}
+	return RenderCleanWindowInPlace(src, opts)
+}
+
+// RenderCleanWindowInPlace applies rounded-corner masking directly to src when
+// opts.Shadow is false (zero extra full-frame allocation), or allocates a padded
+// canvas with analytical dual-layer drop shadow when opts.Shadow is true.
+func RenderCleanWindowInPlace(src *image.RGBA, opts CleanWindowOptions) *image.RGBA {
+	if src == nil {
+		return nil
+	}
+	w, h := src.Bounds().Dx(), src.Bounds().Dy()
+	if w <= 0 || h <= 0 {
+		return src
 	}
 
 	radius := opts.CornerRadiusPx
@@ -94,7 +112,7 @@ func RenderCleanWindow(src *image.RGBA, opts CleanWindowOptions) *image.RGBA {
 	}
 
 	if radius < 0.5 && !opts.Shadow {
-		return CloneRGBA(src)
+		return src
 	}
 
 	scale := opts.Scale
@@ -105,9 +123,8 @@ func RenderCleanWindow(src *image.RGBA, opts CleanWindowOptions) *image.RGBA {
 	}
 
 	if !opts.Shadow {
-		dst := CloneRGBA(src)
-		applyRoundedRectMask(dst, radius)
-		return dst
+		applyRoundedRectMask(src, radius)
+		return src
 	}
 
 	padX, padTop, padBottom := CleanWindowShadowPadding(scale)

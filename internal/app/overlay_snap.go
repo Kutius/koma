@@ -82,22 +82,15 @@ func (s *overlaySession) hasCachedElements(hwnd uintptr) bool {
 	return ok
 }
 
-func (s *overlaySession) windowElements(hwnd uintptr) []winapi.SnapRect {
+func (s *overlaySession) windowElementSlices(hwnd uintptr) (shallow, point []winapi.SnapRect) {
 	if s == nil || hwnd == 0 {
-		return nil
+		return nil, nil
 	}
 	s.elemMu.Lock()
-	sh := s.elemShallow[hwnd]
-	pt := s.elemPoint[hwnd]
-	if len(sh) == 0 && len(pt) == 0 {
-		s.elemMu.Unlock()
-		return nil
-	}
-	out := make([]winapi.SnapRect, 0, len(sh)+len(pt))
-	out = append(out, sh...)
-	out = append(out, pt...)
+	shallow = s.elemShallow[hwnd]
+	point = s.elemPoint[hwnd]
 	s.elemMu.Unlock()
-	return out
+	return shallow, point
 }
 
 // requestWindowElements lazily initializes the COM UIA prober and schedules
@@ -245,11 +238,11 @@ func (p *overlayPane) buildFullSnapStack(lw localWinRect, mx, my, viewW, viewH f
 			)
 		}
 
-		var elems []winapi.SnapRect
+		var shElems, ptElems []winapi.SnapRect
 		if p.session != nil && lw.handle != 0 {
-			elems = p.session.windowElements(lw.handle)
+			shElems, ptElems = p.session.windowElementSlices(lw.handle)
 		}
-		rawStack := winapi.BuildSnapStack(winInfo, elems, vpt)
+		rawStack := winapi.BuildSnapStackSlices(winInfo, shElems, ptElems, vpt)
 		iw := float32(max(1, p.capture.Image.Bounds().Dx()))
 		ih := float32(max(1, p.capture.Image.Bounds().Dy()))
 		pxToDipX := viewW / iw
@@ -314,6 +307,7 @@ func (p *overlayPane) refreshSnapStack(mx, my, viewW, viewH float32) {
 
 	// Hovering empty desktop (no window underneath) -> clean full-screen snap.
 	if winIdx < 0 || winIdx >= len(p.localWins) {
+		p.lastElemVer = curVer
 		p.snapPinned = false
 		p.snapWantInner = false
 		if viewW > 0 && viewH > 0 {

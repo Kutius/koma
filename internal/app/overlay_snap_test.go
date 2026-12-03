@@ -232,6 +232,54 @@ func TestWindowCaptureStyleSettingsAndSilentWCycling(t *testing.T) {
 	}
 }
 
+func TestOverlayRoundedCutoutCornerPixelsSeamless(t *testing.T) {
+	_, p, tt := makeSnapHierarchyTestPane(t)
+	// 1. Pre-selection hover on rounded window (DIP 100..700, 60..460, r=8): no resize handles
+	//    cover the corner vertices, so we can verify the 4-corner scissor-clipped rounded cutout
+	//    pixel-for-pixel.
+	tt.Move(180, 180)
+	hoverImg := tt.Image()
+	if hoverImg == nil {
+		t.Fatalf("expected non-nil rendered hover overlay image")
+	}
+	inner := hoverImg.RGBAAt(400, 260)
+	if inner.R < 230 || inner.G < 235 || inner.B < 240 {
+		t.Fatalf("expected un-veiled bright interior pixel, got %+v", inner)
+	}
+	outer := hoverImg.RGBAAt(20, 20)
+	if outer.R > 160 || outer.R < 115 {
+		t.Fatalf("expected veiled outer backdrop pixel (~138), got %+v", outer)
+	}
+	// Top-left outer triangle outside the r=8 arc at (100, 60) must be veiled like outer backdrop.
+	cornerOut := hoverImg.RGBAAt(100, 60)
+	if cornerOut.R > 165 || cornerOut.R < 115 {
+		t.Fatalf("expected corner outside rounded arc to be veiled (~138), got %+v", cornerOut)
+	}
+	// Just inside the rounded corner arc and right across the corner scissor tile boundary (~109, 116)
+	// must stay un-veiled with zero double-veil or seam.
+	cornerIn := hoverImg.RGBAAt(109, 69)
+	if cornerIn.R < 225 {
+		t.Fatalf("expected pixel inside rounded corner to stay un-veiled, got %+v", cornerIn)
+	}
+	pastCornerTile := hoverImg.RGBAAt(116, 65)
+	if pastCornerTile.R < 225 {
+		t.Fatalf("expected pixel past corner scissor tile to stay un-veiled with zero seam, got %+v", pastCornerTile)
+	}
+
+	// 2. Click to select (WindowCaptureRounded, no shadow) -> verify selection interior stays crisp.
+	tt.ClickAt(180, 180)
+	if !p.hasSelection || !p.cleanWindow || p.cleanWindowShadow {
+		t.Fatalf("expected rounded window selection without shadow")
+	}
+	selImg := tt.Image()
+	if selInner := selImg.RGBAAt(400, 260); selInner.R < 230 || selInner.G < 235 || selInner.B < 240 {
+		t.Fatalf("expected selected rounded window interior un-veiled, got %+v", selInner)
+	}
+	if selPast := selImg.RGBAAt(116, 65); selPast.R < 225 {
+		t.Fatalf("expected selected rounded window past corner tile un-veiled, got %+v", selPast)
+	}
+}
+
 func BenchmarkRefreshSnapStackWindowMode(b *testing.B) {
 	a := New()
 	mon := winapi.Monitor{

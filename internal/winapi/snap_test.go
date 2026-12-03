@@ -70,3 +70,37 @@ func TestElementProberSmoke(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildSnapStackSlicesMatchesMerged(t *testing.T) {
+	win := WindowInfo{
+		Handle:       0x5002,
+		Title:        "Code - Koma",
+		Bounds:       image.Rect(0, 0, 1200, 800),
+		CornerRadius: 8,
+	}
+	shallow := []SnapRect{
+		{Title: "侧边栏", Bounds: image.Rect(0, 40, 300, 800), Depth: 1},
+	}
+	point := []SnapRect{
+		{Title: "导航卡片", Bounds: image.Rect(16, 80, 280, 260), Depth: 3},
+	}
+	got := BuildSnapStackSlices(win, shallow, point, image.Pt(100, 150))
+	want := BuildSnapStack(win, append(append([]SnapRect(nil), shallow...), point...), image.Pt(100, 150))
+	if len(got) != len(want) {
+		t.Fatalf("stack length mismatch: got %d want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("level %d mismatch: got %+v want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func BenchmarkSanitizeSnapTitleFastPath(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if sanitizeSnapTitle("资源管理器 · Koma Studio") == "" {
+			b.Fatal("empty")
+		}
+	}
+}

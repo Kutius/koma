@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -986,87 +987,122 @@ func (p *overlayPane) view(c *ui.Context) {
 					boxRadius = min(float32(snapTarget.cornerRadius), min(selRect.W, selRect.H)*0.5)
 				}
 
-				if boxRadius > 0.5 {
-					// Rounded cutout: veil screen outside rounded selection; skip live shadow
-					// blur during active drag/resize so 120Hz mouse tracking stays zero-jank.
-					pt.Fill(r, veil, 0)
-					if p.hasSelection && p.cleanWindow && p.cleanWindowShadow && p.dragMode == dragNone {
-						pt.Shadow(selRect, boxRadius, 0, 10, 26, 0, ui.RGBA(0, 0, 0, 0.36))
-					}
-					pt.Clip(selRect, boxRadius, func() {
-						pt.Image(p.bmp, r, ui.FillBox)
-					})
-				} else {
-					pt.Fill(ui.Rect{X: 0, Y: 0, W: r.W, H: by0}, veil, 0)
-					pt.Fill(ui.Rect{X: 0, Y: by1, W: r.W, H: r.H - by1}, veil, 0)
-					pt.Fill(ui.Rect{X: 0, Y: by0, W: bx0, H: by1 - by0}, veil, 0)
-					pt.Fill(ui.Rect{X: bx1, Y: by0, W: r.W - bx1, H: by1 - by0}, veil, 0)
-				}
-
-				if p.hasSelection {
+				drawSelectionOverlay := func() {
 					iw := float32(p.capture.Image.Bounds().Dx())
 					ih := float32(p.capture.Image.Bounds().Dy())
 					pxToDipX := r.W / max(1, iw)
 					pxToDipY := r.H / max(1, ih)
 					scale := (pxToDipX + pxToDipY) * 0.5
 
+					if p.selEffectBmp != nil {
+						er := p.selEffectRect
+						dstR := ui.Rect{
+							X: float32(er.Min.X) * pxToDipX,
+							Y: float32(er.Min.Y) * pxToDipY,
+							W: float32(er.Dx()) * pxToDipX,
+							H: float32(er.Dy()) * pxToDipY,
+						}
+						pt.Image(p.selEffectBmp, dstR, ui.FillBox)
+					}
+					for i, a := range p.annotations {
+						if p.textEditing && i == p.textEditIdx {
+							continue
+						}
+						canvas.DrawAnnotationLive(pt, a, 0, 0, scale, i == p.selectedAnnIdx, false)
+					}
+					if p.drawing {
+						canvas.DrawAnnotationLive(pt, p.draftAnn, 0, 0, scale, false, true)
+					}
+					if !p.liveOCR.Active && !p.drawing && (p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolBlur) && p.mouseInside {
+						if hoverRemoveIdx >= 0 && hoverRemoveIdx < len(p.annotations) {
+							minX, minY, maxX, maxY := p.annotations[hoverRemoveIdx].Bounds()
+							hr := ui.Rect{
+								X: minX * pxToDipX,
+								Y: minY * pxToDipY,
+								W: (maxX - minX) * pxToDipX,
+								H: (maxY - minY) * pxToDipY,
+							}
+							drawRedactionRemoveHint(pt, hr)
+						} else if hasHoverWord {
+							wr := ui.Rect{
+								X: float32(hoverWord.Rect.Min.X-3) * pxToDipX,
+								Y: float32(hoverWord.Rect.Min.Y-2) * pxToDipY,
+								W: float32(hoverWord.Rect.Dx()+6) * pxToDipX,
+								H: float32(hoverWord.Rect.Dy()+4) * pxToDipY,
+							}
+							drawWordRedactHint(pt, wr, hoverWordIsLine)
+						}
+					}
+					if p.liveOCR.Active {
+						p.liveOCR.Draw(pt, selRect, 0, 0, pxToDipX, pxToDipY, c.Preferences().ReduceMotion)
+					}
+					if !p.liveOCR.Active && p.activeTool == canvas.ToolMeasure && p.mouseInside && p.lastMeasure.Valid {
+						m := p.lastMeasure
+						preview := canvas.Annotation{
+							Kind:       canvas.ToolMeasure,
+							Start:      canvas.PointF{X: float32(m.OriginX), Y: float32(m.OriginY)},
+							Color:      p.activeColor(),
+							MeasLeft:   m.Left,
+							MeasRight:  m.Right,
+							MeasTop:    m.Top,
+							MeasBottom: m.Bottom,
+						}
+						canvas.DrawAnnotationLive(pt, preview, 0, 0, scale, false, true)
+					}
+				}
+
+				needSelOverlay := p.hasSelection && (p.selEffectBmp != nil ||
+					len(p.annotations) > 0 ||
+					p.drawing ||
+					p.liveOCR.Active ||
+					((p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolBlur || p.activeTool == canvas.ToolMeasure) && p.mouseInside))
+
+				// Skip live drop-shadow blur during any active drag/draw interaction so
+				// 120Hz cursor tracking stays zero-jank.
+				showLiveShadow := boxRadius > 0.5 &&
+					p.hasSelection && p.cleanWindow && p.cleanWindowShadow &&
+					p.dragMode == dragNone && !p.drawing && !p.movingAnn && !p.liveOCR.Dragging
+
+				if showLiveShadow {
+					pt.Fill(r, veil, 0)
+					pt.Shadow(selRect, boxRadius, 0, 10, 26, 0, ui.RGBA(0, 0, 0, 0.36))
 					pt.Clip(selRect, boxRadius, func() {
-						if p.selEffectBmp != nil {
-							er := p.selEffectRect
-							dstR := ui.Rect{
-								X: float32(er.Min.X) * pxToDipX,
-								Y: float32(er.Min.Y) * pxToDipY,
-								W: float32(er.Dx()) * pxToDipX,
-								H: float32(er.Dy()) * pxToDipY,
-							}
-							pt.Image(p.selEffectBmp, dstR, ui.FillBox)
-						}
-						for i, a := range p.annotations {
-							if p.textEditing && i == p.textEditIdx {
-								continue
-							}
-							canvas.DrawAnnotationLive(pt, a, 0, 0, scale, i == p.selectedAnnIdx, false)
-						}
-						if p.drawing {
-							canvas.DrawAnnotationLive(pt, p.draftAnn, 0, 0, scale, false, true)
-						}
-						if !p.liveOCR.Active && !p.drawing && (p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolBlur) && p.mouseInside {
-							if hoverRemoveIdx >= 0 && hoverRemoveIdx < len(p.annotations) {
-								minX, minY, maxX, maxY := p.annotations[hoverRemoveIdx].Bounds()
-								hr := ui.Rect{
-									X: minX * pxToDipX,
-									Y: minY * pxToDipY,
-									W: (maxX - minX) * pxToDipX,
-									H: (maxY - minY) * pxToDipY,
-								}
-								drawRedactionRemoveHint(pt, hr)
-							} else if hasHoverWord {
-								wr := ui.Rect{
-									X: float32(hoverWord.Rect.Min.X-3) * pxToDipX,
-									Y: float32(hoverWord.Rect.Min.Y-2) * pxToDipY,
-									W: float32(hoverWord.Rect.Dx()+6) * pxToDipX,
-									H: float32(hoverWord.Rect.Dy()+4) * pxToDipY,
-								}
-								drawWordRedactHint(pt, wr, hoverWordIsLine)
-							}
-						}
-						if p.liveOCR.Active {
-							p.liveOCR.Draw(pt, selRect, 0, 0, pxToDipX, pxToDipY, c.Preferences().ReduceMotion)
-						}
-						if !p.liveOCR.Active && p.activeTool == canvas.ToolMeasure && p.mouseInside && p.lastMeasure.Valid {
-							m := p.lastMeasure
-							preview := canvas.Annotation{
-								Kind:       canvas.ToolMeasure,
-								Start:      canvas.PointF{X: float32(m.OriginX), Y: float32(m.OriginY)},
-								Color:      p.activeColor(),
-								MeasLeft:   m.Left,
-								MeasRight:  m.Right,
-								MeasTop:    m.Top,
-								MeasBottom: m.Bottom,
-							}
-							canvas.DrawAnnotationLive(pt, preview, 0, 0, scale, false, true)
+						pt.Image(p.bmp, r, ui.FillBox)
+						if needSelOverlay {
+							drawSelectionOverlay()
 						}
 					})
+				} else {
+					// Veil the 4 non-overlapping outer strips around selRect (zero overdraw
+					// inside the selection interior).
+					pt.Fill(ui.Rect{X: 0, Y: 0, W: r.W, H: by0}, veil, 0)
+					pt.Fill(ui.Rect{X: 0, Y: by1, W: r.W, H: r.H - by1}, veil, 0)
+					pt.Fill(ui.Rect{X: 0, Y: by0, W: bx0, H: by1 - by0}, veil, 0)
+					pt.Fill(ui.Rect{X: bx1, Y: by0, W: r.W - bx1, H: by1 - by0}, veil, 0)
+
+					if boxRadius > 0.5 {
+						// Scissor-clip only the 4 tiny corner tiles (typically ~9x9 DIP each)
+						// instead of overdrawing the entire screen bitmap a second time.
+						cr := min(float32(math.Ceil(float64(boxRadius)))+1, min(selRect.W, selRect.H)*0.5)
+						corners := [4]ui.Rect{
+							{X: bx0, Y: by0, W: cr, H: cr},
+							{X: bx1 - cr, Y: by0, W: cr, H: cr},
+							{X: bx0, Y: by1 - cr, W: cr, H: cr},
+							{X: bx1 - cr, Y: by1 - cr, W: cr, H: cr},
+						}
+						for _, cRect := range corners {
+							pt.Clip(cRect, 0, func() {
+								pt.Fill(cRect, veil, 0)
+								pt.Clip(selRect, boxRadius, func() {
+									pt.Image(p.bmp, r, ui.FillBox)
+								})
+							})
+						}
+					}
+
+					if needSelOverlay {
+						pt.Clip(selRect, boxRadius, drawSelectionOverlay)
+					}
 				}
 
 				outerStrokeR := float32(2)
@@ -1098,8 +1134,9 @@ func (p *overlayPane) view(c *ui.Context) {
 				pxH := int(math.Round(float64(selRect.H) * float64(ih) / max(1, float64(r.H))))
 				badge := fmt.Sprintf("%d × %d", pxW, pxH)
 				if winSnapTitle != "" {
-					if len([]rune(winSnapTitle)) > 30 {
-						winSnapTitle = string([]rune(winSnapTitle)[:29]) + "…"
+					if utf8.RuneCountInString(winSnapTitle) > 30 {
+						runes := []rune(winSnapTitle)
+						winSnapTitle = string(runes[:29]) + "…"
 					}
 					badge = fmt.Sprintf("%s  ·  %d × %d", winSnapTitle, pxW, pxH)
 				}
@@ -1109,8 +1146,9 @@ func (p *overlayPane) view(c *ui.Context) {
 				if p.redactNotice != "" && time.Now().Before(p.redactUntil) {
 					badge = badge + "  ·  " + p.redactNotice
 				}
-				spans := make([]ui.Span, 1, 2)
-				spans[0] = ui.Span{Text: badge, Size: 12, Weight: 600, Color: ui.Hex("#FFFFFF")}
+				var spanBuf [2]ui.Span
+				spanBuf[0] = ui.Span{Text: badge, Size: 12, Weight: 600, Color: ui.Hex("#FFFFFF")}
+				spans := spanBuf[:1]
 				if !p.hasSelection && hasSnapTarget && !p.session.longMode {
 					if p.snapPolicy == snapPolicyElement && len(p.snapStack) > 1 {
 						spans = append(spans, ui.Span{

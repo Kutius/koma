@@ -108,6 +108,10 @@ type liveTextState struct {
 	HoverLine  int
 	HoverSpan  [2]int
 
+	// Reusable per-frame scratch buffers to keep Draw() allocation-free
+	dragRangeBuf    [1]liveTextRange
+	selRectsScratch []image.Rectangle
+
 	// Selection/document-scoped raw OCR cache & async worker state
 	mu         sync.Mutex
 	gen        int
@@ -136,6 +140,7 @@ func (s *liveTextState) Reset() {
 	s.RevealStart = time.Time{}
 	s.ClearSelection()
 	s.ClearHover()
+	s.selRectsScratch = nil
 	s.cachedRes = winapi.OCRResult{}
 	s.cachedEng = ""
 	s.cachedRect = image.Rectangle{}
@@ -383,7 +388,8 @@ func (s *liveTextState) IsAllSelected() bool {
 
 func (s *liveTextState) effectiveRanges() []liveTextRange {
 	if s.HasDragRng && cmpLivePos(s.DragRange.Start, s.DragRange.End) < 0 {
-		return []liveTextRange{s.DragRange}
+		s.dragRangeBuf[0] = s.DragRange
+		return s.dragRangeBuf[:]
 	}
 	return s.Ranges
 }
@@ -473,7 +479,7 @@ func (s *liveTextState) selectionPixelRects() []image.Rectangle {
 	if len(ranges) == 0 || len(s.Lines) == 0 {
 		return nil
 	}
-	var out []image.Rectangle
+	out := s.selRectsScratch[:0]
 	for _, rg := range ranges {
 		if cmpLivePos(rg.Start, rg.End) >= 0 {
 			continue
@@ -493,6 +499,7 @@ func (s *liveTextState) selectionPixelRects() []image.Rectangle {
 			}
 		}
 	}
+	s.selRectsScratch = out
 	return out
 }
 
@@ -930,10 +937,15 @@ func (s *liveTextState) Draw(pt *ui.Painter, regionDip ui.Rect, ox, oy, sx, sy f
 			selRim = ui.Hex("#7DD3FC").Alpha(0.96)
 			selOuter = ui.RGBA(0, 0, 0, 0.42)
 		}
+		// Skip per-line blurred shadow passes during active drag or large multi-line
+		// selections (e.g. Ctrl+A on dense code/docs) to avoid dozens of GPU blurs/frame.
+		drawGlow := !s.Dragging && len(selRects) <= 12
 		for _, rc := range selRects {
 			sr := toDip(rc, 3.0, 2.0)
 			rad := clamp32(min(sr.W, sr.H)*0.24, 3.5, 6.0)
-			pt.Shadow(sr, rad, 0, 1, 8, 0, selGlow)
+			if drawGlow {
+				pt.Shadow(sr, rad, 0, 1, 8, 0, selGlow)
+			}
 			pt.Fill(sr, selFill, rad)
 			pt.Stroke(ui.Rect{X: sr.X - 1, Y: sr.Y - 1, W: sr.W + 2, H: sr.H + 2}, selOuter, rad+1, 1.0)
 			pt.Stroke(sr, selRim, rad, 1.6)

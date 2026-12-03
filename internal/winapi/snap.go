@@ -4,6 +4,8 @@ import (
 	"image"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // SnapRect represents a structural UI element or sub-region inside a top-level
@@ -87,12 +89,26 @@ func DedupeSnapRects(parentBounds image.Rectangle, rects []SnapRect) []SnapRect 
 }
 
 func sanitizeSnapTitle(s string) string {
-	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
 	if s == "" {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) > 36 {
+	// Fast path: already-sanitized single-line titles require zero allocations.
+	needsClean := strings.IndexByte(s, '\r') >= 0 || strings.IndexByte(s, '\n') >= 0
+	if !needsClean {
+		first, _ := utf8.DecodeRuneInString(s)
+		last, _ := utf8.DecodeLastRuneInString(s)
+		if unicode.IsSpace(first) || unicode.IsSpace(last) {
+			needsClean = true
+		}
+	}
+	if needsClean {
+		s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+		if s == "" {
+			return ""
+		}
+	}
+	if utf8.RuneCountInString(s) > 36 {
+		runes := []rune(s)
 		return string(runes[:35]) + "…"
 	}
 	return s
@@ -102,28 +118,39 @@ func sanitizeSnapTitle(s string) string {
 // inside top-level window win, from the most specific inner element (index 0)
 // outward to the full top-level window (last index).
 func BuildSnapStack(win WindowInfo, elems []SnapRect, pt image.Point) []WindowSnapTarget {
+	return BuildSnapStackSlices(win, elems, nil, pt)
+}
+
+// BuildSnapStackSlices builds the snap containment hierarchy from two read-only
+// candidate slices (e.g. shallow + point-probed caches) without requiring the
+// caller to allocate a merged intermediate slice.
+func BuildSnapStackSlices(win WindowInfo, a, b []SnapRect, pt image.Point) []WindowSnapTarget {
 	if win.Bounds.Empty() || !pt.In(win.Bounds) {
 		return nil
 	}
 
 	var containing []SnapRect
-	for _, e := range elems {
-		inter := e.Bounds.Intersect(win.Bounds)
-		if inter.Dx() < minSnapElemW || inter.Dy() < minSnapElemH {
-			continue
+	collect := func(elems []SnapRect) {
+		for _, e := range elems {
+			inter := e.Bounds.Intersect(win.Bounds)
+			if inter.Dx() < minSnapElemW || inter.Dy() < minSnapElemH {
+				continue
+			}
+			if !pt.In(inter) {
+				continue
+			}
+			if rectsNearEqual(inter, win.Bounds, snapDedupePx) {
+				continue
+			}
+			containing = append(containing, SnapRect{
+				Title:  sanitizeSnapTitle(e.Title),
+				Bounds: inter,
+				Depth:  e.Depth,
+			})
 		}
-		if !pt.In(inter) {
-			continue
-		}
-		if rectsNearEqual(inter, win.Bounds, snapDedupePx) {
-			continue
-		}
-		containing = append(containing, SnapRect{
-			Title:  sanitizeSnapTitle(e.Title),
-			Bounds: inter,
-			Depth:  e.Depth,
-		})
 	}
+	collect(a)
+	collect(b)
 
 	sort.Slice(containing, func(i, j int) bool {
 		ai := int64(containing[i].Bounds.Dx()) * int64(containing[i].Bounds.Dy())
