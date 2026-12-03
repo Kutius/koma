@@ -139,6 +139,8 @@ func (e *EditorState) renderHelpSheet(c *ui.Context, tk appleTokens) {
 						appleHelpRow(c, tk, FormatHotkeyDisplay(e.app.Hotkey(HotkeyPin)), "贴图剪贴板")
 						appleHelpRow(c, tk, "双击选区 / Enter", "完成并复制")
 						appleHelpRow(c, tk, "E / L / 方向键", "工作台 / 长截图 / 1px 微调")
+						appleHelpRow(c, tk, "滚轮 / Tab", "切换父子吸附层级")
+						appleHelpRow(c, tk, "W / Shift+W", "纯净圆角窗口 / 切换投影")
 						appleHelpRow(c, tk, "Space / Shift+C / M", "吸附 / 取色格式 / 测距")
 					})
 					ui.Column(c).Grow(1).Gap(7).Children(func() {

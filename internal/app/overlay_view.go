@@ -66,6 +66,9 @@ func (p *overlayPane) view(c *ui.Context) {
 	p.lastViewW, p.lastViewH = viewW, viewH
 	p.drainPendingRedact()
 	p.drainPendingLiveOCR()
+	if !p.hasSelection && p.snapEnabled && p.mouseInside && p.session != nil && p.session.currentElemVersion() != p.lastElemVer {
+		p.refreshSnapStack(p.mouseX, p.mouseY, viewW, viewH)
+	}
 
 	otherHasSelection := p.session != nil && p.session.otherSelectionPane(p) != nil
 
@@ -87,13 +90,22 @@ func (p *overlayPane) view(c *ui.Context) {
 			p.snapEnabled = !p.snapEnabled
 			if !p.snapEnabled {
 				p.hoveredWinIdx = -1
+				p.snapStack = nil
+				p.snapLevel = 0
+				p.snapLevelLocked = false
 				p.hadSnapTarget = false
+			} else if p.mouseInside {
+				p.refreshSnapStack(p.mouseX, p.mouseY, viewW, viewH)
 			}
 			p.session.syncPreSelectionPrefs(p)
 		}
-		if c.Shortcut(0, ui.KeyTab) {
-			p.colorFmt = (p.colorFmt + 1) % 3
-			p.session.syncPreSelectionPrefs(p)
+		if c.Shortcut(ui.Shift, ui.KeyTab) {
+			p.stepSnapLevel(-1, true)
+		} else if c.Shortcut(0, ui.KeyTab) {
+			if !p.stepSnapLevel(1, true) {
+				p.colorFmt = (p.colorFmt + 1) % 3
+				p.session.syncPreSelectionPrefs(p)
+			}
 		}
 		if c.Shortcut(0, ui.KeyM) {
 			p.rulerMode = !p.rulerMode
@@ -169,6 +181,11 @@ func (p *overlayPane) view(c *ui.Context) {
 		if c.Shortcut(ui.Shift, ui.KeyX) && !c.FocusTakesText() {
 			p.triggerSmartRedact(viewW, viewH)
 		}
+		if c.Shortcut(ui.Shift, ui.KeyW) && !c.FocusTakesText() {
+			p.toggleCleanWindowShadow()
+		} else if c.Shortcut(0, ui.KeyW) && !c.FocusTakesText() {
+			p.toggleCleanWindow(false)
+		}
 		if !c.FocusTakesText() {
 			if (c.Shortcut(0, ui.KeyDelete) || c.Shortcut(0, ui.KeyBackspace)) && p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
 				p.pushUndo()
@@ -224,6 +241,7 @@ func (p *overlayPane) view(c *ui.Context) {
 			if c.Shortcut(0, ui.KeyB) {
 				p.commitTextEdit()
 				p.exitLiveOCR()
+				p.cleanWindowPanel = false
 				if p.activeTool == canvas.ToolPixelate && p.mosaicStyle == canvas.MosaicBlur {
 					p.activeTool = canvas.ToolSelect
 				} else {
@@ -251,6 +269,7 @@ func (p *overlayPane) view(c *ui.Context) {
 				if c.Shortcut(0, sk.k) {
 					p.commitTextEdit()
 					p.exitLiveOCR()
+					p.cleanWindowPanel = false
 					if p.activeTool == sk.t {
 						p.activeTool = canvas.ToolSelect
 					} else {
@@ -364,10 +383,13 @@ func (p *overlayPane) view(c *ui.Context) {
 		}
 
 		var snapGoalX0, snapGoalY0, snapGoalX1, snapGoalY1 float32
-		hasSnapTarget := !p.hasSelection && !otherHasSelection && p.dragMode == dragNone && p.snapEnabled && p.mouseInside && p.hoveredWinIdx >= 0 && p.hoveredWinIdx < len(p.localWins)
+		var snapTarget localSnapTarget
+		hasSnapTarget := false
+		if !p.hasSelection && !otherHasSelection && p.dragMode == dragNone {
+			snapTarget, hasSnapTarget = p.activeSnapTarget()
+		}
 		if hasSnapTarget {
-			lw := p.localWins[p.hoveredWinIdx]
-			snapGoalX0, snapGoalY0, snapGoalX1, snapGoalY1 = lw.x0, lw.y0, lw.x1, lw.y1
+			snapGoalX0, snapGoalY0, snapGoalX1, snapGoalY1 = snapTarget.x0, snapTarget.y0, snapTarget.x1, snapTarget.y1
 		}
 		var animSnapX0, animSnapY0, animSnapX1, animSnapY1 float32
 		if hasSnapTarget {
@@ -389,6 +411,17 @@ func (p *overlayPane) view(c *ui.Context) {
 
 		surface.HandleInput(func(ev ui.InputEvent) bool {
 			switch ev.Kind {
+			case ui.InputScroll:
+				if !p.hasSelection && !otherHasSelection && p.dragMode == dragNone && p.snapEnabled && len(p.snapStack) > 1 {
+					if ev.DY < 0 {
+						p.stepSnapLevel(1, false)
+					} else if ev.DY > 0 {
+						p.stepSnapLevel(-1, false)
+					}
+					return true
+				}
+				return false
+
 			case ui.InputKeyDown:
 				if !p.hasSelection && !otherHasSelection && !ev.Repeat && (ev.Code == ui.CodeShiftLeft || ev.Code == ui.CodeShiftRight) {
 					p.colorFmt = (p.colorFmt + 1) % 3
@@ -487,9 +520,12 @@ func (p *overlayPane) view(c *ui.Context) {
 				case dragNone:
 					if !p.hasSelection {
 						if p.snapEnabled {
-							p.hoveredWinIdx = p.findHoveredWindow(ev.X, ev.Y)
+							p.refreshSnapStack(ev.X, ev.Y, viewW, viewH)
 						} else {
 							p.hoveredWinIdx = -1
+							p.snapStack = nil
+							p.snapLevel = 0
+							p.snapLevelLocked = false
 						}
 						if p.rulerMode {
 							px, py := p.dipToPx(ev.X, ev.Y, viewW, viewH)
@@ -568,9 +604,10 @@ func (p *overlayPane) view(c *ui.Context) {
 						p.mouseInside = true
 						p.hadSnapTarget = false
 						if p.snapEnabled {
-							p.hoveredWinIdx = p.findHoveredWindow(ev.X, ev.Y)
+							p.refreshSnapStack(ev.X, ev.Y, viewW, viewH)
 						} else {
 							p.hoveredWinIdx = -1
+							p.snapStack = nil
 						}
 					} else if p.session != nil && p.session.clearOtherSelections(p) {
 						p.session.activateHoverPane(p)
@@ -578,9 +615,10 @@ func (p *overlayPane) view(c *ui.Context) {
 						p.mouseInside = true
 						p.hadSnapTarget = false
 						if p.snapEnabled {
-							p.hoveredWinIdx = p.findHoveredWindow(ev.X, ev.Y)
+							p.refreshSnapStack(ev.X, ev.Y, viewW, viewH)
 						} else {
 							p.hoveredWinIdx = -1
+							p.snapStack = nil
 						}
 					} else {
 						p.session.closeAll()
@@ -886,10 +924,16 @@ func (p *overlayPane) view(c *ui.Context) {
 				if mode == dragCreate {
 					x0, y0, x1, y1 := p.normSel()
 					if x1-x0 < 5 && y1-y0 < 5 {
-						if p.snapEnabled && p.hoveredWinIdx >= 0 && p.hoveredWinIdx < len(p.localWins) {
-							lw := p.localWins[p.hoveredWinIdx]
-							p.selX0, p.selY0, p.selX1, p.selY1 = lw.x0, lw.y0, lw.x1, lw.y1
+						if target, ok := p.activeSnapTarget(); ok {
+							p.selX0, p.selY0, p.selX1, p.selY1 = target.x0, target.y0, target.x1, target.y1
 							p.hasSelection = true
+							if target.isWindow && !target.maximized && target.cornerRadius > 0 {
+								p.cleanWindow = true
+								p.cleanWindowAuto = true
+								p.cleanWindowRadius = float32(target.cornerRadius)
+								p.cleanWindowShadow = false
+								p.cleanWindowPanel = false
+							}
 							if p.session.longMode {
 								p.commitLongCapture(viewW, viewH)
 							}
@@ -905,6 +949,11 @@ func (p *overlayPane) view(c *ui.Context) {
 					}
 				} else if mode != dragNone {
 					p.selX0, p.selY0, p.selX1, p.selY1 = p.normSel()
+					if mode != dragMove && p.cleanWindowAuto {
+						p.cleanWindow = false
+						p.cleanWindowAuto = false
+						p.cleanWindowPanel = false
+					}
 					wasLiveOCR := p.liveOCR.Active
 					prevEng := p.liveOCR.Engine
 					p.clearRedactCache()
@@ -931,17 +980,36 @@ func (p *overlayPane) view(c *ui.Context) {
 				bx0, by0, bx1, by1 = p.normSel()
 			} else if hasSnapTarget {
 				bx0, by0, bx1, by1 = animSnapX0, animSnapY0, animSnapX1, animSnapY1
-				winSnapTitle = p.localWins[p.hoveredWinIdx].title
+				winSnapTitle = snapTarget.title
 				showBox = true
 			}
 
 			if showBox && bx1-bx0 >= 2 && by1-by0 >= 2 {
-				pt.Fill(ui.Rect{X: 0, Y: 0, W: r.W, H: by0}, veil, 0)
-				pt.Fill(ui.Rect{X: 0, Y: by1, W: r.W, H: r.H - by1}, veil, 0)
-				pt.Fill(ui.Rect{X: 0, Y: by0, W: bx0, H: by1 - by0}, veil, 0)
-				pt.Fill(ui.Rect{X: bx1, Y: by0, W: r.W - bx1, H: by1 - by0}, veil, 0)
-
 				selRect := ui.Rect{X: bx0, Y: by0, W: bx1 - bx0, H: by1 - by0}
+
+				var boxRadius float32
+				if p.hasSelection && p.cleanWindow && p.cleanWindowRadius > 0 {
+					boxRadius = min(p.cleanWindowRadius, min(selRect.W, selRect.H)*0.5)
+				} else if !p.hasSelection && hasSnapTarget && snapTarget.isWindow && !snapTarget.maximized && snapTarget.cornerRadius > 0 {
+					boxRadius = min(float32(snapTarget.cornerRadius), min(selRect.W, selRect.H)*0.5)
+				}
+
+				if boxRadius > 0.5 {
+					// Rounded cutout: veil entire screen, optionally cast soft preview shadow,
+					// then clip the crisp bright desktop window inside the rounded path.
+					pt.Fill(r, veil, 0)
+					if p.hasSelection && p.cleanWindow && p.cleanWindowShadow {
+						pt.Shadow(selRect, boxRadius, 0, 10, 26, 0, ui.RGBA(0, 0, 0, 0.36))
+					}
+					pt.Clip(selRect, boxRadius, func() {
+						pt.Image(p.bmp, r, ui.FillBox)
+					})
+				} else {
+					pt.Fill(ui.Rect{X: 0, Y: 0, W: r.W, H: by0}, veil, 0)
+					pt.Fill(ui.Rect{X: 0, Y: by1, W: r.W, H: r.H - by1}, veil, 0)
+					pt.Fill(ui.Rect{X: 0, Y: by0, W: bx0, H: by1 - by0}, veil, 0)
+					pt.Fill(ui.Rect{X: bx1, Y: by0, W: r.W - bx1, H: by1 - by0}, veil, 0)
+				}
 
 				if p.hasSelection {
 					iw := float32(p.capture.Image.Bounds().Dx())
@@ -950,7 +1018,7 @@ func (p *overlayPane) view(c *ui.Context) {
 					pxToDipY := r.H / max(1, ih)
 					scale := (pxToDipX + pxToDipY) * 0.5
 
-					pt.Clip(selRect, 0, func() {
+					pt.Clip(selRect, boxRadius, func() {
 						if p.selEffectBmp != nil {
 							er := p.selEffectRect
 							dstR := ui.Rect{
@@ -1009,8 +1077,14 @@ func (p *overlayPane) view(c *ui.Context) {
 					})
 				}
 
-				pt.Stroke(ui.Rect{X: selRect.X - 1, Y: selRect.Y - 1, W: selRect.W + 2, H: selRect.H + 2}, ui.RGBA(255, 255, 255, 0.72), 2, 1)
-				pt.Stroke(selRect, appleBlue, 1, 1.8)
+				outerStrokeR := float32(2)
+				innerStrokeR := float32(1)
+				if boxRadius > 0.5 {
+					outerStrokeR = boxRadius + 1
+					innerStrokeR = boxRadius
+				}
+				pt.Stroke(ui.Rect{X: selRect.X - 1, Y: selRect.Y - 1, W: selRect.W + 2, H: selRect.H + 2}, ui.RGBA(255, 255, 255, 0.72), outerStrokeR, 1)
+				pt.Stroke(selRect, appleBlue, innerStrokeR, 1.8)
 
 				if p.hasSelection && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Dragging {
 					cx, cy := (bx0+bx1)/2, (by0+by1)/2
@@ -1036,6 +1110,16 @@ func (p *overlayPane) view(c *ui.Context) {
 						winSnapTitle = string([]rune(winSnapTitle)[:29]) + "…"
 					}
 					badge = fmt.Sprintf("%s  ·  %d × %d", winSnapTitle, pxW, pxH)
+				}
+				if !p.hasSelection && hasSnapTarget && len(p.snapStack) > 1 {
+					badge = fmt.Sprintf("%s  ·  %d/%d", badge, p.snapLevel+1, len(p.snapStack))
+				}
+				if p.hasSelection && p.cleanWindow {
+					if p.cleanWindowShadow {
+						badge += "  ·  圆角+投影"
+					} else {
+						badge += "  ·  圆角"
+					}
 				}
 				if p.session.longMode {
 					badge = "长截图 · " + badge

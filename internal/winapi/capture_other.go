@@ -26,9 +26,11 @@ type MonitorCapture struct {
 }
 
 type WindowInfo struct {
-	Handle uintptr
-	Title  string
-	Bounds image.Rectangle
+	Handle       uintptr
+	Title        string
+	Bounds       image.Rectangle
+	CornerRadius int
+	Maximized    bool
 }
 
 func ListMonitors() []Monitor                       { return nil }
@@ -45,7 +47,15 @@ func CapturePrimaryMonitor() (*image.RGBA, Monitor, error) {
 func CaptureActiveMonitor() (*image.RGBA, Monitor, error) {
 	return nil, Monitor{}, errors.New("unsupported platform")
 }
-func ListVisibleWindows() []WindowInfo { return nil }
+func ListVisibleWindows() []WindowInfo                             { return nil }
+func EnumChildWindowRects(uintptr, image.Rectangle) []SnapRect     { return nil }
+func NewElementProber() *ElementProber                             { return nil }
+
+type ElementProber struct{}
+
+func (*ElementProber) CollectShallow(uintptr, image.Rectangle) []SnapRect             { return nil }
+func (*ElementProber) ProbePoint(uintptr, image.Rectangle, image.Point) []SnapRect    { return nil }
+func (*ElementProber) Close()                                                         {}
 func TrimWorkingSet()                  {}
 
 const WheelDelta = 120

@@ -24,8 +24,18 @@ type overlaySession struct {
 	windows   []winapi.WindowInfo
 	longMode  bool
 	hoverPane *overlayPane
-	closedMu  sync.Mutex
-	closed    bool
+	prober    *winapi.ElementProber
+
+	elemMu        sync.Mutex
+	elemShallow   map[uintptr][]winapi.SnapRect
+	elemShallowGo map[uintptr]bool
+	elemPoint     map[uintptr][]winapi.SnapRect
+	elemPointPt   map[uintptr]image.Point
+	elemPointSeq  uint64
+	elemVersion   uint64
+
+	closedMu sync.Mutex
+	closed   bool
 }
 
 type dragMode int
@@ -78,6 +88,21 @@ type overlayPane struct {
 	origX0, origY0 float32
 	origX1, origY1 float32
 	hoveredWinIdx  int
+
+	// Element-level snap hierarchy stack (0 = deepest element, len-1 = full window)
+	snapStack       []localSnapTarget
+	snapLevel       int
+	snapAnchorX     float32
+	snapAnchorY     float32
+	snapLevelLocked bool
+	lastElemVer     uint64
+
+	// Clean rounded window capture mode (transparent rounded corners + optional natural shadow)
+	cleanWindow       bool
+	cleanWindowAuto   bool
+	cleanWindowShadow bool
+	cleanWindowRadius float32
+	cleanWindowPanel  bool
 
 	// Adaptive Glasswork kind cache & measured bar widths so toolbar never flickers or overflows
 	barKind       glasswork.Kind
@@ -162,9 +187,21 @@ type overlayPane struct {
 }
 
 type localWinRect struct {
+	handle         uintptr
 	title          string
 	x0, y0, x1, y1 float32
 	pxRect         image.Rectangle
+	winBounds      image.Rectangle
+	cornerRadius   int
+	maximized      bool
+}
+
+type localSnapTarget struct {
+	title          string
+	x0, y0, x1, y1 float32
+	isWindow       bool
+	cornerRadius   int
+	maximized      bool
 }
 
 func (s *overlaySession) closeAll() {
@@ -178,7 +215,19 @@ func (s *overlaySession) closeAll() {
 	s.panes = nil
 	s.windows = nil
 	s.hoverPane = nil
+	prober := s.prober
+	s.prober = nil
 	s.closedMu.Unlock()
+
+	s.elemMu.Lock()
+	s.elemShallow = nil
+	s.elemShallowGo = nil
+	s.elemPoint = nil
+	s.elemPointPt = nil
+	s.elemMu.Unlock()
+	if prober != nil {
+		prober.Close()
+	}
 
 	s.app.clearOverlaySession(s)
 	for _, p := range panes {
@@ -285,6 +334,9 @@ func (s *overlaySession) syncPreSelectionPrefs(from *overlayPane) {
 		op.snapEnabled = from.snapEnabled
 		if !op.snapEnabled {
 			op.hoveredWinIdx = -1
+			op.snapStack = nil
+			op.snapLevel = 0
+			op.snapLevelLocked = false
 			op.hadSnapTarget = false
 		}
 		if op.rulerMode != from.rulerMode {
@@ -306,9 +358,12 @@ func (p *overlayPane) invalidateWin() {
 }
 
 func (p *overlayPane) clearHoverState() bool {
-	changed := p.mouseInside || p.hoveredWinIdx >= 0 || p.hadSnapTarget || p.lastMeasure.Valid
+	changed := p.mouseInside || p.hoveredWinIdx >= 0 || len(p.snapStack) > 0 || p.hadSnapTarget || p.lastMeasure.Valid
 	p.mouseInside = false
 	p.hoveredWinIdx = -1
+	p.snapStack = nil
+	p.snapLevel = 0
+	p.snapLevelLocked = false
 	p.hadSnapTarget = false
 	p.lastMeasure = winapi.MeasureResult{}
 	p.lastMeasurePxX = -1
@@ -336,6 +391,7 @@ func (p *overlayPane) releaseBuffers() {
 	p.capture.Image = nil
 	p.capture.HDR = nil
 	p.localWins = nil
+	p.snapStack = nil
 	p.annotations = nil
 	p.undoStack = nil
 	p.redoStack = nil
@@ -396,9 +452,14 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, longMode bool) {
 		displays := mygo.Screen.Displays()
 
 		session := &overlaySession{
-			app:      a,
-			windows:  winList,
-			longMode: longMode,
+			app:           a,
+			windows:       winList,
+			longMode:      longMode,
+			prober:        winapi.NewElementProber(),
+			elemShallow:   make(map[uintptr][]winapi.SnapRect),
+			elemShallowGo: make(map[uintptr]bool),
+			elemPoint:     make(map[uintptr][]winapi.SnapRect),
+			elemPointPt:   make(map[uintptr]image.Point),
 		}
 		a.mu.Lock()
 		a.activeOverlay = session
@@ -435,6 +496,15 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, longMode bool) {
 		cur := mygo.Screen.CursorScreenPoint()
 		if active := nearestOverlayPane(session.panes, cur); active != nil {
 			session.hoverPane = active
+			// Pre-warm UIA elements for the window under the initial cursor immediately.
+			localX := float32(cur.X - active.display.Bounds.X)
+			localY := float32(cur.Y - active.display.Bounds.Y)
+			if idx := active.findHoveredWindow(localX, localY); idx >= 0 {
+				lw := active.localWins[idx]
+				px, py := active.dipToPx(localX, localY, float32(active.display.Bounds.Width), float32(active.display.Bounds.Height))
+				monB := active.capture.Monitor.Bounds
+				session.requestWindowElements(active, lw, image.Pt(monB.Min.X+px, monB.Min.Y+py))
+			}
 			if active.win != nil {
 				active.win.Focus()
 			}
@@ -779,12 +849,16 @@ func newOverlayPane(session *overlaySession, d mygo.Display, cap winapi.MonitorC
 			inter.Max.Y-monB.Min.Y,
 		)
 		local = append(local, localWinRect{
-			title:  w.Title,
-			x0:     float32(relPx.Min.X) / scaleX,
-			y0:     float32(relPx.Min.Y) / scaleY,
-			x1:     float32(relPx.Max.X) / scaleX,
-			y1:     float32(relPx.Max.Y) / scaleY,
-			pxRect: relPx,
+			handle:       w.Handle,
+			title:        w.Title,
+			x0:           float32(relPx.Min.X) / scaleX,
+			y0:           float32(relPx.Min.Y) / scaleY,
+			x1:           float32(relPx.Max.X) / scaleX,
+			y1:           float32(relPx.Max.Y) / scaleY,
+			pxRect:       relPx,
+			winBounds:    w.Bounds,
+			cornerRadius: w.CornerRadius,
+			maximized:    w.Maximized,
 		})
 	}
 
@@ -1195,6 +1269,10 @@ func (p *overlayPane) ensureRasterCache(viewW, viewH float32) {
 }
 
 func (p *overlayPane) renderFinalSelection(viewW, viewH float32) *image.RGBA {
+	return p.renderFinalSelectionOpts(viewW, viewH, true)
+}
+
+func (p *overlayPane) renderFinalSelectionOpts(viewW, viewH float32, allowShadow bool) *image.RGBA {
 	r := p.selectionPxRect(viewW, viewH)
 	if r.Dx() < 2 || r.Dy() < 2 {
 		return nil
@@ -1203,10 +1281,14 @@ func (p *overlayPane) renderFinalSelection(viewW, viewH float32) *image.RGBA {
 	if cropped == nil {
 		return nil
 	}
-	if len(p.annotations) == 0 {
-		return cropped
+	out := cropped
+	if len(p.annotations) > 0 {
+		out = canvas.RenderComposite(cropped, p.shiftedAnnotations(r))
 	}
-	return canvas.RenderComposite(cropped, p.shiftedAnnotations(r))
+	if p.cleanWindow {
+		out = canvas.RenderCleanWindow(out, p.cleanWindowOptions(viewW, allowShadow))
+	}
+	return out
 }
 
 func (p *overlayPane) pushUndo() {
@@ -1265,6 +1347,16 @@ func (p *overlayPane) commitEdit(viewW, viewH float32) {
 	}
 	cropped := winapi.CropRGBA(p.capture.Image, r)
 	anns := p.shiftedAnnotations(r)
+	if p.cleanWindow && cropped != nil {
+		opts := p.cleanWindowOptions(viewW, true)
+		cropped = canvas.RenderCleanWindow(cropped, opts)
+		if opts.Shadow {
+			padX, padTop, _ := canvas.CleanWindowShadowPadding(opts.Scale)
+			for i := range anns {
+				anns[i].Translate(float32(padX), float32(padTop))
+			}
+		}
+	}
 	app := p.session.app
 	p.session.closeAll()
 	app.OpenImageInEditorWithAnnotations(cropped, anns, "截图编辑")
@@ -1272,7 +1364,8 @@ func (p *overlayPane) commitEdit(viewW, viewH float32) {
 
 func (p *overlayPane) commitPin(viewW, viewH float32) {
 	p.commitTextEdit()
-	finalImg := p.renderFinalSelection(viewW, viewH)
+	// Pin windows already supply their own frameless rounded card and native shadow.
+	finalImg := p.renderFinalSelectionOpts(viewW, viewH, false)
 	if finalImg == nil {
 		return
 	}
@@ -1470,6 +1563,11 @@ func (p *overlayPane) resetSelection() {
 	p.moveAnnWasSelected = false
 	p.selectedAnnIdx = -1
 	p.activeTool = canvas.ToolSelect
+	p.cleanWindow = false
+	p.cleanWindowAuto = false
+	p.cleanWindowShadow = false
+	p.cleanWindowRadius = 0
+	p.cleanWindowPanel = false
 	p.annotations = nil
 	p.undoStack = nil
 	p.redoStack = nil

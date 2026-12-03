@@ -13,9 +13,11 @@ import (
 // WindowInfo describes a visible top-level desktop window in physical pixel
 // coordinates (top-most first in z-order).
 type WindowInfo struct {
-	Handle uintptr
-	Title  string
-	Bounds image.Rectangle
+	Handle       uintptr
+	Title        string
+	Bounds       image.Rectangle
+	CornerRadius int  // logical DIP corner radius detected via DWM (0, 4, or 8)
+	Maximized    bool // true when the window is maximized (square corners)
 }
 
 var (
@@ -90,10 +92,18 @@ func initEnumWindowsCB() {
 				return 1
 			}
 
+			maximized := false
+			if z, _, _ := procIsZoomed.Call(hwnd); z != 0 {
+				maximized = true
+			}
+			cornerRadius := detectWindowCornerRadius(hwnd, maximized)
+
 			*out = append(*out, WindowInfo{
-				Handle: hwnd,
-				Title:  title,
-				Bounds: bounds,
+				Handle:       hwnd,
+				Title:        title,
+				Bounds:       bounds,
+				CornerRadius: cornerRadius,
+				Maximized:    maximized,
 			})
 			return 1
 		})

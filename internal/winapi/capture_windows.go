@@ -40,6 +40,8 @@ var (
 	procGetWindowTextLengthW   = user32.NewProc("GetWindowTextLengthW")
 	procGetWindowThreadProcess = user32.NewProc("GetWindowThreadProcessId")
 	procGetWindowLongPtrW      = user32.NewProc("GetWindowLongPtrW")
+	procIsZoomed               = user32.NewProc("IsZoomed")
+	procEnumChildWindows       = user32.NewProc("EnumChildWindows")
 	procGetCurrentProcessId      = kernel32.NewProc("GetCurrentProcessId")
 	procGetCurrentProcess        = kernel32.NewProc("GetCurrentProcess")
 	procSetProcessWorkingSetSize = kernel32.NewProc("SetProcessWorkingSetSize")
@@ -59,10 +61,20 @@ const (
 	mdtEffective   = 0
 	monitorPrimary = 1
 
-	dwmwaExtendedFrameBounds = 9
-	dwmwaCloaked             = 14
+	dwmwaExtendedFrameBounds    = 9
+	dwmwaCloaked                = 14
+	dwmwaWindowCornerPreference = 33
 
+	dwmwcpDefault    = 0
+	dwmwcpDoNotRound = 1
+	dwmwcpRound      = 2
+	dwmwcpRoundSmall = 3
+
+	gwlStyle         = -16
 	gwlExStyle       = -20
+	wsCaption        = 0x00C00000
+	wsThickFrame     = 0x00040000
+	wsPopup          = 0x80000000
 	wsExToolWindow   = 0x00000080
 	wsExNoActivate   = 0x08000000
 )

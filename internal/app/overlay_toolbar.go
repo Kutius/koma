@@ -150,14 +150,14 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 
 	mainW := p.measuredMainW
 	if mainW < 520 {
-		mainW = 706
+		mainW = 740
 	}
 	subW := p.measuredSubW
 	if subW < 180 {
 		subW = 540
 	}
 
-	showSub := p.activeTool != canvas.ToolSelect || p.liveOCR.Active
+	showSub := p.activeTool != canvas.ToolSelect || p.liveOCR.Active || p.cleanWindowPanel
 	barX, barY, subX, subY, placeSubBelow := ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW, showSub)
 
 	// Sample adaptive glass surface once per bar placement so it never flickers between Light/Dark!
@@ -209,6 +209,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			if glassToolBtnScoped(c, inks, item.ic, item.t.Name(), tip, active, false, "qq-tool") {
 				p.commitTextEdit()
 				p.exitLiveOCR()
+				p.cleanWindowPanel = false
 				if active {
 					p.activeTool = canvas.ToolSelect
 				} else {
@@ -229,10 +230,14 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 
 		glassSep(c, inks)
 
+		if glassToolBtn(c, inks, icons.WindowClean, "纯净窗口", "纯净圆角窗口 (W，Shift+W 切换投影)", p.cleanWindow, false) {
+			p.toggleCleanWindow(true)
+		}
 		if glassToolBtn(c, inks, icons.LongCapture, "长截图", "滚动长截图 (L)", false, false) {
 			p.commitLongCapture(viewW, viewH)
 		}
 		if glassToolBtn(c, inks, icons.OCR, "提取文字", "提取文字 (Shift+O)", p.liveOCR.Active, false) {
+			p.cleanWindowPanel = false
 			p.toggleLiveOCR(viewW, viewH)
 		}
 		if glassToolBtn(c, inks, icons.Pin, "贴图", "贴图到桌面", false, false) {
@@ -333,6 +338,40 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 						p.openLiveOCRTextWindow(viewW, viewH)
 					},
 				})
+				return
+			}
+			if p.cleanWindowPanel && p.activeTool == canvas.ToolSelect {
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+					radii := []struct {
+						label string
+						rad   float32
+					}{
+						{"8 px", 8},
+						{"12 px", 12},
+						{"16 px", 16},
+					}
+					for _, opt := range radii {
+						active := p.cleanWindow && math.Abs(float64(p.cleanWindowRadius-opt.rad)) < 1.5
+						if glassChipScoped(c, inks, opt.label, active, "qq-clean-radius") {
+							p.cleanWindow = true
+							p.cleanWindowAuto = false
+							p.cleanWindowRadius = opt.rad
+						}
+					}
+				})
+				glassSep(c, inks)
+				if glassChip(c, inks, "自然投影", p.cleanWindowShadow) {
+					p.cleanWindow = true
+					p.cleanWindowAuto = false
+					p.cleanWindowShadow = !p.cleanWindowShadow
+				}
+				glassSep(c, inks)
+				if glassChip(c, inks, "关闭", false) {
+					p.cleanWindow = false
+					p.cleanWindowAuto = false
+					p.cleanWindowShadow = false
+					p.cleanWindowPanel = false
+				}
 				return
 			}
 			switch p.activeTool {
