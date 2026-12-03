@@ -78,7 +78,8 @@ koma/
     │   ├── history_store.go      # Opt-in disk-persisted history (12 / 24 MiB cap), serialized async sync/purge, lazy async thumbs
     │   ├── overlay.go            # Per-monitor DPI fullscreen frozen capture session, selection/annotation state & commit actions
     │   ├── overlay_view.go       # Overlay canvas rendering, pointer/keyboard input handling, inline text editing
-    │   ├── overlay_toolbar.go    # Floating double-tier QQ toolbar, loupe, ComputeToolbarLayout
+    │   ├── overlay_snap.go       # Window-first sticky element snap hierarchy, lazy UIA probe cache, clean window state
+    │   ├── overlay_toolbar.go    # Floating double-tier QQ toolbar, corner style chip, loupe, ComputeToolbarLayout
     │   ├── scroll.go             # 3-window non-activating live scrolling capture (frame, preview, bar), 25fps capture loop, wheel forwarding
     │   ├── editor.go             # Studio document/annotation state, undo/redo, tray park/restore
     │   ├── editor_canvas.go      # Studio viewport pan/zoom, vector canvas rendering, inline text input
@@ -94,6 +95,7 @@ koma/
     │   ├── types.go              # Tool enum, Annotation model, Snapshot, Apple HIG palette
     │   ├── painter.go            # Live GPU vector annotation rendering inside ui.Painter
     │   ├── render.go             # Export compositor: 3-pass separable blur, modern mosaics, spotlight, SVG CJK/Unicode rasterization
+    │   ├── window_frame.go       # Anti-aliased rounded window alpha mask & analytical Gaussian drop shadow compositor
     │   └── render_test.go        # Composite & PNG encoding tests
     ├── ocr/                      # Offline OCR engine selector, shared reading-line layout, and on-demand PP-OCRv6 ONNX Runtime engine
     ├── redact/                   # Offline smart redaction (regex/keyword detection, token refinement)
@@ -115,7 +117,9 @@ koma/
         ├── hdr_windows.go        # DisplayConfig HDR detection, DXGI Desktop Duplication static + persistent dxgiHDRGrabber
         ├── scroll_windows.go     # Reusable HDR/GDI ScreenGrabber, CaptureRectAuto, ActivateWindowAt, ScrollWindowAt, global Esc check
         ├── capture_other.go      # Non-Windows compile stubs
-        ├── windows_windows.go    # DWM visible window enumeration (DWMWA_EXTENDED_FRAME_BOUNDS, cloaked filtering)
+        ├── windows_windows.go    # DWM visible window enumeration (DWMWA_EXTENDED_FRAME_BOUNDS, corner radius, cloaked filtering)
+        ├── snap.go               # OS-independent element snap deduplication & containment hierarchy stack
+        ├── uia_windows.go        # Pure-Go COM UI Automation on-demand element prober with request coalescing
         ├── measure.go            # Shottr-style 4-ray perceptual edge-distance pixel ruler
         └── measure_test.go       # Edge ruler & CropRGBA unit tests
 ```
@@ -175,7 +179,23 @@ Read these rules carefully before modifying UI, shaders, overlays, or lifecycle 
 
 ---
 
-## 5. Verification Checklist Before Finishing Changes
+## 5. Changelog & Release Notes (`CHANGELOG.md`)
+
+Each `## <version>` section in `CHANGELOG.md` is embedded verbatim into `update-windows-*.json` by `go tool mygo build -upload` and shown first-hand in Koma's compact native push-update dialog (`620x440` window, ~30 Chinese characters per line) as well as GitHub Releases. Write it for **everyday users deciding whether to update in 3 seconds**, never as an engineering commit log or user manual:
+
+1. **Fixed scannable format**: Start every bullet with `- **4~6 字粗体短标题**：一句大白话讲清变化`. Keep each bullet around `35~55` Chinese characters (`1~2` short sentences, no semicolons stitching long clauses together). Let distinct user-visible outcomes determine the item count (typically `2~4` bullets).
+2. **User outcomes only, zero implementation details**: State what users can now do or what visible annoyance is gone. Never mention shaders, GPU passes, cache sharing, Win32/DWM/`HMONITOR` APIs, bit-depth/curve math, spring damping, lazy initialization, memory/GC mechanics, or "zero overhead on normal paths". For bug fixes, state only the fixed symptom, not the root cause.
+3. **One entry point, not a shortcut manual**: Mention at most **one** primary trigger per feature (e.g., `向下滚动滚轮（或按 Tab）`). Omit reverse shortcuts, exhaustive modifier combinations, fallback windows, and settings paths unless the feature is impossible to discover without them.
+4. **Plain spoken Chinese, no coined jargon**: Read every bullet aloud and replace stacked noun-phrases with everyday words (`截图时` instead of `原位截屏`, `截取窗口` instead of `吸附点选窗口`, `窗口阴影` instead of `自然投影`, `其他屏幕不再乱跳` instead of `其余屏幕保持遮罩静默`). Avoid em-dashes (U+2014) and en-dashes (U+2013).
+5. **Diff against the previous published release**: Do not add a separate "performance optimization" bullet just to report internal tuning of a brand-new feature introduced in the same release. Do not rewrite already-published historical versions.
+
+Example:
+- Bad: `- 新增纯净圆角窗口截图：吸附点选圆角窗口时，自动去除四角背后的桌面杂边并输出透明圆角图；选中后可在选区左上角直接点击「圆角 / 圆角+投影 / 直角」标签（或按 W）随时切换是否附带柔和的自然投影，也可以在「设置 → 常规 → 窗口截图」中设定默认样式。`
+- Good: ``- **圆角窗口截图**：截取整个窗口时会自动去掉四角的桌面背景。点一下选区左上角的标签（或按 `W`），就能随时加上窗口阴影或切回直角。``
+
+---
+
+## 6. Verification Checklist Before Finishing Changes
 
 1. Run `go test -v -count=1 ./...` and ensure all packages (`koma`, `app`, `canvas`, `glasswork`, `ocr`, `redact`, `stitch`, `winapi`) pass.
 2. When modifying UI, shaders, icons, or layout, dump previews via `KOMA_PREVIEW_DIR` and visually inspect the rendered PNGs (`Home`, `QQ overlay`, `100% fullscreen overlay`, `Studio`, `Scroll overlay`) to check contrast, alignment, icon z-order, and absence of border/clip artifacts.

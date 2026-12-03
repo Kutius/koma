@@ -101,3 +101,7 @@ go tool mygo build
 ## License
 
 [MIT](LICENSE)
+
+## Star History
+
+[![Star History Chart](https://api.star-history.com/chart?repos=kutius/koma&type=date&legend=bottom-right)](https://www.star-history.com/?repos=kutius%2Fkoma&type=date&legend=bottom-right)
