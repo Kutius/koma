@@ -74,6 +74,7 @@ koma/
 └── internal/
     ├── app/
     │   ├── app.go                # App lifecycle, system tray, global shortcuts, compressed PNG history, theme sync, GC reclaim
+    │   ├── display.go            # Multi-monitor & mixed-DPI active display lookup and HUD/Pin/OCR placement helpers
     │   ├── history_store.go      # Opt-in disk-persisted history (12 / 24 MiB cap), serialized async sync/purge, lazy async thumbs
     │   ├── overlay.go            # Per-monitor DPI fullscreen frozen capture session, selection/annotation state & commit actions
     │   ├── overlay_view.go       # Overlay canvas rendering, pointer/keyboard input handling, inline text editing
@@ -108,7 +109,8 @@ koma/
     ├── icons/
     │   └── icons.go              # Solar Icons IconPair{Idle: Line Duotone, Active: Bold Duotone} + procedural AppIconPNG
     └── winapi/
-        ├── capture_windows.go    # Pure-Go GDI BitBlt multi-monitor capture, EnumDisplayMonitors, Per-Monitor DPI v2
+        ├── capture_windows.go    # Pure-Go GDI BitBlt multi-monitor capture, EnumDisplayMonitors, Per-Monitor DPI v2, CaptureActiveMonitor
+        ├── monitor.go            # Physical-pixel multi-monitor hit-testing (MonitorAtPoint)
         ├── hdr.go                # scRGB float16 peak detection, SDR-faithful soft-shoulder tone mapping, 16-bit BT.2020 PQ PNG encoder
         ├── hdr_windows.go        # DisplayConfig HDR detection, DXGI Desktop Duplication static + persistent dxgiHDRGrabber
         ├── scroll_windows.go     # Reusable HDR/GDI ScreenGrabber, CaptureRectAuto, ActivateWindowAt, ScrollWindowAt, global Esc check
