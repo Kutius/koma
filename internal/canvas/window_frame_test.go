@@ -93,3 +93,23 @@ func assertValidPremultipliedPNG(t *testing.T, img *image.RGBA) {
 		t.Fatalf("decoded bounds mismatch: %v != %v", decoded.Bounds(), img.Bounds())
 	}
 }
+
+func BenchmarkRenderCleanWindow_1080p_Rounded(b *testing.B) {
+	src := solidOpaqueRGBA(1920, 1080, color.RGBA{R: 245, G: 248, B: 252, A: 255})
+	opts := CleanWindowOptions{CornerRadiusPx: 12, Shadow: false, Scale: 1.5}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = RenderCleanWindow(src, opts)
+	}
+}
+
+func BenchmarkRenderCleanWindow_1080p_Shadow(b *testing.B) {
+	src := solidOpaqueRGBA(1920, 1080, color.RGBA{R: 245, G: 248, B: 252, A: 255})
+	opts := CleanWindowOptions{CornerRadiusPx: 12, Shadow: true, Scale: 1.5}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = RenderCleanWindow(src, opts)
+	}
+}

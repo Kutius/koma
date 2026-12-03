@@ -143,6 +143,69 @@ func (p *overlayPane) renderInlineTextEditor(c *ui.Context, viewW, viewH float32
 	}
 }
 
+func (p *overlayPane) renderCleanWindowCornerChip(c *ui.Context, viewW, viewH float32) {
+	label := "直角"
+	fg := ui.RGBA(255, 255, 255, 0.72)
+	if p.cleanWindow && p.cleanWindowShadow {
+		label = "圆角+投影"
+		fg = ui.Hex("#64D2FF")
+	} else if p.cleanWindow {
+		label = "圆角"
+		fg = ui.Hex("#FFFFFF")
+	}
+
+	br := p.lastBadgeRect
+	chipH := br.H
+	if chipH < 24 {
+		chipH = 26
+	}
+	estW := float32(62)
+	if p.cleanWindow && p.cleanWindowShadow {
+		estW = 88
+	}
+
+	var chipX, chipY float32
+	if br.W > 10 {
+		chipX = br.X + br.W + 6
+		chipY = br.Y
+		if chipX+estW > viewW-10 {
+			chipX = clamp32(br.X, 10, max(10, viewW-estW-10))
+			chipY = br.Y + br.H + 6
+			if chipY+chipH > viewH-10 {
+				chipY = max(10, br.Y-chipH-6)
+			}
+		}
+	} else {
+		x0, y0, _, _ := p.normSel()
+		chipX = clamp32(x0+98, 10, max(10, viewW-estW-10))
+		chipY = y0 - chipH - 10
+		if chipY < 10 {
+			chipY = y0 + 10
+		}
+		c.Invalidate()
+	}
+
+	chip := ui.Row(c.Key("qq-clean-window-chip")).
+		Absolute().Left(chipX).Top(chipY).Height(chipH).
+		Padding(0, 10, 0, 10).
+		Radius(chipH / 2).
+		Material(glasswork.Pill(glasswork.KindDark)).
+		AlignItems(ui.Center).
+		Role(ui.RoleButton).Label("切换窗口样式").
+		Cursor(ui.CursorPointer).
+		Tooltip("点击切换：圆角 / 圆角+投影 / 直角 (W)")
+	if chip.Hovered() {
+		chip.Border(1, ui.Hex("#0A84FF").Alpha(0.75))
+	}
+	glasswork.ApplyLiquidButton(chip, glasswork.CompactButtonOpts())
+	chip.Children(func() {
+		ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine().Shrink(0)
+	})
+	if chip.Clicked() {
+		p.cycleCleanWindowMode()
+	}
+}
+
 func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) {
 	x0, y0, x1, y1 := p.normSel()
 	const mainBarH float32 = 44
@@ -150,14 +213,14 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 
 	mainW := p.measuredMainW
 	if mainW < 520 {
-		mainW = 740
+		mainW = 706
 	}
 	subW := p.measuredSubW
 	if subW < 180 {
 		subW = 540
 	}
 
-	showSub := p.activeTool != canvas.ToolSelect || p.liveOCR.Active || p.cleanWindowPanel
+	showSub := p.activeTool != canvas.ToolSelect || p.liveOCR.Active
 	barX, barY, subX, subY, placeSubBelow := ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW, showSub)
 
 	// Sample adaptive glass surface once per bar placement so it never flickers between Light/Dark!
@@ -209,7 +272,6 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			if glassToolBtnScoped(c, inks, item.ic, item.t.Name(), tip, active, false, "qq-tool") {
 				p.commitTextEdit()
 				p.exitLiveOCR()
-				p.cleanWindowPanel = false
 				if active {
 					p.activeTool = canvas.ToolSelect
 				} else {
@@ -230,14 +292,10 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 
 		glassSep(c, inks)
 
-		if glassToolBtn(c, inks, icons.WindowClean, "纯净窗口", "纯净圆角窗口 (W，Shift+W 切换投影)", p.cleanWindow, false) {
-			p.toggleCleanWindow(true)
-		}
 		if glassToolBtn(c, inks, icons.LongCapture, "长截图", "滚动长截图 (L)", false, false) {
 			p.commitLongCapture(viewW, viewH)
 		}
 		if glassToolBtn(c, inks, icons.OCR, "提取文字", "提取文字 (Shift+O)", p.liveOCR.Active, false) {
-			p.cleanWindowPanel = false
 			p.toggleLiveOCR(viewW, viewH)
 		}
 		if glassToolBtn(c, inks, icons.Pin, "贴图", "贴图到桌面", false, false) {
@@ -338,40 +396,6 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 						p.openLiveOCRTextWindow(viewW, viewH)
 					},
 				})
-				return
-			}
-			if p.cleanWindowPanel && p.activeTool == canvas.ToolSelect {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					radii := []struct {
-						label string
-						rad   float32
-					}{
-						{"8 px", 8},
-						{"12 px", 12},
-						{"16 px", 16},
-					}
-					for _, opt := range radii {
-						active := p.cleanWindow && math.Abs(float64(p.cleanWindowRadius-opt.rad)) < 1.5
-						if glassChipScoped(c, inks, opt.label, active, "qq-clean-radius") {
-							p.cleanWindow = true
-							p.cleanWindowAuto = false
-							p.cleanWindowRadius = opt.rad
-						}
-					}
-				})
-				glassSep(c, inks)
-				if glassChip(c, inks, "自然投影", p.cleanWindowShadow) {
-					p.cleanWindow = true
-					p.cleanWindowAuto = false
-					p.cleanWindowShadow = !p.cleanWindowShadow
-				}
-				glassSep(c, inks)
-				if glassChip(c, inks, "关闭", false) {
-					p.cleanWindow = false
-					p.cleanWindowAuto = false
-					p.cleanWindowShadow = false
-					p.cleanWindowPanel = false
-				}
 				return
 			}
 			switch p.activeTool {

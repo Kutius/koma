@@ -26,13 +26,14 @@ type overlaySession struct {
 	hoverPane *overlayPane
 	prober    *winapi.ElementProber
 
-	elemMu        sync.Mutex
-	elemShallow   map[uintptr][]winapi.SnapRect
-	elemShallowGo map[uintptr]bool
-	elemPoint     map[uintptr][]winapi.SnapRect
-	elemPointPt   map[uintptr]image.Point
-	elemPointSeq  uint64
-	elemVersion   uint64
+	elemMu         sync.Mutex
+	elemShallow    map[uintptr][]winapi.SnapRect
+	elemShallowGo  map[uintptr]bool
+	elemPoint      map[uintptr][]winapi.SnapRect
+	elemPointPt    map[uintptr]image.Point
+	elemPointTimer *time.Timer
+	elemPointSeq   uint64
+	elemVersion    uint64
 
 	closedMu sync.Mutex
 	closed   bool
@@ -89,20 +90,22 @@ type overlayPane struct {
 	origX1, origY1 float32
 	hoveredWinIdx  int
 
-	// Element-level snap hierarchy stack (0 = deepest element, len-1 = full window)
+	// Element-level snap hierarchy state (default: calm window-level snap)
+	snapPolicy      snapPolicy
 	snapStack       []localSnapTarget
 	snapLevel       int
-	snapAnchorX     float32
-	snapAnchorY     float32
-	snapLevelLocked bool
+	snapPinned      bool
+	snapPinnedRect  ui.Rect
+	snapWantInner   bool
 	lastElemVer     uint64
 
-	// Clean rounded window capture mode (transparent rounded corners + optional natural shadow)
+	// Clean rounded window capture state (configured via Settings or cycled via corner chip / W)
 	cleanWindow       bool
 	cleanWindowAuto   bool
+	cleanWindowBadge  bool
 	cleanWindowShadow bool
 	cleanWindowRadius float32
-	cleanWindowPanel  bool
+	lastBadgeRect     ui.Rect
 
 	// Adaptive Glasswork kind cache & measured bar widths so toolbar never flickers or overflows
 	barKind       glasswork.Kind
@@ -200,6 +203,7 @@ type localSnapTarget struct {
 	title          string
 	x0, y0, x1, y1 float32
 	isWindow       bool
+	isScreen       bool
 	cornerRadius   int
 	maximized      bool
 }
@@ -220,6 +224,10 @@ func (s *overlaySession) closeAll() {
 	s.closedMu.Unlock()
 
 	s.elemMu.Lock()
+	if s.elemPointTimer != nil {
+		s.elemPointTimer.Stop()
+		s.elemPointTimer = nil
+	}
 	s.elemShallow = nil
 	s.elemShallowGo = nil
 	s.elemPoint = nil
@@ -332,11 +340,13 @@ func (s *overlaySession) syncPreSelectionPrefs(from *overlayPane) {
 			continue
 		}
 		op.snapEnabled = from.snapEnabled
+		op.snapPolicy = from.snapPolicy
 		if !op.snapEnabled {
 			op.hoveredWinIdx = -1
 			op.snapStack = nil
 			op.snapLevel = 0
-			op.snapLevelLocked = false
+			op.snapPinned = false
+			op.snapWantInner = false
 			op.hadSnapTarget = false
 		}
 		if op.rulerMode != from.rulerMode {
@@ -363,7 +373,8 @@ func (p *overlayPane) clearHoverState() bool {
 	p.hoveredWinIdx = -1
 	p.snapStack = nil
 	p.snapLevel = 0
-	p.snapLevelLocked = false
+	p.snapPinned = false
+	p.snapWantInner = false
 	p.hadSnapTarget = false
 	p.lastMeasure = winapi.MeasureResult{}
 	p.lastMeasurePxX = -1
@@ -452,14 +463,9 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, longMode bool) {
 		displays := mygo.Screen.Displays()
 
 		session := &overlaySession{
-			app:           a,
-			windows:       winList,
-			longMode:      longMode,
-			prober:        winapi.NewElementProber(),
-			elemShallow:   make(map[uintptr][]winapi.SnapRect),
-			elemShallowGo: make(map[uintptr]bool),
-			elemPoint:     make(map[uintptr][]winapi.SnapRect),
-			elemPointPt:   make(map[uintptr]image.Point),
+			app:      a,
+			windows:  winList,
+			longMode: longMode,
 		}
 		a.mu.Lock()
 		a.activeOverlay = session
@@ -496,15 +502,6 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, longMode bool) {
 		cur := mygo.Screen.CursorScreenPoint()
 		if active := nearestOverlayPane(session.panes, cur); active != nil {
 			session.hoverPane = active
-			// Pre-warm UIA elements for the window under the initial cursor immediately.
-			localX := float32(cur.X - active.display.Bounds.X)
-			localY := float32(cur.Y - active.display.Bounds.Y)
-			if idx := active.findHoveredWindow(localX, localY); idx >= 0 {
-				lw := active.localWins[idx]
-				px, py := active.dipToPx(localX, localY, float32(active.display.Bounds.Width), float32(active.display.Bounds.Height))
-				monB := active.capture.Monitor.Bounds
-				session.requestWindowElements(active, lw, image.Pt(monB.Min.X+px, monB.Min.Y+py))
-			}
 			if active.win != nil {
 				active.win.Focus()
 			}
@@ -1565,9 +1562,10 @@ func (p *overlayPane) resetSelection() {
 	p.activeTool = canvas.ToolSelect
 	p.cleanWindow = false
 	p.cleanWindowAuto = false
+	p.cleanWindowBadge = false
 	p.cleanWindowShadow = false
 	p.cleanWindowRadius = 0
-	p.cleanWindowPanel = false
+	p.lastBadgeRect = ui.Rect{}
 	p.annotations = nil
 	p.undoStack = nil
 	p.redoStack = nil

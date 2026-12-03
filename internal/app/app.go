@@ -86,11 +86,12 @@ type App struct {
 	openAtLogin    bool
 	hotkeysPaused  bool
 	delayCountdown int
-	saveDir        string
-	saveFormat     string
-	quickSave      bool
-	persistHistory bool
-	historyDataDir string
+	saveDir            string
+	saveFormat         string
+	quickSave          bool
+	persistHistory     bool
+	historyDataDir     string
+	windowCaptureStyle WindowCaptureStyle
 
 	// Offline OCR engine selection & on-demand PP-OCRv6 model manager
 	ocrEngine       ocr.Engine
@@ -127,8 +128,9 @@ func New() *App {
 		systemDark:       false,
 		darkMode:         false,
 		autoCheckUpdates: true,
-		saveFormat:       SaveFormatPNG,
-		ocrEngine:        ocr.EngineSystem,
+		saveFormat:         SaveFormatPNG,
+		windowCaptureStyle: WindowCaptureRounded,
+		ocrEngine:          ocr.EngineSystem,
 		hotkeyArea:       DefaultHotkeyArea,
 		hotkeyLong:       DefaultHotkeyLong,
 		hotkeyFull:       DefaultHotkeyFull,

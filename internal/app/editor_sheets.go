@@ -29,6 +29,7 @@ func (e *EditorState) OpenSettings() {
 	e.syncSettingsSelectChoices()
 	e.themeSelectOpen = false
 	e.formatSelectOpen = false
+	e.winStyleSelectOpen = false
 	e.ocrEngineSelectOpen = false
 	e.helpOpen = false
 	e.settingsOpen = true
@@ -46,6 +47,11 @@ func (e *EditorState) syncSettingsSelectChoices() {
 		e.formatChoice = curFmt
 		e.formatChoiceSynced = curFmt
 	}
+	curWinStyle := e.app.WindowCaptureStyle()
+	if e.winStyleChoice == "" || curWinStyle != e.winStyleSynced {
+		e.winStyleChoice = curWinStyle
+		e.winStyleSynced = curWinStyle
+	}
 	curOCR := e.app.OCREngine()
 	if e.ocrEngineChoice == "" || curOCR != e.ocrEngineSynced {
 		e.ocrEngineChoice = curOCR
@@ -54,7 +60,7 @@ func (e *EditorState) syncSettingsSelectChoices() {
 }
 
 func (e *EditorState) anySettingsSelectOpen() bool {
-	return e.themeSelectOpen || e.formatSelectOpen || e.ocrEngineSelectOpen
+	return e.themeSelectOpen || e.formatSelectOpen || e.winStyleSelectOpen || e.ocrEngineSelectOpen
 }
 
 // SyncUpdaterState refreshes Settings toggles after background updater state changes.
@@ -68,6 +74,7 @@ func (e *EditorState) CloseSettings() {
 	e.app.SetRedactKeywords(e.redactKeywordsInput)
 	e.themeSelectOpen = false
 	e.formatSelectOpen = false
+	e.winStyleSelectOpen = false
 	e.ocrEngineSelectOpen = false
 	e.settingsOpen = false
 	e.settingsErr = ""
@@ -139,8 +146,8 @@ func (e *EditorState) renderHelpSheet(c *ui.Context, tk appleTokens) {
 						appleHelpRow(c, tk, FormatHotkeyDisplay(e.app.Hotkey(HotkeyPin)), "贴图剪贴板")
 						appleHelpRow(c, tk, "双击选区 / Enter", "完成并复制")
 						appleHelpRow(c, tk, "E / L / 方向键", "工作台 / 长截图 / 1px 微调")
-						appleHelpRow(c, tk, "滚轮 / Tab", "切换父子吸附层级")
-						appleHelpRow(c, tk, "W / Shift+W", "纯净圆角窗口 / 切换投影")
+						appleHelpRow(c, tk, "滚轮 / Tab", "细选窗口内子区域 / 返回窗口")
+						appleHelpRow(c, tk, "W（选区后）", "切换圆角 / 圆角+投影 / 原矩形")
 						appleHelpRow(c, tk, "Space / Shift+C / M", "吸附 / 取色格式 / 测距")
 					})
 					ui.Column(c).Grow(1).Gap(7).Children(func() {
@@ -251,6 +258,33 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 										e.SetToast("已切换为纯内存隐私模式并清理历史缓存")
 									}
 								})
+
+							ui.Row(c.Key("settings-winstyle-row")).
+								Height(40).Padding(0, 10, 0, 12).Radius(13).
+								Background(tk.hoverFill.Alpha(0.55)).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, "窗口截图").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Grow(1)
+								glasswork.Select(c, glasswork.SelectProps[WindowCaptureStyle]{
+									Key:      "settings-winstyle-select",
+									Label:    "选择窗口截图样式",
+									Tooltip:  "吸附截取圆角窗口时的默认样式（选区后也可按 W 临时切换）",
+									Selected: &e.winStyleChoice,
+									Open:     &e.winStyleSelectOpen,
+									Width:    132,
+									Height:   28,
+									Kind:     tk.glass.Kind,
+									Accent:   tk.accent,
+									AlignEnd: true,
+									Options: []glasswork.SelectOption[WindowCaptureStyle]{
+										{Value: WindowCaptureRounded, Label: "透明圆角"},
+										{Value: WindowCaptureShadow, Label: "圆角 + 投影"},
+										{Value: WindowCaptureRect, Label: "原始矩形"},
+									},
+									OnSelect: func(st WindowCaptureStyle) {
+										e.winStyleSynced = st
+										e.app.SetWindowCaptureStyle(st)
+									},
+								})
+							})
 						})
 
 						// Section 2: Save Preferences

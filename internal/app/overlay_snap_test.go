@@ -3,6 +3,7 @@ package app
 import (
 	"image"
 	"image/color"
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -63,141 +64,205 @@ func makeSnapHierarchyTestPane(t *testing.T) (*overlaySession, *overlayPane, *ui
 	return sess, pane, tt
 }
 
-func TestElementSnapHierarchyWheelAndTab(t *testing.T) {
-	_, p, tt := makeSnapHierarchyTestPane(t)
+func TestSnapHierarchyWindowFirstStickyAndLazyUIA(t *testing.T) {
+	sess, p, tt := makeSnapHierarchyTestPane(t)
 
-	// 1. Hover over the inner navigation card (DIP 180, 180 -> px 270, 270).
+	// 1. Default hover over window MUST snap to the full top-level window (NOT inner child controls)
+	// and MUST NOT lazily spawn the COM UIA prober in Window mode!
 	tt.Move(180, 180)
-	if len(p.snapStack) != 3 {
-		t.Fatalf("expected 3 hierarchy levels (card -> sidebar -> window), got %d: %+v", len(p.snapStack), p.snapStack)
+	target, ok := p.activeSnapTarget()
+	if !ok || !target.isWindow || target.title != "Koma Studio" {
+		t.Fatalf("expected calm default top-level window snap, got ok=%v target=%+v", ok, target)
 	}
-	if p.snapLevel != 0 || p.snapStack[0].title != "导航卡片" {
-		t.Fatalf("expected deepest element '导航卡片' at level 0, got level=%d title=%q", p.snapLevel, p.snapStack[p.snapLevel].title)
-	}
-
-	// 2. Scroll up expands outward: card -> sidebar -> full window, clamping at window.
-	tt.Wheel(180, 180, 0, -120)
-	if p.snapLevel != 1 || p.snapStack[p.snapLevel].title != "侧边栏" {
-		t.Fatalf("expected wheel up to expand to '侧边栏', got level=%d title=%q", p.snapLevel, p.snapStack[p.snapLevel].title)
-	}
-	tt.Wheel(180, 180, 0, -120)
-	if p.snapLevel != 2 || !p.snapStack[p.snapLevel].isWindow {
-		t.Fatalf("expected wheel up to expand to window root, got level=%d %+v", p.snapLevel, p.snapStack[p.snapLevel])
-	}
-	tt.Wheel(180, 180, 0, -120)
-	if p.snapLevel != 2 {
-		t.Fatalf("expected wheel up to clamp at outermost window level 2, got %d", p.snapLevel)
+	if sess.prober != nil {
+		t.Fatalf("expected lazy UIA prober to remain nil during default Window mode")
 	}
 
-	// 3. Scroll down drills back inward: window -> sidebar.
-	tt.Wheel(180, 180, 0, 120)
-	if p.snapLevel != 1 || p.snapStack[p.snapLevel].title != "侧边栏" {
-		t.Fatalf("expected wheel down to return to '侧边栏', got level=%d", p.snapLevel)
+	// Moving mouse around inside the window stays calmly on the full window.
+	tt.Move(220, 210)
+	target, _ = p.activeSnapTarget()
+	if !target.isWindow || p.snapPolicy != snapPolicyWindow {
+		t.Fatalf("expected mouse move to stay on full window, got policy=%v target=%+v", p.snapPolicy, target)
 	}
 
-	// 4. Tab wraps outward (1 -> 2 -> 0); Shift+Tab wraps inward (0 -> 2).
-	tt.Key(0, ui.KeyTab)
-	if p.snapLevel != 2 {
-		t.Fatalf("expected Tab to advance to level 2, got %d", p.snapLevel)
-	}
-	tt.Key(0, ui.KeyTab)
-	if p.snapLevel != 0 {
-		t.Fatalf("expected Tab to wrap to level 0, got %d", p.snapLevel)
-	}
+	// 2. When snapped on the full top-level window, Shift+Tab and Wheel Up MUST NOT expand
+	// past the window (e.g. to Full Screen / parent desktop).
 	tt.Key(ui.Shift, ui.KeyTab)
-	if p.snapLevel != 2 {
-		t.Fatalf("expected Shift+Tab to wrap back to level 2, got %d", p.snapLevel)
+	target, _ = p.activeSnapTarget()
+	if !target.isWindow || target.isScreen || p.snapPolicy != snapPolicyWindow {
+		t.Fatalf("Shift+Tab on full window must stay on window, got policy=%v target=%+v", p.snapPolicy, target)
+	}
+	tt.Wheel(220, 210, 0, -120)
+	target, _ = p.activeSnapTarget()
+	if !target.isWindow || target.isScreen || p.snapPolicy != snapPolicyWindow {
+		t.Fatalf("Wheel Up on full window must stay on window, got policy=%v target=%+v", p.snapPolicy, target)
 	}
 
-	// 5. Moving cursor to another area unlocks hierarchy and snaps directly to '主内容区'.
-	tt.Move(460, 260)
-	if p.snapLevel != 0 || p.snapStack[0].title != "主内容区" {
-		t.Fatalf("expected moving to main area to snap to '主内容区', got level=%d stack=%+v", p.snapLevel, p.snapStack)
+	// 3. Pressing Tab on full window drills INWARD into child elements (never outward to parent/screen),
+	// cycling: Window -> Sidebar -> Card -> Window.
+	tt.Move(180, 180)
+	tt.Key(0, ui.KeyTab) // Window -> Sidebar
+	target, _ = p.activeSnapTarget()
+	if target.title != "侧边栏" || target.isScreen || p.snapPolicy != snapPolicyElement {
+		t.Fatalf("expected Tab from Window to drill into '侧边栏', got policy=%v target=%+v", p.snapPolicy, target)
+	}
+
+	// 4. Moving mouse inside '侧边栏' (even across '导航卡片') MUST HOLD '侧边栏' steady!
+	tt.Move(195, 195)
+	tt.Move(160, 210)
+	target, _ = p.activeSnapTarget()
+	if target.title != "侧边栏" {
+		t.Fatalf("expected pinned parent container '侧边栏' to stay steady while cursor remains inside it, got %+v", target)
+	}
+
+	// 5. Tab again drills deeper into '导航卡片', and Tab once more wraps cleanly back to 'Koma Studio' (Window).
+	tt.Key(0, ui.KeyTab)
+	target, _ = p.activeSnapTarget()
+	if target.title != "导航卡片" {
+		t.Fatalf("expected second Tab to reach '导航卡片', got %+v", target)
+	}
+	tt.Key(0, ui.KeyTab)
+	target, _ = p.activeSnapTarget()
+	if !target.isWindow || p.snapPolicy != snapPolicyWindow {
+		t.Fatalf("expected Tab from deepest child to wrap back to full Window, got policy=%v target=%+v", p.snapPolicy, target)
+	}
+
+	// 6. Wheel Down drills in (Window -> Sidebar -> Card), Wheel Up steps back out to Window and stops there!
+	tt.Wheel(160, 210, 0, 120) // Window -> Sidebar
+	tt.Wheel(160, 210, 0, 120) // Sidebar -> Card
+	target, _ = p.activeSnapTarget()
+	if target.title != "导航卡片" {
+		t.Fatalf("expected wheel down to reach '导航卡片', got %+v", target)
+	}
+	tt.Wheel(160, 210, 0, -120) // Card -> Sidebar
+	tt.Wheel(160, 210, 0, -120) // Sidebar -> Window
+	tt.Wheel(160, 210, 0, -120) // Clamps at Window (never expands to Full Screen)
+	if p.snapPolicy != snapPolicyWindow {
+		t.Fatalf("expected scrolling back up to Window to restore snapPolicyWindow, got %v", p.snapPolicy)
+	}
+	tt.Move(220, 220)
+	tt.Move(480, 280)
+	target, _ = p.activeSnapTarget()
+	if !target.isWindow {
+		t.Fatalf("after returning to Window, moving mouse must stay on Window (not drop back to sub-element), got %+v", target)
+	}
+
+	// 7. Hovering empty desktop outside any window snaps cleanly to Full Screen.
+	tt.Move(30, 30)
+	target, ok = p.activeSnapTarget()
+	if !ok || !target.isScreen {
+		t.Fatalf("expected empty desktop hover to snap to Full Screen, got ok=%v target=%+v", ok, target)
 	}
 }
 
-func TestCleanRoundedWindowAutoAndToolbarFlow(t *testing.T) {
-	_, p, tt := makeSnapHierarchyTestPane(t)
+func TestWindowCaptureStyleSettingsAndSilentWCycling(t *testing.T) {
+	sess, p, tt := makeSnapHierarchyTestPane(t)
 
-	// 1. Click inner element ('导航卡片') -> normal rectangular selection, cleanWindow OFF.
+	// 1. Default setting (WindowCaptureRounded): clicking top-level rounded window enables
+	// transparent rounded corners and displays the compact top-left corner chip (zero toolbar clutter).
 	tt.Move(180, 180)
 	tt.ClickAt(180, 180)
-	if !p.hasSelection {
-		t.Fatalf("expected click on element to confirm selection")
+	if !p.hasSelection || !p.cleanWindow || !p.cleanWindowBadge || p.cleanWindowShadow || p.cleanWindowRadius != 8 {
+		t.Fatalf("expected default rounded window (r=8, shadow=false, badge=true), got sel=%v clean=%v badge=%v shadow=%v r=%.1f",
+			p.hasSelection, p.cleanWindow, p.cleanWindowBadge, p.cleanWindowShadow, p.cleanWindowRadius)
 	}
-	if p.cleanWindow {
-		t.Fatalf("clicking an inner element must NOT auto-enable cleanWindow")
-	}
-
-	// 2. Right-click to reset, step outward to rounded top-level window, single-click to select.
-	tt.RightClickAt(180, 180)
-	if p.hasSelection {
-		t.Fatalf("expected right-click to clear selection")
-	}
-	tt.Move(180, 180)
-	tt.Key(ui.Shift, ui.KeyTab) // wrap straight from 0 -> outermost window (level 2)
-	if !p.snapStack[p.snapLevel].isWindow {
-		t.Fatalf("expected window level active")
-	}
-	tt.ClickAt(180, 180)
-	if !p.hasSelection {
-		t.Fatalf("expected click on window to confirm selection")
-	}
-	if !p.cleanWindow || !p.cleanWindowAuto || p.cleanWindowRadius != 8 || p.cleanWindowShadow || p.cleanWindowPanel {
-		t.Fatalf("expected auto rounded window (r=8, shadow=false, panel=false), got clean=%v auto=%v r=%.1f shadow=%v panel=%v",
-			p.cleanWindow, p.cleanWindowAuto, p.cleanWindowRadius, p.cleanWindowShadow, p.cleanWindowPanel)
-	}
-
-	// Verify rounded-only export keeps exact WxH and clears outer corner pixels to transparent.
 	roundedOut := p.renderFinalSelection(800, 533)
-	if roundedOut == nil || roundedOut.Bounds().Dx() != 900 || roundedOut.Bounds().Dy() != 600 {
-		t.Fatalf("expected exact 900x600 clean rounded export, got %v", roundedOut.Bounds())
+	if roundedOut.Bounds().Dx() != 900 || roundedOut.Bounds().Dy() != 600 {
+		t.Fatalf("expected exact 900x600 rounded export, got %v", roundedOut.Bounds())
 	}
 	if c := roundedOut.RGBAAt(0, 0); c.A != 0 {
-		t.Fatalf("expected transparent corner pixel on rounded window export, got %+v", c)
-	}
-	if c := roundedOut.RGBAAt(450, 300); c.A != 255 {
-		t.Fatalf("expected opaque window interior, got %+v", c)
+		t.Fatalf("expected transparent corner pixel, got %+v", c)
 	}
 
-	// 3. Clicking the '纯净窗口' button opens its compact sub-pill without turning off cleanWindow.
-	tt.Click("纯净窗口")
-	if !p.cleanWindow || !p.cleanWindowPanel {
-		t.Fatalf("expected clicking 纯净窗口 when auto-active to open sub-pill, got clean=%v panel=%v", p.cleanWindow, p.cleanWindowPanel)
+	// 2. Clicking the top-left corner style chip cycles: rounded -> rounded+shadow -> plain rect.
+	tt.Click("切换窗口样式")
+	if !p.cleanWindow || !p.cleanWindowShadow {
+		t.Fatalf("expected clicking corner style chip to advance rounded -> rounded+shadow")
 	}
-	// Click '12 px' and '自然投影' inside the sub-pill.
-	tt.Click("12 px")
-	tt.Click("自然投影")
-	if p.cleanWindowRadius != 12 || !p.cleanWindowShadow {
-		t.Fatalf("expected radius=12 and shadow=true, got r=%.1f shadow=%v", p.cleanWindowRadius, p.cleanWindowShadow)
-	}
-
-	// Verify shadowed export adds transparent padding + soft shadow beneath window.
 	shadowOut := p.renderFinalSelection(800, 533)
 	padX, padTop, padBottom := canvas.CleanWindowShadowPadding(1.5)
 	if shadowOut.Bounds().Dx() != 900+padX*2 || shadowOut.Bounds().Dy() != 600+padTop+padBottom {
-		t.Fatalf("unexpected shadowed window dimensions: %v", shadowOut.Bounds())
+		t.Fatalf("unexpected shadowed export bounds %v", shadowOut.Bounds())
 	}
 	if below := shadowOut.RGBAAt(padX+450, padTop+600+6); below.A == 0 || below.A >= 160 {
-		t.Fatalf("expected soft translucent shadow beneath window, got %+v", below)
+		t.Fatalf("expected soft shadow beneath window, got %+v", below)
 	}
 
-	// Pin export omits shadow padding so PinWindow doesn't get double borders.
+	// Pin export omits shadow padding cleanly.
 	pinOut := p.renderFinalSelectionOpts(800, 533, false)
 	if pinOut.Bounds().Dx() != 900 || pinOut.Bounds().Dy() != 600 {
-		t.Fatalf("expected pin export to omit shadow padding (900x600), got %v", pinOut.Bounds())
+		t.Fatalf("expected pin export to omit shadow padding, got %v", pinOut.Bounds())
 	}
 
-	// 4. Switching to Rect tool closes cleanWindowPanel while keeping cleanWindow active.
-	tt.Key(0, ui.KeyR)
-	if p.activeTool != canvas.ToolRect || p.cleanWindowPanel || !p.cleanWindow {
-		t.Fatalf("expected Rect tool to close cleanWindowPanel while keeping cleanWindow=true, got tool=%v panel=%v clean=%v",
-			p.activeTool, p.cleanWindowPanel, p.cleanWindow)
+	// Keyboard W also cycles from rounded+shadow -> plain rectangle.
+	tt.Key(0, ui.KeyW)
+	if p.cleanWindow || p.cleanWindowShadow {
+		t.Fatalf("expected W to cycle from rounded+shadow to plain rectangle")
 	}
 
-	// 5. Shift+W toggles shadow off directly.
-	tt.Key(ui.Shift, ui.KeyW)
-	if p.cleanWindowShadow {
-		t.Fatalf("expected Shift+W to toggle shadow off")
+	// 3. Configuring WindowCaptureShadow in Settings auto-applies rounded+shadow on next window click.
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	sess.app.SetSettingsPath(cfgPath)
+	sess.app.SetWindowCaptureStyle(WindowCaptureShadow)
+
+	// Verify persistence across reload.
+	reloaded := New()
+	reloaded.SetSettingsPath(cfgPath)
+	if err := reloaded.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings failed: %v", err)
+	}
+	if reloaded.WindowCaptureStyle() != WindowCaptureShadow {
+		t.Fatalf("expected persisted WindowCaptureShadow, got %q", reloaded.WindowCaptureStyle())
+	}
+
+	tt.RightClickAt(180, 180)
+	tt.Move(180, 180)
+	tt.ClickAt(180, 180)
+	if !p.cleanWindow || !p.cleanWindowShadow {
+		t.Fatalf("expected WindowCaptureShadow setting to auto-enable rounded+shadow")
+	}
+
+	// 4. Configuring WindowCaptureRect disables auto-rounding completely.
+	sess.app.SetWindowCaptureStyle(WindowCaptureRect)
+	tt.RightClickAt(180, 180)
+	tt.Move(180, 180)
+	tt.ClickAt(180, 180)
+	if p.cleanWindow || p.cleanWindowShadow {
+		t.Fatalf("expected WindowCaptureRect to keep plain rectangle")
+	}
+}
+
+func BenchmarkRefreshSnapStackWindowMode(b *testing.B) {
+	a := New()
+	mon := winapi.Monitor{
+		Handle:     0x3001,
+		DeviceName: `\\.\DISPLAY1`,
+		Bounds:     image.Rect(0, 0, 1920, 1080),
+		DPI:        144,
+		Scale:      1.5,
+		Primary:    true,
+	}
+	disp := mygo.Display{
+		ID:          int64(mon.Handle),
+		Label:       mon.DeviceName,
+		Bounds:      mygo.Rectangle{X: 0, Y: 0, Width: 1280, Height: 720},
+		ScaleFactor: 1.5,
+		Primary:     true,
+	}
+	win := winapi.WindowInfo{
+		Handle:       0x7777,
+		Title:        "Bench Window",
+		Bounds:       image.Rect(150, 90, 1500, 900),
+		CornerRadius: 8,
+	}
+	sess := &overlaySession{app: a, windows: []winapi.WindowInfo{win}}
+	pane := newOverlayPane(sess, disp, winapi.MonitorCapture{Monitor: mon, Image: solidTestRGBA(64, 64, color.RGBA{A: 255})}, []winapi.WindowInfo{win})
+	pane.mouseInside = true
+	pane.refreshSnapStack(400, 300, 1280, 720)
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		pane.refreshSnapStack(400+float32(i%50), 300+float32(i%40), 1280, 720)
 	}
 }

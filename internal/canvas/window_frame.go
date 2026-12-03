@@ -23,9 +23,59 @@ func CleanWindowShadowPadding(scale float64) (padX, padTop, padBottom int) {
 	return int(math.Round(28 * scale)), int(math.Round(18 * scale)), int(math.Round(38 * scale))
 }
 
+// Precomputed LUT for 0.5*erfc(t) over t in [-3.5, 3.5] (outside that range
+// Gaussian coverage is < 0.000001 or > 0.999999). Eliminates per-pixel math.Erfc
+// while keeping smooth band-free 8-bit shadow gradients.
+const (
+	erfcLUTMin  = -3.5
+	erfcLUTMax  = 3.5
+	erfcLUTSize = 512
+	erfcLUTStep = (erfcLUTMax - erfcLUTMin) / float64(erfcLUTSize-1)
+	erfcInvStep = float64(erfcLUTSize-1) / (erfcLUTMax - erfcLUTMin)
+)
+
+var erfcLUT [erfcLUTSize]float64
+
+func init() {
+	for i := 0; i < erfcLUTSize; i++ {
+		t := erfcLUTMin + float64(i)*erfcLUTStep
+		erfcLUT[i] = 0.5 * math.Erfc(t)
+	}
+}
+
+func fastHalfErfc(t float64) float64 {
+	if t <= erfcLUTMin {
+		return 1.0
+	}
+	if t >= erfcLUTMax {
+		return 0.0
+	}
+	pos := (t - erfcLUTMin) * erfcInvStep
+	idx := int(pos)
+	if idx >= erfcLUTSize-1 {
+		return erfcLUT[erfcLUTSize-1]
+	}
+	frac := pos - float64(idx)
+	return erfcLUT[idx] + (erfcLUT[idx+1]-erfcLUT[idx])*frac
+}
+
+func windowRoundedSDF(px, py, cx, cy, hx, hy, r float64) float64 {
+	qx := math.Abs(px-cx) - (hx - r)
+	qy := math.Abs(py-cy) - (hy - r)
+	if qx > 0 && qy > 0 {
+		return math.Hypot(qx, qy) - r
+	}
+	if qx > qy {
+		return qx - r
+	}
+	return qy - r
+}
+
 // RenderCleanWindow masks src with anti-aliased rounded corners (stripping
 // background bleed behind Win11 rounded windows) and optionally composites a
 // restrained, macOS-style dual-layer drop shadow on a transparent RGBA canvas.
+// Uses a zero-scratch-buffer analytical Gaussian SDF shadow that skips the
+// entire opaque window interior.
 func RenderCleanWindow(src *image.RGBA, opts CleanWindowOptions) *image.RGBA {
 	if src == nil {
 		return nil
@@ -63,89 +113,118 @@ func RenderCleanWindow(src *image.RGBA, opts CleanWindowOptions) *image.RGBA {
 	padX, padTop, padBottom := CleanWindowShadowPadding(scale)
 	outW := w + padX*2
 	outH := h + padTop + padBottom
-
-	// Build single-channel rounded window silhouette mask at (padX, padTop).
-	baseMask := buildRoundedRectAlphaMask(outW, outH, padX, padTop, w, h, radius)
-
-	// Layer 1: tight contact shadow grounding the window edge.
-	r1 := max(2, int(math.Round(3.5*scale)))
-	offY1 := int(math.Round(2 * scale))
-	contactMask := shiftAlphaMaskY(baseMask, outW, outH, offY1)
-	boxBlurAlpha3Pass(contactMask, outW, outH, r1)
-
-	// Layer 2: broad directional ambient shadow for natural float.
-	r2 := max(4, int(math.Round(11.5*scale)))
-	offY2 := int(math.Round(10 * scale))
-	keyMask := shiftAlphaMaskY(baseMask, outW, outH, offY2)
-	boxBlurAlpha3Pass(keyMask, outW, outH, r2)
-
 	dst := image.NewRGBA(image.Rect(0, 0, outW, outH))
-	const (
-		contactAlpha = 0.14
-		keyAlpha     = 0.24
-	)
 
-	// Fill premultiplied black shadow (R=0, G=0, B=0, A=combined).
-	for i := 0; i < outW*outH; i++ {
-		a1 := float64(contactMask[i]) * contactAlpha
-		a2 := float64(keyMask[i]) * keyAlpha
-		// SrcOver: a1 + a2*(1 - a1/255)
+	hx := float64(w) * 0.5
+	hy := float64(h) * 0.5
+	cx := float64(padX) + hx
+	cy := float64(padTop) + hy
+
+	// Dual-layer macOS-inspired shadow parameters (contact + airy directional key).
+	const (
+		contactAlpha = 0.14 * 255.0
+		keyAlpha     = 0.24 * 255.0
+	)
+	cy1 := cy + 2.0*scale
+	invSig1 := 1.0 / (3.8 * scale * math.Sqrt2)
+	cy2 := cy + 10.0*scale
+	invSig2 := 1.0 / (12.5 * scale * math.Sqrt2)
+
+	// Slight effective radius expansion under broad blur keeps corners organic.
+	rKey := math.Min(maxR, radius+scale*1.5)
+
+	shadowAlphaAt := func(px, py float64) uint8 {
+		sdf1 := windowRoundedSDF(px, py, cx, cy1, hx, hy, radius)
+		a1 := fastHalfErfc(sdf1*invSig1) * contactAlpha
+		sdf2 := windowRoundedSDF(px, py, cx, cy2, hx, hy, rKey)
+		a2 := fastHalfErfc(sdf2*invSig2) * keyAlpha
 		comb := a1 + a2*(1.0-a1/255.0)
-		if comb > 0.5 {
-			if comb > 255 {
-				comb = 255
-			}
-			dst.Pix[i*4+3] = uint8(math.Round(comb))
+		if comb <= 0.5 {
+			return 0
+		}
+		if comb >= 255.0 {
+			return 255
+		}
+		return uint8(comb + 0.5)
+	}
+
+	rCeil := 0
+	if radius >= 0.5 {
+		rCeil = int(math.Ceil(radius)) + 2
+		if rCeil > w/2 {
+			rCeil = w / 2
+		}
+		if rCeil > h/2 {
+			rCeil = h / 2
 		}
 	}
 
-	// Composite rounded window foreground onto shadow canvas with crisp SrcOver.
-	srcOffX, srcOffY := src.Bounds().Min.X, src.Bounds().Min.Y
-	rCeil := int(math.Ceil(radius)) + 2
-	if rCeil > w/2 {
-		rCeil = w / 2
-	}
-	if rCeil > h/2 {
-		rCeil = h / 2
-	}
+	// Render scanlines: pure shadow in top/bottom margins, shadow + fast interior copy in window rows.
+	for y := 0; y < outH; y++ {
+		py := float64(y) + 0.5
+		dRow := y * dst.Stride
 
-	for y := 0; y < h; y++ {
-		sRow := (y)*src.Stride + (0)*4
-		dRow := (y+padTop)*dst.Stride + padX*4
-		inCornerY := radius >= 0.5 && (y < rCeil || y >= h-rCeil)
-
-		if !inCornerY {
-			// Fast path: interior horizontal scanlines are fully opaque across width.
-			copy(dst.Pix[dRow:dRow+w*4], src.Pix[sRow:sRow+w*4])
-			// Ensure alpha=255 for opaque window pixels if source had full alpha.
+		if y < padTop || y >= padTop+h {
+			for x := 0; x < outW; x++ {
+				if sa := shadowAlphaAt(float64(x)+0.5, py); sa > 0 {
+					dst.Pix[dRow+x*4+3] = sa
+				}
+			}
 			continue
 		}
 
-		for x := 0; x < w; x++ {
-			so := (y)*src.Stride + (x)*4
-			do := dRow + x*4
-			cov := 1.0
-			if x < rCeil || x >= w-rCeil {
-				cov = roundedCornerCoverage(x, y, w, h, radius)
+		// Left transparent shadow margin.
+		for x := 0; x < padX; x++ {
+			if sa := shadowAlphaAt(float64(x)+0.5, py); sa > 0 {
+				dst.Pix[dRow+x*4+3] = sa
 			}
+		}
+		// Right transparent shadow margin.
+		for x := padX + w; x < outW; x++ {
+			if sa := shadowAlphaAt(float64(x)+0.5, py); sa > 0 {
+				dst.Pix[dRow+x*4+3] = sa
+			}
+		}
+
+		// Window scanline.
+		sy := y - padTop
+		sRow := sy * src.Stride
+		inCornerY := rCeil > 0 && (sy < rCeil || sy >= h-rCeil)
+
+		if !inCornerY {
+			// Fast path: interior horizontal span copies straight over with zero shadow math.
+			copy(dst.Pix[dRow+padX*4:dRow+(padX+w)*4], src.Pix[sRow:sRow+w*4])
+			continue
+		}
+
+		// Corner rows: copy flat opaque middle span, blend only left & right rCeil corner pixels.
+		midStart := rCeil
+		midEnd := w - rCeil
+		if midEnd > midStart {
+			copy(
+				dst.Pix[dRow+(padX+midStart)*4:dRow+(padX+midEnd)*4],
+				src.Pix[sRow+midStart*4:sRow+midEnd*4],
+			)
+		}
+
+		blendCornerPixel := func(sx int) {
+			so := sRow + sx*4
+			do := dRow + (padX+sx)*4
+			cov := roundedCornerCoverage(sx, sy, w, h, radius)
+			if cov >= 1.0 {
+				copy(dst.Pix[do:do+4], src.Pix[so:so+4])
+				return
+			}
+			shA := shadowAlphaAt(float64(padX+sx)+0.5, py)
 			if cov <= 0 {
-				continue
+				dst.Pix[do+3] = shA
+				return
 			}
 			sr := float64(src.Pix[so+0]) * cov
 			sg := float64(src.Pix[so+1]) * cov
 			sb := float64(src.Pix[so+2]) * cov
 			sa := float64(src.Pix[so+3]) * cov
-
-			if sa >= 254.5 {
-				dst.Pix[do+0] = clampByteFloat(sr)
-				dst.Pix[do+1] = clampByteFloat(sg)
-				dst.Pix[do+2] = clampByteFloat(sb)
-				dst.Pix[do+3] = 255
-				continue
-			}
-			// Premultiplied SrcOver onto black shadow (dst RGB is 0).
-			da := float64(dst.Pix[do+3])
-			outA := sa + da*(1.0-sa/255.0)
+			outA := sa + float64(shA)*(1.0-sa/255.0)
 			if outA > 255 {
 				outA = 255
 			}
@@ -155,8 +234,13 @@ func RenderCleanWindow(src *image.RGBA, opts CleanWindowOptions) *image.RGBA {
 			dst.Pix[do+2] = min(aByte, clampByteFloat(sb))
 			dst.Pix[do+3] = aByte
 		}
-		_ = srcOffX
-		_ = srcOffY
+
+		for sx := 0; sx < rCeil; sx++ {
+			blendCornerPixel(sx)
+		}
+		for sx := w - rCeil; sx < w; sx++ {
+			blendCornerPixel(sx)
+		}
 	}
 
 	return dst
@@ -236,122 +320,6 @@ func applyRoundedRectMask(img *image.RGBA, radius float64) {
 	maskCorner(w-rCeil, 0, w, rCeil)
 	maskCorner(0, h-rCeil, rCeil, h)
 	maskCorner(w-rCeil, h-rCeil, w, h)
-}
-
-func buildRoundedRectAlphaMask(outW, outH, offX, offY, w, h int, radius float64) []uint8 {
-	mask := make([]uint8, outW*outH)
-	rCeil := int(math.Ceil(radius)) + 2
-	if rCeil > w/2 {
-		rCeil = w / 2
-	}
-	if rCeil > h/2 {
-		rCeil = h / 2
-	}
-	for y := 0; y < h; y++ {
-		dy := y + offY
-		if dy < 0 || dy >= outH {
-			continue
-		}
-		row := dy * outW
-		inCornerY := radius >= 0.5 && (y < rCeil || y >= h-rCeil)
-		if !inCornerY {
-			start := row + offX
-			for x := 0; x < w; x++ {
-				mask[start+x] = 255
-			}
-			continue
-		}
-		for x := 0; x < w; x++ {
-			cov := 1.0
-			if x < rCeil || x >= w-rCeil {
-				cov = roundedCornerCoverage(x, y, w, h, radius)
-			}
-			if cov > 0 {
-				mask[row+offX+x] = clampByteFloat(255.0 * cov)
-			}
-		}
-	}
-	return mask
-}
-
-func shiftAlphaMaskY(src []uint8, w, h, dy int) []uint8 {
-	dst := make([]uint8, w*h)
-	for y := 0; y < h; y++ {
-		sy := y - dy
-		if sy < 0 || sy >= h {
-			continue
-		}
-		copy(dst[y*w:(y+1)*w], src[sy*w:(sy+1)*w])
-	}
-	return dst
-}
-
-// boxBlurAlpha3Pass runs a 3-pass separable O(W*H) running-sum box blur on a
-// single-channel alpha plane, closely approximating a smooth Gaussian shadow.
-func boxBlurAlpha3Pass(buf []uint8, w, h, radius int) {
-	if radius <= 0 || w <= 1 || h <= 1 {
-		return
-	}
-	tmp := make([]uint8, w*h)
-	for pass := 0; pass < 3; pass++ {
-		boxBlurAlphaH(buf, tmp, w, h, radius)
-		boxBlurAlphaV(tmp, buf, w, h, radius)
-	}
-}
-
-func boxBlurAlphaH(src, dst []uint8, w, h, r int) {
-	win := 2*r + 1
-	half := win / 2
-	for y := 0; y < h; y++ {
-		row := y * w
-		sum := int(src[row]) * (r + 1)
-		for i := 1; i <= r; i++ {
-			ix := i
-			if ix >= w {
-				ix = w - 1
-			}
-			sum += int(src[row+ix])
-		}
-		for x := 0; x < w; x++ {
-			dst[row+x] = uint8((sum + half) / win)
-			remX := x - r
-			if remX < 0 {
-				remX = 0
-			}
-			addX := x + r + 1
-			if addX >= w {
-				addX = w - 1
-			}
-			sum += int(src[row+addX]) - int(src[row+remX])
-		}
-	}
-}
-
-func boxBlurAlphaV(src, dst []uint8, w, h, r int) {
-	win := 2*r + 1
-	half := win / 2
-	for x := 0; x < w; x++ {
-		sum := int(src[x]) * (r + 1)
-		for i := 1; i <= r; i++ {
-			iy := i
-			if iy >= h {
-				iy = h - 1
-			}
-			sum += int(src[iy*w+x])
-		}
-		for y := 0; y < h; y++ {
-			dst[y*w+x] = uint8((sum + half) / win)
-			remY := y - r
-			if remY < 0 {
-				remY = 0
-			}
-			addY := y + r + 1
-			if addY >= h {
-				addY = h - 1
-			}
-			sum += int(src[addY*w+x]) - int(src[remY*w+x])
-		}
-	}
 }
 
 func clampByteFloat(v float64) uint8 {

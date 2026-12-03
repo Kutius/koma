@@ -49,6 +49,27 @@ const (
 	ThemeModeDark   ThemeMode = "dark"
 )
 
+// WindowCaptureStyle controls how top-level rounded windows are exported when
+// captured via smart window snapping.
+type WindowCaptureStyle string
+
+const (
+	WindowCaptureRounded WindowCaptureStyle = "rounded" // transparent rounded corners, exact WxH (default)
+	WindowCaptureShadow  WindowCaptureStyle = "shadow"  // transparent rounded corners + natural drop shadow
+	WindowCaptureRect    WindowCaptureStyle = "rect"    // plain unmodified rectangle
+)
+
+func normalizeWindowCaptureStyle(s string) WindowCaptureStyle {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case string(WindowCaptureShadow):
+		return WindowCaptureShadow
+	case string(WindowCaptureRect):
+		return WindowCaptureRect
+	default:
+		return WindowCaptureRounded
+	}
+}
+
 func normalizeThemeMode(m string) ThemeMode {
 	switch strings.ToLower(strings.TrimSpace(m)) {
 	case "light":
@@ -85,10 +106,11 @@ type persistedSettings struct {
 	HotkeyDelay *string `json:"hotkey_delay,omitempty"`
 	HotkeyPin   *string `json:"hotkey_pin,omitempty"`
 	SaveDir        *string `json:"save_dir,omitempty"`
-	SaveFormat     *string `json:"save_format,omitempty"`
-	QuickSave      *bool   `json:"quick_save,omitempty"`
-	PersistHistory *bool   `json:"persist_history,omitempty"`
-	OCREngine      *string `json:"ocr_engine,omitempty"`
+	SaveFormat         *string `json:"save_format,omitempty"`
+	QuickSave          *bool   `json:"quick_save,omitempty"`
+	PersistHistory     *bool   `json:"persist_history,omitempty"`
+	WindowCaptureStyle *string `json:"window_capture_style,omitempty"`
+	OCREngine          *string `json:"ocr_engine,omitempty"`
 	RedactKeywords *string `json:"redact_keywords,omitempty"`
 }
 
@@ -168,6 +190,9 @@ func (a *App) LoadSettings() error {
 	if ps.PersistHistory != nil {
 		a.persistHistory = *ps.PersistHistory
 	}
+	if ps.WindowCaptureStyle != nil {
+		a.windowCaptureStyle = normalizeWindowCaptureStyle(*ps.WindowCaptureStyle)
+	}
 	if ps.OCREngine != nil {
 		a.ocrEngine = ocr.NormalizeEngine(*ps.OCREngine)
 	}
@@ -193,6 +218,7 @@ func (a *App) SaveSettings() error {
 	saveFmt := normalizeSaveFormat(a.saveFormat)
 	quickSave := a.quickSave
 	persistHistory := a.persistHistory
+	winCapStyle := string(normalizeWindowCaptureStyle(string(a.windowCaptureStyle)))
 	ocrEng := string(ocr.NormalizeEngine(string(a.ocrEngine)))
 	redactKw := a.redactKeywords
 	a.mu.Unlock()
@@ -213,9 +239,10 @@ func (a *App) SaveSettings() error {
 		HotkeyPin:      &hkPin,
 		SaveDir:        &saveDir,
 		SaveFormat:     &saveFmt,
-		QuickSave:      &quickSave,
-		PersistHistory: &persistHistory,
-		OCREngine:      &ocrEng,
+		QuickSave:          &quickSave,
+		PersistHistory:     &persistHistory,
+		WindowCaptureStyle: &winCapStyle,
+		OCREngine:          &ocrEng,
 		RedactKeywords: &redactKw,
 	}
 	data, err := json.MarshalIndent(ps, "", "  ")
@@ -266,6 +293,22 @@ func (a *App) OCRDataDir() string {
 		return filepath.Join(cfgDir, "Koma", "ocr")
 	}
 	return filepath.Join(".", "ocr")
+}
+
+// WindowCaptureStyle returns the preferred export style for snapped windows.
+func (a *App) WindowCaptureStyle() WindowCaptureStyle {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return normalizeWindowCaptureStyle(string(a.windowCaptureStyle))
+}
+
+// SetWindowCaptureStyle updates and persists the preferred export style for snapped windows.
+func (a *App) SetWindowCaptureStyle(style WindowCaptureStyle) {
+	style = normalizeWindowCaptureStyle(string(style))
+	a.mu.Lock()
+	a.windowCaptureStyle = style
+	a.mu.Unlock()
+	_ = a.SaveSettings()
 }
 
 // OCREngine returns the user's selected offline OCR engine.

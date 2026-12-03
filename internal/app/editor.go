@@ -121,10 +121,13 @@ type EditorState struct {
 	themeChoice            ThemeMode
 	themeChoiceSynced      ThemeMode
 	themeSelectOpen        bool
-	formatChoice           string
-	formatChoiceSynced     string
-	formatSelectOpen       bool
-	ocrEngineChoice        ocr.Engine
+	formatChoice            string
+	formatChoiceSynced      string
+	formatSelectOpen        bool
+	winStyleChoice          WindowCaptureStyle
+	winStyleSynced          WindowCaptureStyle
+	winStyleSelectOpen      bool
+	ocrEngineChoice         ocr.Engine
 	ocrEngineSynced        ocr.Engine
 	ocrEngineSelectOpen    bool
 	redactKeywordsInput    string
