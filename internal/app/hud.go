@@ -16,11 +16,12 @@ import (
 // toast window shown when Studio is closed to the tray so actions like color
 // picking, copying, quick-saving, and OCR always give crisp visual feedback.
 type globalToastHUD struct {
-	mu    sync.Mutex
-	app   *App
-	win   *mygo.Window
-	msg   string
-	timer *time.Timer
+	mu       sync.Mutex
+	app      *App
+	win      *mygo.Window
+	lastRect mygo.Rectangle
+	msg      string
+	timer    *time.Timer
 }
 
 func newGlobalToastHUD(a *App) *globalToastHUD {
@@ -37,9 +38,14 @@ func (h *globalToastHUD) Show(msg string) {
 		showDur = 2100 * time.Millisecond
 	)
 
+	work := displayWorkArea(activeDisplay())
+	x, y := toastHUDPosition(work, winW, winH)
+	targetRect := mygo.Rectangle{X: x, Y: y, Width: winW, Height: winH}
+
 	h.mu.Lock()
 	h.msg = msg
 	w := h.win
+	prevRect := h.lastRect
 	if h.timer != nil {
 		h.timer.Stop()
 	}
@@ -49,13 +55,17 @@ func (h *globalToastHUD) Show(msg string) {
 	h.mu.Unlock()
 
 	if w != nil {
+		if prevRect != targetRect {
+			h.mu.Lock()
+			if h.win == w {
+				h.lastRect = targetRect
+			}
+			h.mu.Unlock()
+			w.SetBounds(targetRect)
+		}
 		w.Update(func() {})
 		return
 	}
-
-	work := mygo.Screen.PrimaryDisplay().WorkArea
-	x := work.X + max(16, (work.Width-winW)/2)
-	y := work.Y + max(24, work.Height-winH-28)
 
 	nw := mygo.NewWindow(mygo.WindowOptions{
 		Title:             "Koma 提示",
@@ -91,6 +101,7 @@ func (h *globalToastHUD) Show(msg string) {
 
 	h.mu.Lock()
 	h.win = nw
+	h.lastRect = targetRect
 	h.mu.Unlock()
 	nw.ShowInactive()
 }
@@ -181,9 +192,8 @@ func (d *delayCountdownHUD) Show(seconds int, onCancel func()) {
 		return
 	}
 
-	work := mygo.Screen.PrimaryDisplay().WorkArea
-	x := work.X + max(16, work.Width-winW-24)
-	y := work.Y + 24
+	work := displayWorkArea(activeDisplay())
+	x, y := delayHUDPosition(work, winW, winH)
 
 	nw := mygo.NewWindow(mygo.WindowOptions{
 		Title:         "Koma 延时截屏",

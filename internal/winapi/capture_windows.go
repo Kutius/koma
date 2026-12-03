@@ -326,6 +326,31 @@ func CapturePrimaryMonitor() (*image.RGBA, Monitor, error) {
 	return img, Monitor{Bounds: b, Work: b, DPI: 96, Scale: 1, Primary: true, SDRWhiteNits: 80.0}, err
 }
 
+// CaptureActiveMonitor captures the display currently containing the mouse
+// cursor at full physical resolution (preserving automatic HDR tone mapping
+// when HDR is enabled on that display), falling back to the primary monitor if
+// cursor coordinates are unavailable.
+func CaptureActiveMonitor() (*image.RGBA, Monitor, error) {
+	mons := ListMonitors()
+	if len(mons) > 0 {
+		if px, py, ok := GetCursorPosPx(); ok {
+			if m, found := MonitorAtPoint(mons, image.Pt(px, py)); found {
+				mc, err := CaptureMonitor(m)
+				return mc.Image, m, err
+			}
+		}
+		for _, m := range mons {
+			if m.Primary {
+				mc, err := CaptureMonitor(m)
+				return mc.Image, m, err
+			}
+		}
+		mc, err := CaptureMonitor(mons[0])
+		return mc.Image, mons[0], err
+	}
+	return CapturePrimaryMonitor()
+}
+
 // TrimWorkingSet asks Windows to trim idle pages from the current process's
 // working set (SetProcessWorkingSetSize(-1, -1)). Call only when the app is
 // idle in the system tray with no open windows.

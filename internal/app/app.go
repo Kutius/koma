@@ -672,7 +672,8 @@ func (a *App) clearScrollSession(s *scrollSession) {
 	a.mu.Unlock()
 }
 
-// CaptureFullscreen grabs the primary monitor immediately and opens it in Studio.
+// CaptureFullscreen grabs the monitor currently under the cursor immediately
+// (preserving HDR tone mapping when enabled on that monitor) and opens it in Studio.
 func (a *App) CaptureFullscreen(hideEditorFirst bool) {
 	a.mu.Lock()
 	wasVisible := a.editorWin != nil && !a.editorHidden
@@ -686,7 +687,7 @@ func (a *App) CaptureFullscreen(hideEditorFirst bool) {
 		if hideEditorFirst && wasVisible {
 			sleepMs(190)
 		}
-		img, _, err := winapi.CapturePrimaryMonitor()
+		img, _, err := winapi.CaptureActiveMonitor()
 		if err != nil || img == nil {
 			a.ShowEditor()
 			return

@@ -433,14 +433,10 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, longMode bool) {
 		}
 
 		cur := mygo.Screen.CursorScreenPoint()
-		for _, p := range session.panes {
-			b := p.display.Bounds
-			if cur.X >= b.X && cur.X < b.X+b.Width && cur.Y >= b.Y && cur.Y < b.Y+b.Height {
-				session.hoverPane = p
-				if p.win != nil {
-					p.win.Focus()
-				}
-				break
+		if active := nearestOverlayPane(session.panes, cur); active != nil {
+			session.hoverPane = active
+			if active.win != nil {
+				active.win.Focus()
 			}
 		}
 	}()

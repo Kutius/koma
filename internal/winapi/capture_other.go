@@ -42,6 +42,9 @@ func CaptureAllMonitors() ([]MonitorCapture, error) { return nil, errors.New("un
 func CapturePrimaryMonitor() (*image.RGBA, Monitor, error) {
 	return nil, Monitor{}, errors.New("unsupported platform")
 }
+func CaptureActiveMonitor() (*image.RGBA, Monitor, error) {
+	return nil, Monitor{}, errors.New("unsupported platform")
+}
 func ListVisibleWindows() []WindowInfo { return nil }
 func TrimWorkingSet()                  {}
 

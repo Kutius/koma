@@ -337,9 +337,8 @@ func (a *App) openOCRWindow() *ocrResultWindow {
 		winW = 480
 		winH = 380
 	)
-	work := mygo.Screen.PrimaryDisplay().WorkArea
-	x := work.X + max(24, (work.Width-winW)/2)
-	y := work.Y + max(24, (work.Height-winH)/2)
+	work := displayWorkArea(activeDisplay())
+	x, y := centeredWindowPosition(work, winW, winH)
 
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:           "Koma · 文字识别",

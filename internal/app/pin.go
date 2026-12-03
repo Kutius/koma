@@ -57,37 +57,11 @@ func (a *App) OpenPinWithPNG(img *image.RGBA, pngBytes []byte, x, y int, scaleFa
 			return
 		}
 	}
-	if scaleFactor <= 0 {
-		scaleFactor = 1.0
-		if d := mygo.Screen.PrimaryDisplay(); d.ScaleFactor > 0 {
-			scaleFactor = d.ScaleFactor
-		}
-	}
-
 	iw, ih := img.Bounds().Dx(), img.Bounds().Dy()
-	dipW := math.Max(96, float64(iw)/scaleFactor)
-	dipH := math.Max(64, float64(ih)/scaleFactor)
 	imgAspect := float64(ih) / math.Max(1, float64(iw))
-	tallScroll := false
-
-	work := mygo.Screen.PrimaryDisplay().WorkArea
-	if work.Width > 0 && work.Height > 0 {
-		maxW := float64(work.Width) * 0.78
-		maxH := float64(work.Height) * 0.78
-		if ih > iw*2 && dipH > maxH {
-			// Tall long screenshots stay readable at width and scroll vertically inside the pin card.
-			tallScroll = true
-			if dipW > maxW*0.62 {
-				dipW = maxW * 0.62
-			}
-			dipW = math.Max(220, dipW)
-			dipH = maxH
-		} else {
-			fit := math.Min(1.0, math.Min(maxW/dipW, maxH/dipH))
-			dipW *= fit
-			dipH *= fit
-		}
-	}
+	hasPos := !(x == 0 && y == 0 && scaleFactor <= 0)
+	targetDisp := displayForPoint(x, y, hasPos)
+	place := computePinPlacement(iw, ih, x, y, hasPos, scaleFactor, targetDisp)
 
 	bmp, err := ui.DecodeBitmap(pngBytes)
 	if err != nil || bmp == nil {
@@ -98,20 +72,20 @@ func (a *App) OpenPinWithPNG(img *image.RGBA, pngBytes []byte, x, y int, scaleFa
 		app:        a,
 		pngBytes:   pngBytes,
 		bmp:        bmp,
-		baseW:      dipW,
-		baseH:      dipH,
+		baseW:      place.baseW,
+		baseH:      place.baseH,
 		imgAspect:  imgAspect,
-		tallScroll: tallScroll,
+		tallScroll: place.tallScroll,
 		scale:      1.0,
 		opacity:    1.0,
 	}
 
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:        "Koma 贴图",
-		X:            x,
-		Y:            y,
-		Width:        int(math.Round(dipW)),
-		Height:       int(math.Round(dipH)),
+		X:            place.x,
+		Y:            place.y,
+		Width:        place.winW,
+		Height:       place.winH,
 		Frameless:    true,
 		AlwaysOnTop:  true,
 		SkipTaskbar:  true,
