@@ -11,7 +11,7 @@
 - **Brand identity**:
   - Name: **Koma** (`app.koma.capture`, Go module `koma`).
   - Tagline: *Frame the moment, effortlessly.* / *一帧清光，恰如其分。*
-  - Palette: Tahoe Sapphire (`#007AFF` → `#2ED3FF` → `#383EE0`) paired with adaptive light/dark Liquid Glass materials.
+  - Palette: Electric Royal Cobalt (`#2667F5` / `#5B95FF` dark, `#1E62F0` / `#1A56DB` light) paired with Optical Monolith fluted-glass backdrops and adaptive light/dark Liquid Glass materials.
   - Export naming: `Koma_YYYYMMDD_HHMMSS.png`.
 - **Interaction model (QQ截图-style)**: Zero window switching for everyday captures — press `Ctrl+Shift+A` to freeze all monitors in place, auto-snap windows via DWM, annotate directly on the overlay with a floating double-tier toolbar, double-click selection (or `Enter`) to copy & dismiss, right-click to re-select or exit.
 - **Visual language (Apple Liquid Glass + Solar Icons)**:
