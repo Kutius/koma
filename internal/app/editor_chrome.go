@@ -229,7 +229,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			if appleIconBtn(c, tk, icons.OCR, "提取文字", "提取文字 (Shift+O)", e.liveOCR.Active) {
 				e.toggleLiveOCR()
 			}
-			if appleIconBtn(c, tk, icons.Pin, "贴图", "贴图到桌面 (Ctrl+P)", false) {
+			if appleIconBtn(c, tk, icons.Pin, "贴图", "贴图到桌面 (Ctrl+T)", false) {
 				e.pinComposite()
 			}
 			if appleIconBtn(c, tk, icons.Save, "保存", "保存 (Ctrl+S)", false) {

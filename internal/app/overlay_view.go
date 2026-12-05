@@ -67,6 +67,7 @@ func (p *overlayPane) view(c *ui.Context) {
 	p.lastViewW, p.lastViewH = viewW, viewH
 	p.drainPendingRedact()
 	p.drainPendingLiveOCR()
+	p.syncQRScan(viewW, viewH)
 	if !p.hasSelection && p.snapEnabled && p.mouseInside && p.snapPolicy == snapPolicyElement && p.session != nil && p.session.currentElemVersion() != p.lastElemVer {
 		p.refreshSnapStack(p.mouseX, p.mouseY, viewW, viewH)
 	}
@@ -160,6 +161,10 @@ func (p *overlayPane) view(c *ui.Context) {
 		}
 		if c.Shortcut(ui.Ctrl, ui.KeyS) {
 			p.commitSave(viewW, viewH)
+			return
+		}
+		if (c.Shortcut(ui.Ctrl, ui.KeyT) || c.Shortcut(ui.Ctrl, ui.KeyP)) && !c.FocusTakesText() {
+			p.commitPin(viewW, viewH)
 			return
 		}
 		if p.capture.HDR != nil && c.Shortcut(ui.Shift, ui.KeyS) && !c.FocusTakesText() {
@@ -1290,6 +1295,11 @@ func (p *overlayPane) view(c *ui.Context) {
 		// SIBLING layer above `surface`: Compact top-left window style chip (圆角 / 圆角+投影 / 直角)
 		if p.hasSelection && p.cleanWindowBadge && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Dragging && !p.textEditing {
 			p.renderCleanWindowCornerChip(c, viewW, viewH)
+		}
+
+		// SIBLING layer above `surface`: Silent zero-friction QR code action pill (only when a QR code is found)
+		if p.hasSelection && p.qrFound && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Active && !p.textEditing {
+			p.renderQRPill(c, viewW, viewH)
 		}
 
 		// SIBLING layer above `surface`: QQ-style Glasswork Liquid Glass Toolbar!

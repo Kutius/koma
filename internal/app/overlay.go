@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"koma/internal/canvas"
 	"koma/internal/glasswork"
 	"koma/internal/ocr"
+	"koma/internal/qr"
 	"koma/internal/redact"
 	"koma/internal/winapi"
 )
@@ -166,6 +168,16 @@ type overlayPane struct {
 	redactNotice  string
 	redactUntil   time.Time
 	liveOCR       liveTextState
+
+	// Silent background QR code detection state (scoped to current selection)
+	qrMu          sync.Mutex
+	qrGen         uint64
+	qrCancel      context.CancelFunc
+	qrScannedRect image.Rectangle
+	qrResult      qr.Result
+	qrFound       bool
+	qrPending     *pendingQROutcome
+	measuredQRW   float32
 
 	annotations []canvas.Annotation
 	undoStack   [][]canvas.Annotation
@@ -415,6 +427,7 @@ func (p *overlayPane) releaseBuffers() {
 	p.undoStack = nil
 	p.redoStack = nil
 	p.clearRedactCache()
+	p.resetQRState()
 }
 
 func (p *overlayPane) clearRedactCache() {
@@ -1171,6 +1184,7 @@ func (p *overlayPane) nudgeSelection(dxPx, dyPx int, resizeEnd, resizeStart bool
 	p.selX0, p.selY0, p.selX1, p.selY1 = x0, y0, x1, y1
 	p.effectDirty = true
 	p.clearRedactCache()
+	p.resetQRState()
 }
 
 func (p *overlayPane) activeColor() ui.Color {
@@ -1608,6 +1622,7 @@ func (p *overlayPane) resetSelection() {
 	p.nextCounter = 1
 	p.selEffectBmp = nil
 	p.clearRedactCache()
+	p.resetQRState()
 }
 
 func (p *overlayPane) setRedactNotice(msg string) {

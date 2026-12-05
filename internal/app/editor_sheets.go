@@ -172,7 +172,7 @@ func (e *EditorState) renderHelpSheet(c *ui.Context, tk appleTokens) {
 							settingsInsetDivider(c, tk)
 							appleHelpRow(c, tk, "W", "切换圆角 / 投影 / 直角")
 							settingsInsetDivider(c, tk)
-							appleHelpRow(c, tk, "Space / Shift+C / M", "吸附 / 取色 / 测距")
+							appleHelpRow(c, tk, "Space / C / Shift", "吸附 / 复制色号 / 切格式")
 						})
 					})
 					ui.Column(c).Grow(1).Gap(7).Children(func() {
@@ -192,7 +192,7 @@ func (e *EditorState) renderHelpSheet(c *ui.Context, tk appleTokens) {
 							settingsInsetDivider(c, tk)
 							appleHelpRow(c, tk, "Ctrl+Z / Ctrl+Y", "撤销 / 重做")
 							settingsInsetDivider(c, tk)
-							appleHelpRow(c, tk, "Ctrl+C / S / P", "复制 / 保存 / 贴图")
+							appleHelpRow(c, tk, "Ctrl+C / S / T", "复制 / 保存 / 贴图")
 							settingsInsetDivider(c, tk)
 							appleHelpRow(c, tk, "Ctrl+,", "打开设置")
 							settingsInsetDivider(c, tk)

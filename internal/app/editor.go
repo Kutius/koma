@@ -1263,7 +1263,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		e.app.OpenImageFromDisk()
 		return
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyP) {
+	if c.Shortcut(ui.Ctrl, ui.KeyT) || c.Shortcut(ui.Ctrl, ui.KeyP) {
 		e.pinComposite()
 		return
 	}
