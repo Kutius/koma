@@ -283,22 +283,32 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 		})
 
 		// High-Contrast Architectural Primary CTA (Machined Obsidian on Light / Luminous Ceramic Ivory on Dark)
+		homeCTABg := ui.Hex("#151517")
+		homeCTAFg := ui.Hex("#FFFFFF")
+		homeKeyBg := ui.RGBA(255, 255, 255, 0.14)
+		homeKeyBorder := ui.RGBA(255, 255, 255, 0.22)
+		if tk.dark {
+			homeCTABg = ui.Hex("#F4F3EE")
+			homeCTAFg = ui.Hex("#121214")
+			homeKeyBg = ui.RGBA(18, 18, 20, 0.10)
+			homeKeyBorder = ui.RGBA(18, 18, 20, 0.16)
+		}
 		primaryCTA := ui.Row(c.Key("home-primary-cta")).
 			Height(48).Padding(0, 18, 0, 20).Gap(10).
 			Radius(24).AlignItems(ui.Center).
 			Role(ui.RoleButton).Label("区域截图").
-			Material(glasswork.Tinted(tk.ctaBg)).
+			Material(glasswork.Tinted(homeCTABg)).
 			Cursor(ui.CursorPointer)
 		glasswork.ApplyLiquidButton(primaryCTA, glasswork.PrimaryButtonOpts())
 		primaryCTA.Children(func() {
-			ui.Icon(c, icons.CaptureArea.Active).Size(20, 20).TextColor(tk.ctaFg)
-			ui.Text(c, "区域截图").FontSize(15).FontWeight(600).LetterSpacing(-0.15).TextColor(tk.ctaFg).SingleLine()
+			ui.Icon(c, icons.CaptureArea.Active).Size(20, 20).TextColor(homeCTAFg)
+			ui.Text(c, "区域截图").FontSize(15).FontWeight(600).LetterSpacing(-0.15).TextColor(homeCTAFg).SingleLine()
 			if hkArea := e.app.Hotkey(HotkeyArea); hkArea != "" {
 				ui.Row(c).Height(22).Padding(0, 8, 0, 8).Radius(7).
-					Background(tk.ctaKeyBg).
-					Border(1, tk.ctaKeyBorder).
+					Background(homeKeyBg).
+					Border(1, homeKeyBorder).
 					AlignItems(ui.Center).Children(func() {
-					ui.Text(c, FormatHotkeyDisplay(hkArea)).FontSize(11).FontWeight(600).LetterSpacing(0.2).TextColor(tk.ctaFg.Alpha(0.92)).SingleLine()
+					ui.Text(c, FormatHotkeyDisplay(hkArea)).FontSize(11).FontWeight(600).LetterSpacing(0.2).TextColor(homeCTAFg.Alpha(0.92)).SingleLine()
 				})
 			}
 		})
@@ -409,13 +419,13 @@ func drawHomeOpticalReticle(pt *ui.Painter, r ui.Rect, dark bool) {
 	bracketCol := ui.RGBA(20, 19, 16, 0.18)
 	tickMajor := ui.RGBA(20, 19, 16, 0.22)
 	tickMinor := ui.RGBA(20, 19, 16, 0.095)
-	tallyCol := ui.Hex("#D9381E")
+	tallyCol := glasswork.KindLight.Inks().Accent
 	if dark {
 		ringCol = ui.RGBA(255, 255, 255, 0.065)
 		bracketCol = ui.RGBA(255, 255, 255, 0.22)
 		tickMajor = ui.RGBA(255, 255, 255, 0.26)
 		tickMinor = ui.RGBA(255, 255, 255, 0.11)
-		tallyCol = ui.Hex("#FF5E3A")
+		tallyCol = glasswork.KindDark.Inks().Accent
 	}
 
 	// Concentric precision optical aperture rings

@@ -62,7 +62,7 @@ func (p *overlayPane) view(c *ui.Context) {
 	if p.bmp == nil || p.capture.Image == nil {
 		return
 	}
-	c.SetTheme(ui.DarkTheme().WithAccent(ui.Hex("#FF5E3A")))
+	c.SetTheme(ui.DarkTheme().WithAccent(glasswork.KindDark.Inks().Accent))
 	viewW, viewH := c.Size()
 	p.lastViewW, p.lastViewH = viewW, viewH
 	p.drainPendingRedact()
@@ -1131,7 +1131,7 @@ func (p *overlayPane) view(c *ui.Context) {
 						path.LineTo(x0+dx*cr, y0)
 						path.QuadTo(x0, y0, x0, y0+dy*cr)
 						path.LineTo(x0, y0+dy*arm)
-						pt.StrokePath(&path, 4.2, ui.Hex("#FF5E3A").Alpha(0.36))
+						pt.StrokePath(&path, 4.2, glasswork.KindDark.Inks().Accent.Alpha(0.38))
 						pt.StrokePath(&path, 2.2, ui.Hex("#FFFFFF").Alpha(0.98))
 					}
 					drawBracket(bx0, by0, 1, 1)

@@ -1134,7 +1134,7 @@ func (s *scrollSession) testCompositeView(c *ui.Context) {
 }
 
 func drawScrollCaptureFrame(pt *ui.Painter, sel ui.Rect, state scrollStateKind) {
-	frameCol := ui.Hex("#0A84FF")
+	frameCol := glasswork.KindDark.Inks().Accent
 	switch state {
 	case scrollStateAuto:
 		frameCol = ui.Hex("#34C759")
@@ -1327,12 +1327,12 @@ func (s *scrollSession) renderControlBar(c *ui.Context, isAuto bool) {
 			Height(32).Padding(0, 14, 0, 11).Gap(5).Margin(0, 0, 0, 4).Shrink(0).
 			Radius(16).AlignItems(ui.Center).
 			Role(ui.RoleButton).Label("完成").
-			Material(glasswork.Tinted(ui.Hex("#F4F3EE"))).
+			Material(glasswork.Tinted(inks.CTABg)).
 			Cursor(ui.CursorPointer).Tooltip("完成并复制到剪贴板")
 		glasswork.ApplyLiquidButton(doneBtn, glasswork.PrimaryButtonOpts())
 		doneBtn.Children(func() {
-			ui.Icon(c, icons.Check.Idle).Size(17, 17).Shrink(0).TextColor(ui.Hex("#121214"))
-			ui.Text(c, "完成").FontSize(12.5).FontWeight(600).TextColor(ui.Hex("#121214")).SingleLine().Shrink(0)
+			ui.Icon(c, icons.Check.Idle).Size(17, 17).Shrink(0).TextColor(inks.CTAFg)
+			ui.Text(c, "完成").FontSize(12.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine().Shrink(0)
 		})
 		if doneBtn.Clicked() {
 			s.finishCopy()
@@ -1345,13 +1345,13 @@ func scrollStatusInfo(st scrollStateKind) (label string, dot ui.Color) {
 	case scrollStateAuto:
 		return "自动滚动中", ui.Hex("#34C759")
 	case scrollStateBottom:
-		return "已到达底部", ui.Hex("#0A84FF")
+		return "已到达底部", ui.Hex("#5B95FF")
 	case scrollStateTooFast:
 		return "请慢速滚动", ui.Hex("#FF9500")
 	case scrollStateMaxHeight:
 		return "已达最大高度", ui.Hex("#FF9500")
 	default:
-		return "滚动以拼接", ui.Hex("#0A84FF")
+		return "滚动以拼接", ui.Hex("#5B95FF")
 	}
 }
 

@@ -207,12 +207,12 @@ func drawWordRedactHint(pt *ui.Painter, r ui.Rect, wholeLine bool) {
 		rad = 3
 	}
 	if wholeLine {
-		pt.Fill(r, ui.Hex("#6366F1").Alpha(0.16), rad)
-		pt.StrokeDashed(r, ui.Hex("#818CF8").Alpha(0.88), rad, 1.4)
+		pt.Fill(r, ui.Hex("#5B95FF").Alpha(0.18), rad)
+		pt.StrokeDashed(r, ui.Hex("#8CB4FF").Alpha(0.92), rad, 1.4)
 		return
 	}
-	pt.Fill(r, ui.Hex("#0A84FF").Alpha(0.14), rad)
-	pt.StrokeDashed(r, ui.Hex("#0A84FF").Alpha(0.78), rad, 1.25)
+	pt.Fill(r, ui.Hex("#2667F5").Alpha(0.16), rad)
+	pt.StrokeDashed(r, ui.Hex("#5B95FF").Alpha(0.84), rad, 1.25)
 }
 
 // RecognizeTextFromImage runs offline OCR (PP-OCRv6 when selected & installed,
@@ -406,9 +406,9 @@ func (o *ocrResultWindow) copyAllAndClose() {
 func (o *ocrResultWindow) view(c *ui.Context) {
 	dark := o.app.IsDarkMode()
 	if dark {
-		c.SetTheme(ui.DarkTheme().WithAccent(ui.Hex("#FF5E3A")))
+		c.SetTheme(ui.DarkTheme().WithAccent(glasswork.KindDark.Inks().Accent))
 	} else {
-		c.SetTheme(ui.LightTheme().WithAccent(ui.Hex("#C42E16")))
+		c.SetTheme(ui.LightTheme().WithAccent(glasswork.KindLight.Inks().Accent))
 	}
 
 	if c.Shortcut(0, ui.KeyEscape) {
@@ -438,8 +438,6 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 	textSecondary := ui.Hex("#64635E")
 	fieldBg := ui.Hex("#FAF9F5")
 	secBtnBg := ui.Hex("#FAF9F5")
-	ctaBg := ui.Hex("#151517")
-	ctaFg := ui.Hex("#FFFFFF")
 	hairline := ui.RGBA(20, 19, 16, 0.09)
 	if dark {
 		kind = glasswork.KindDark
@@ -448,12 +446,12 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 		textSecondary = ui.Hex("#9E9D98")
 		fieldBg = ui.Hex("#18181A")
 		secBtnBg = ui.Hex("#222225")
-		ctaBg = ui.Hex("#F4F3EE")
-		ctaFg = ui.Hex("#121214")
 		hairline = ui.RGBA(255, 255, 255, 0.10)
 	}
 	c.Root().Background(cardBg)
 	inks := kind.Inks()
+	ctaBg := inks.CTABg
+	ctaFg := inks.CTAFg
 
 	// Make the whole card surface a native DragWindow handle so dragging from the
 	// top margin, header, side padding, or footer moves the popup smoothly.

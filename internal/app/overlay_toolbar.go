@@ -51,7 +51,7 @@ func (p *overlayPane) renderInlineTextEditor(c *ui.Context, viewW, viewH float32
 	wrap := ui.Row(c.Key("qq-inline-text-wrap")).
 		Absolute().Left(left).Top(top).MinWidth(164).MaxWidth(max(240, x1-left-4)).
 		Padding(4, 6, 4, 4).Gap(2).
-		Radius(8).Background(bgCol).Border(1.5, ui.Hex("#0A84FF")).
+		Radius(8).Background(bgCol).Border(1.5, glasswork.KindDark.Inks().Accent).
 		AlignItems(ui.Center).
 		Cursor(ui.CursorMove)
 
@@ -148,7 +148,7 @@ func (p *overlayPane) renderCleanWindowCornerChip(c *ui.Context, viewW, viewH fl
 	fg := ui.RGBA(255, 255, 255, 0.72)
 	if p.cleanWindow && p.cleanWindowShadow {
 		label = "圆角+投影"
-		fg = ui.Hex("#64D2FF")
+		fg = glasswork.KindDark.Inks().Accent
 	} else if p.cleanWindow {
 		label = "圆角"
 		fg = ui.Hex("#FFFFFF")
@@ -195,7 +195,7 @@ func (p *overlayPane) renderCleanWindowCornerChip(c *ui.Context, viewW, viewH fl
 		Cursor(ui.CursorPointer).
 		Tooltip("点击切换：圆角 / 圆角+投影 / 直角 (W)")
 	if chip.Hovered() {
-		chip.Border(1, ui.Hex("#0A84FF").Alpha(0.75))
+		chip.Border(1, glasswork.KindDark.Inks().Accent.Alpha(0.75))
 	}
 	glasswork.ApplyLiquidButton(chip, glasswork.CompactButtonOpts())
 	chip.Children(func() {
@@ -333,24 +333,18 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			p.session.closeAll()
 		}
 
-		// High-Contrast Architectural Commit CTA ("完成"):
-		// Ceramic Ivory on dark glass bar, Machined Obsidian on light glass bar.
-		doneBg := ui.Hex("#151517")
-		doneFg := ui.Hex("#FFFFFF")
-		if barSurf.Kind == glasswork.KindDark {
-			doneBg = ui.Hex("#F4F3EE")
-			doneFg = ui.Hex("#121214")
-		}
+		// Unified Mint-Jade Primary Commit CTA ("完成"):
+		// Always derives from barSurf.Kind.Inks() so overlay matches Home, Studio, Settings & OCR.
 		doneBtn := ui.Row(c.Key("qq-done-btn")).
 			Height(32).Padding(0, 14, 0, 11).Gap(5).Margin(0, 0, 0, 4).
 			Radius(16).AlignItems(ui.Center).
 			Role(ui.RoleButton).Label("完成").
-			Material(glasswork.Tinted(doneBg)).
+			Material(glasswork.Tinted(inks.CTABg)).
 			Cursor(ui.CursorPointer).Tooltip("完成并复制到剪贴板 (Enter / 双击选区)")
 		glasswork.ApplyLiquidButton(doneBtn, glasswork.PrimaryButtonOpts())
 		doneBtn.Children(func() {
-			ui.Icon(c, icons.Check.Idle).Size(17, 17).TextColor(doneFg).Shrink(0)
-			ui.Text(c, "完成").FontSize(12.5).FontWeight(600).TextColor(doneFg).SingleLine().Shrink(0)
+			ui.Icon(c, icons.Check.Idle).Size(17, 17).TextColor(inks.CTAFg).Shrink(0)
+			ui.Text(c, "完成").FontSize(12.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine().Shrink(0)
 		})
 		if doneBtn.Clicked() {
 			p.commitCopy(viewW, viewH)

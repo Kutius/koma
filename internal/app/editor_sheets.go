@@ -882,7 +882,7 @@ func (e *EditorState) renderLiquidSwitchRowTip(c *ui.Context, tk appleTokens, ke
 		target = 1
 	}
 	prog := sw.AnimateTo("switch-prog", target, glasswork.SpringSlide)
-	trackOn := tk.accent
+	trackOn := tk.ctaBg
 	trackOff := ui.RGBA(0, 0, 0, 0.16)
 	if tk.dark {
 		trackOff = ui.RGBA(255, 255, 255, 0.18)

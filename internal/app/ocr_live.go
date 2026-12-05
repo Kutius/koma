@@ -852,11 +852,11 @@ func (s *liveTextState) Draw(pt *ui.Painter, regionDip ui.Rect, ox, oy, sx, sy f
 	//    When a selection is active, unselected highlights recede gently so the
 	//    selected span commands immediate visual hierarchy (Apple "Dim to Focus").
 	hasSel := s.HasSelection()
-	idleTint := ui.Hex("#007AFF")
-	shimmerTint := ui.Hex("#64D2FF")
+	idleTint := ui.Hex("#1E62F0")
+	shimmerTint := ui.Hex("#5B95FF")
 	baseAlpha := float32(0.17)
 	if s.DarkBg {
-		idleTint = ui.Hex("#E0F2FE")
+		idleTint = ui.Hex("#DBEAFE")
 		shimmerTint = ui.Hex("#FFFFFF")
 		baseAlpha = 0.20
 	}
@@ -914,9 +914,9 @@ func (s *liveTextState) Draw(pt *ui.Painter, regionDip ui.Rect, ox, oy, sx, sy f
 			hr := toDip(rc, 2.5, 1.5)
 			rad := clamp32(min(hr.W, hr.H)*0.24, 3.0, 5.5)
 			if s.DarkBg {
-				pt.Fill(hr, ui.Hex("#38BDF8").Alpha(0.28), rad)
+				pt.Fill(hr, ui.Hex("#5B95FF").Alpha(0.28), rad)
 			} else {
-				pt.Fill(hr, ui.Hex("#007AFF").Alpha(0.24), rad)
+				pt.Fill(hr, ui.Hex("#1E62F0").Alpha(0.24), rad)
 			}
 		}
 	}
@@ -927,14 +927,14 @@ func (s *liveTextState) Draw(pt *ui.Painter, regionDip ui.Rect, ox, oy, sx, sy f
 	//    unmistakably against light, dark, and saturated backgrounds alike.
 	selRects := s.selectionPixelRects()
 	if len(selRects) > 0 {
-		selFill := ui.Hex("#007AFF").Alpha(0.32)
-		selGlow := ui.Hex("#007AFF").Alpha(0.32)
-		selRim := ui.Hex("#0066E6").Alpha(0.95)
+		selFill := ui.Hex("#1E62F0").Alpha(0.30)
+		selGlow := ui.Hex("#1E62F0").Alpha(0.30)
+		selRim := ui.Hex("#1A56DB").Alpha(0.95)
 		selOuter := ui.RGBA(255, 255, 255, 0.72)
 		if s.DarkBg {
-			selFill = ui.Hex("#0EA5E9").Alpha(0.36)
-			selGlow = ui.Hex("#38BDF8").Alpha(0.45)
-			selRim = ui.Hex("#7DD3FC").Alpha(0.96)
+			selFill = ui.Hex("#2667F5").Alpha(0.36)
+			selGlow = ui.Hex("#5B95FF").Alpha(0.45)
+			selRim = ui.Hex("#8CB4FF").Alpha(0.96)
 			selOuter = ui.RGBA(0, 0, 0, 0.42)
 		}
 		// Skip per-line blurred shadow passes during active drag or large multi-line
@@ -961,9 +961,9 @@ func (s *liveTextState) drawScanningAura(pt *ui.Painter, regionDip ui.Rect, redu
 		return
 	}
 
-	sapphire := ui.Hex("#0A84FF")
-	sky := ui.Hex("#64D2FF")
-	iris := ui.Hex("#A78BFA")
+	sapphire := ui.Hex("#2667F5")
+	sky := ui.Hex("#5B95FF")
+	iris := ui.Hex("#818CF8")
 	pearl := ui.Hex("#FFFFFF")
 
 	veilAlpha := float32(0.035)
@@ -1395,12 +1395,12 @@ func renderLiveOCRSubControls(
 			Height(26).Padding(0, 11, 0, 9).Gap(5).Radius(13).
 			AlignItems(ui.Center).Shrink(0).
 			Role(ui.RoleButton).Label(copyLabel).
-			Material(glasswork.Tinted(ui.Hex("#0A84FF"))).
+			Material(glasswork.Tinted(inks.CTABg)).
 			Cursor(ui.CursorPointer).Tooltip(copyTip)
 		glasswork.ApplyLiquidButton(copyBtn, glasswork.PrimaryButtonOpts())
 		copyBtn.Children(func() {
-			ui.Icon(c, icons.Copy.Idle).Size(14, 14).TextColor(ui.Hex("#FFFFFF")).Shrink(0)
-			ui.Text(c, copyLabel).FontSize(11.5).FontWeight(600).TextColor(ui.Hex("#FFFFFF")).SingleLine().Shrink(0)
+			ui.Icon(c, icons.Copy.Idle).Size(14, 14).TextColor(inks.CTAFg).Shrink(0)
+			ui.Text(c, copyLabel).FontSize(11.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine().Shrink(0)
 		})
 		if copyBtn.Clicked() {
 			cb.OnCopy()
@@ -1473,12 +1473,12 @@ func renderLiveOCRQuickCopyPill(
 			Height(26).Padding(0, 10, 0, 8).Gap(4).Radius(13).
 			AlignItems(ui.Center).Shrink(0).
 			Role(ui.RoleButton).Label("复制文字").
-			Material(glasswork.Tinted(ui.Hex("#0A84FF"))).
+			Material(glasswork.Tinted(inks.CTABg)).
 			Cursor(ui.CursorPointer).Tooltip(copyTip)
 		glasswork.ApplyLiquidButton(copyBtn, glasswork.PrimaryButtonOpts())
 		copyBtn.Children(func() {
-			ui.Icon(c, icons.Copy.Idle).Size(13.5, 13.5).TextColor(ui.Hex("#FFFFFF")).Shrink(0)
-			ui.Text(c, "复制").FontSize(11.5).FontWeight(600).TextColor(ui.Hex("#FFFFFF")).SingleLine().Shrink(0)
+			ui.Icon(c, icons.Copy.Idle).Size(13.5, 13.5).TextColor(inks.CTAFg).Shrink(0)
+			ui.Text(c, "复制").FontSize(11.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine().Shrink(0)
 		})
 		if copyBtn.Clicked() && onCopy != nil {
 			onCopy()

@@ -43,13 +43,15 @@ type InkColors struct {
 	Accent       ui.Color // High-contrast active/emphasis ink (never white)
 	AccentFill   ui.Color // Soft translucent active pill fill
 	AccentBorder ui.Color // Subtle optical hairline around active pill
+	CTABg        ui.Color // Unified primary CTA glass fill
+	CTAFg        ui.Color // High-contrast ink on primary CTA
 	Danger       ui.Color // High-contrast destructive hover ink
 	DangerFill   ui.Color // Soft translucent destructive hover fill
 }
 
-// Inks returns the high-contrast ink tokens defined in Glasswork's glass.css,
-// paired with WCAG-verified Tahoe Sapphire accent & coral danger inks so active
-// icons never rely on white glyphs over translucent glass.
+// Inks returns Koma's unified Optical Monolith ink palette with a single lively
+// Electric Cobalt signature accent (#5B95FF / #2667F5 dark, #1A56DB / #1E62F0 light,
+// WCAG AA verified) — deep, jewel-like royal cobalt with zero pale-cyan wash.
 func (k Kind) Inks() InkColors {
 	if k == KindDark {
 		return InkColors{
@@ -58,9 +60,11 @@ func (k Kind) Inks() InkColors {
 			Hover:        ui.RGBA(255, 255, 255, 0.09),
 			Active:       ui.RGBA(255, 255, 255, 0.15),
 			Hairline:     ui.RGBA(255, 255, 255, 0.11),
-			Accent:       ui.Hex("#FF5E3A"),
-			AccentFill:   ui.Hex("#FF5533").Alpha(0.18),
-			AccentBorder: ui.Hex("#FF5E3A").Alpha(0.40),
+			Accent:       ui.Hex("#5B95FF"),
+			AccentFill:   ui.Hex("#2667F5").Alpha(0.24),
+			AccentBorder: ui.Hex("#5B95FF").Alpha(0.46),
+			CTABg:        ui.Hex("#2667F5"),
+			CTAFg:        ui.Hex("#FFFFFF"),
 			Danger:       ui.Hex("#FF6961"),
 			DangerFill:   ui.Hex("#FF453A").Alpha(0.18),
 		}
@@ -71,11 +75,13 @@ func (k Kind) Inks() InkColors {
 		Hover:        ui.RGBA(20, 19, 16, 0.055),
 		Active:       ui.RGBA(20, 19, 16, 0.095),
 		Hairline:     ui.RGBA(20, 19, 16, 0.095),
-		Accent:       ui.Hex("#C42E16"),
-		AccentFill:   ui.Hex("#D9381E").Alpha(0.11),
-		AccentBorder: ui.Hex("#C42E16").Alpha(0.30),
-		Danger:       ui.Hex("#C42E16"),
-		DangerFill:   ui.Hex("#D9381E").Alpha(0.12),
+		Accent:       ui.Hex("#1A56DB"),
+		AccentFill:   ui.Hex("#1E62F0").Alpha(0.12),
+		AccentBorder: ui.Hex("#1A56DB").Alpha(0.32),
+		CTABg:        ui.Hex("#1E62F0"),
+		CTAFg:        ui.Hex("#FFFFFF"),
+		Danger:       ui.Hex("#D70015"),
+		DangerFill:   ui.Hex("#FF3B30").Alpha(0.12),
 	}
 }
 

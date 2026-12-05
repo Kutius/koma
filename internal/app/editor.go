@@ -1052,11 +1052,11 @@ func (e *EditorState) tokens() appleTokens {
 			textPrimary:   ui.Hex("#F4F3EF"),
 			textSecondary: ui.Hex("#9E9D98"),
 			textTertiary:  ui.Hex("#6F6E6A"),
-			accent:        ui.Hex("#FF5E3A"),
-			ctaBg:         ui.Hex("#F4F3EE"),
-			ctaFg:         ui.Hex("#121214"),
-			ctaKeyBg:      ui.RGBA(18, 18, 20, 0.10),
-			ctaKeyBorder:  ui.RGBA(18, 18, 20, 0.16),
+			accent:        inks.Accent,
+			ctaBg:         inks.CTABg,
+			ctaFg:         inks.CTAFg,
+			ctaKeyBg:      ui.RGBA(255, 255, 255, 0.18),
+			ctaKeyBorder:  ui.RGBA(255, 255, 255, 0.28),
 			hoverFill:     ui.RGBA(255, 255, 255, 0.095),
 			hairline:      ui.RGBA(255, 255, 255, 0.12),
 			cardBg:        ui.Hex("#171921"),
@@ -1079,11 +1079,11 @@ func (e *EditorState) tokens() appleTokens {
 		textPrimary:   ui.Hex("#141413"),
 		textSecondary: ui.Hex("#64635E"),
 		textTertiary:  ui.Hex("#8C8A83"),
-		accent:        ui.Hex("#C42E16"),
-		ctaBg:         ui.Hex("#151517"),
-		ctaFg:         ui.Hex("#FFFFFF"),
-		ctaKeyBg:      ui.RGBA(255, 255, 255, 0.14),
-		ctaKeyBorder:  ui.RGBA(255, 255, 255, 0.22),
+		accent:        inks.Accent,
+		ctaBg:         inks.CTABg,
+		ctaFg:         inks.CTAFg,
+		ctaKeyBg:      ui.RGBA(255, 255, 255, 0.18),
+		ctaKeyBorder:  ui.RGBA(255, 255, 255, 0.28),
 		hoverFill:     ui.RGBA(20, 19, 16, 0.055),
 		hairline:      ui.RGBA(20, 19, 16, 0.09),
 		cardBg:        ui.Hex("#FFFFFF"),
@@ -1096,9 +1096,9 @@ func (e *EditorState) tokens() appleTokens {
 // View renders the full-bleed canvas with floating Glasswork liquid glass chrome.
 func (e *EditorState) View(c *ui.Context) {
 	if e.app.IsDarkMode() {
-		c.SetTheme(ui.DarkTheme().WithAccent(ui.Hex("#FF5E3A")))
+		c.SetTheme(ui.DarkTheme().WithAccent(glasswork.KindDark.Inks().CTABg))
 	} else {
-		c.SetTheme(ui.LightTheme().WithAccent(ui.Hex("#C42E16")))
+		c.SetTheme(ui.LightTheme().WithAccent(glasswork.KindLight.Inks().CTABg))
 	}
 	tk := e.tokens()
 	e.drainPendingRedact()

@@ -556,9 +556,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		if isObsidianCTA {
 			rimScale = RimStrength * 0.56
 		}
-		if isCeramicCTA {
+		if isCeramicCTA || (isTintedCTA && tintLuma > 0.48) {
 			outerHair := smoothstep(-devPxU*1.0-aa, -devPxU*0.12, dist)
-			glass = mix(glass, vec3(0.08, 0.08, 0.07), outerHair*0.12)
+			glass = mix(glass, vec3(0.04, 0.09, 0.07), outerHair*0.15)
 		}
 		rimAdd := rimLine*(studio+cursorSpot)*rimScale + fresnel*(0.06+right*0.05+cornerCurv*0.07)
 		rimTint := vec3(1.0)
@@ -930,7 +930,7 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 		if s.Preset == PresetTinted {
 			zTint = s.Tint
 			if zTint.A == 0 {
-				zTint = ui.Hex("#007AFF")
+				zTint = ui.Hex("#2667F5")
 			}
 			zIsDark = 1.0
 			zAlpha = 0.94
@@ -1060,7 +1060,7 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 		mode = 2.0
 		tintRGB = s.Tint
 		if tintRGB.A == 0 {
-			tintRGB = ui.Hex("#007AFF")
+			tintRGB = ui.Hex("#2667F5")
 		}
 		frost = 0.0
 		refract = 20.0

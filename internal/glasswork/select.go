@@ -285,9 +285,9 @@ func Select[T comparable](c *ui.Context, props SelectProps[T]) bool {
 	}
 	accent := props.Accent
 	if accent.A == 0 {
-		accent = ui.Hex("#C42E16")
+		accent = ui.Hex("#1A56DB")
 		if props.Kind == KindDark {
-			accent = ui.Hex("#FF5E3A")
+			accent = ui.Hex("#5B95FF")
 		}
 	}
 	inks := props.Kind.Inks()

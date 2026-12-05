@@ -345,20 +345,49 @@ func TestPreSelectionLoupeShiftFormatHint(t *testing.T) {
 	if dumpDir != "" {
 		aDark := New()
 		aDark.SetThemeMode(ThemeModeDark)
-		ed := NewEditorState(aDark)
-		ttHome := ui.NewTesterWith(ed.View, 1220, 780, opts)
-		dump("v5_home_dark.png", ttHome.Image())
+		edDark := NewEditorState(aDark)
+		ttHomeDark := ui.NewTesterWith(edDark.View, 1220, 780, opts)
+		dump("v6_home_dark.png", ttHomeDark.Image())
 
-		ed.OpenSettings()
-		ttSet := ui.NewTesterWith(ed.View, 1220, 780, opts)
-		dump("v5_settings_dark.png", ttSet.Image())
-		ed.CloseSettings()
+		edDark.OpenSettings()
+		ttSetDark := ui.NewTesterWith(edDark.View, 1220, 780, opts)
+		dump("v6_settings_dark.png", ttSetDark.Image())
+		edDark.CloseSettings()
 
-		ed.LoadImage(sample, "暗色看片台")
-		ed.AddDemoAnnotations()
-		ed.tool = canvas.ToolMeasure
-		ttStudio := ui.NewTesterWith(ed.View, 1220, 780, opts)
-		dump("v5_studio_dark.png", ttStudio.Image())
+		edDark.LoadImage(sample, "暗色看片台")
+		edDark.AddDemoAnnotations()
+		edDark.tool = canvas.ToolMeasure
+		ttStudioDark := ui.NewTesterWith(edDark.View, 1220, 780, opts)
+		dump("v6_studio_dark.png", ttStudioDark.Image())
+
+		aLight := New()
+		aLight.SetThemeMode(ThemeModeLight)
+		edLight := NewEditorState(aLight)
+		ttHomeLight := ui.NewTesterWith(edLight.View, 1220, 780, opts)
+		dump("v6_home_light.png", ttHomeLight.Image())
+
+		edLight.OpenSettings()
+		ttSetLight := ui.NewTesterWith(edLight.View, 1220, 780, opts)
+		dump("v6_settings_light.png", ttSetLight.Image())
+		edLight.CloseSettings()
+
+		ov := NewTestOverlayView(aDark, sample, canvas.ToolArrow)
+		ttOv := ui.NewTesterWith(ov.View, w, h, opts)
+		dump("v6_overlay_dark.png", ttOv.Image())
+
+		ov.ApplyLiveOCRResultForTest(winapi.OCRResult{
+			Text:  "P99 LATENCY\n14.2 ms",
+			Lines: []string{"P99 LATENCY", "14.2 ms"},
+			Words: []winapi.OCRWord{
+				{Text: "P99", Rect: image.Rect(120, 30, 145, 44)},
+				{Text: "LATENCY", Rect: image.Rect(149, 30, 204, 44)},
+				{Text: "14.2", Rect: image.Rect(120, 54, 178, 82)},
+				{Text: "ms", Rect: image.Rect(184, 54, 224, 82)},
+			},
+		})
+		ttOCR := ui.NewTesterWith(ov.View, w, h, opts)
+		ttOCR.Key(ui.Ctrl, ui.KeyA)
+		dump("v6_overlay_live_ocr.png", ttOCR.Image())
 	}
 }
 

@@ -418,18 +418,18 @@ func evalKomaIconSample(u, v, sizePx float64) (r, g, b, a float64) {
 		lr := 0.030
 		lg := 0.036
 		lb := 0.052
-		// Upper-left multi-coated sapphire-ice lens anti-reflective reflection
+		// Upper-left multi-coated electric royal-cobalt lens anti-reflective reflection
 		dCoat1 := math.Hypot(u+0.13, v+0.14)
 		coat1 := math.Exp(-dCoat1 * dCoat1 * 24.0)
-		lr += 0.14 * coat1
-		lg += 0.38 * coat1
-		lb += 0.72 * coat1
-		// Lower-right subtle warm-emerald optical coating reflection
+		lr += 0.16 * coat1
+		lg += 0.42 * coat1
+		lb += 0.98 * coat1
+		// Lower-right subtle deep sapphire-indigo optical coating reflection
 		dCoat2 := math.Hypot(u-0.14, v-0.15)
 		coat2 := math.Exp(-dCoat2 * dCoat2 * 26.0)
-		lr += 0.06 * coat2
-		lg += 0.34 * coat2
-		lb += 0.28 * coat2
+		lr += 0.14 * coat2
+		lg += 0.24 * coat2
+		lb += 0.72 * coat2
 
 		r = lerp(r, lr, lensMask*0.96)
 		g = lerp(g, lg, lensMask*0.96)
@@ -476,15 +476,15 @@ func evalKomaIconSample(u, v, sizePx float64) (r, g, b, a float64) {
 	g = lerp(g, brTone*0.995, bracketMask*0.98)
 	b = lerp(b, brTone*0.985, bracketMask*0.98)
 
-	// 5. Iconic Leica / Braun Vermilion Precision Tally Jewel Dot (top-right housing shoulder)
+	// 5. Iconic Koma Electric Royal-Cobalt Optical Ready Jewel Dot (top-right housing shoulder)
 	dotDist := math.Hypot(u-0.635, v+0.635)
 	dotMask := 1.0 - smoothstep(-aa, aa, dotDist-0.072)
 	if dotMask > 0.001 {
-		// Luminous precision enamel red-orange dot with subtle spherical top catchlight
+		// Rich electric royal-cobalt optical jewel (#3B7BFF) with subtle top catchlight
 		dotTop := clamp01(1.0 - (v+0.635)/0.08)
-		dr := lerp(0.86, 1.00, dotTop*0.55)
-		dg := lerp(0.18, 0.36, dotTop*0.55)
-		db := lerp(0.10, 0.22, dotTop*0.55)
+		dr := lerp(0.16, 0.44, dotTop*0.55)
+		dg := lerp(0.42, 0.68, dotTop*0.55)
+		db := lerp(0.96, 1.00, dotTop*0.55)
 		r = lerp(r, dr, dotMask)
 		g = lerp(g, dg, dotMask)
 		b = lerp(b, db, dotMask)

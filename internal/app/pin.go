@@ -572,7 +572,7 @@ func (p *PinWindow) view(c *ui.Context) {
 			}
 			rimCol := ui.RGBA(0, 0, 0, 0.28)
 			if hovered {
-				rimCol = ui.Hex("#0A84FF").Alpha(0.92)
+				rimCol = glasswork.KindDark.Inks().Accent.Alpha(0.92)
 			}
 			pt.Stroke(r, rimCol, 11, 1.5)
 			pt.Stroke(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, ui.RGBA(255, 255, 255, 0.26), 10, 1)
