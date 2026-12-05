@@ -98,6 +98,7 @@ koma/
     │   ├── window_frame.go       # Anti-aliased rounded window alpha mask & analytical Gaussian drop shadow compositor
     │   └── render_test.go        # Composite & PNG encoding tests
     ├── ocr/                      # Offline OCR engine selector, shared reading-line layout, and on-demand PP-OCRv6 ONNX Runtime engine
+    ├── qr/                       # Zero-dependency pure-Go offline QR decoder (piglig/go-qr/v2) with quiet-zone fallback & safe URL validation
     ├── redact/                   # Offline smart redaction (regex/keyword detection, token refinement)
     ├── stitch/
     │   ├── stitcher.go           # Zero-alloc incremental vertical long-screenshot stitcher (sticky header/footer/sidebar/scrollbar resilience, 16,000px cap)
