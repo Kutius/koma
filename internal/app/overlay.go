@@ -1215,11 +1215,15 @@ func (p *overlayPane) dipRectToPx(r ui.Rect, viewW, viewH float32) image.Rectang
 }
 
 // adaptGlassForRect runs Glasswork's 5x3 adapt.js sampler on the frozen desktop
-// region directly behind a floating surface, picking Light or Dark crystal glass
-// with WCAG 4.5:1 ink legibility!
+// region directly behind a floating surface (accounting for the 42% dark veil
+// outside the selection), picking Light or Dark crystal glass with WCAG 4.5:1 ink legibility!
 func (p *overlayPane) adaptGlassForRect(r ui.Rect, viewW, viewH float32, prev *glasswork.Kind, hasPrev *bool) (glasswork.Surface, glasswork.InkColors) {
 	pxBox := p.dipRectToPx(r, viewW, viewH)
-	samp, ok := glasswork.SampleRegion(p.capture.Image, pxBox)
+	var clearRect image.Rectangle
+	if p.hasSelection || p.dragMode == dragCreate {
+		clearRect = p.selectionPxRect(viewW, viewH)
+	}
+	samp, ok := glasswork.SampleRegionWithVeil(p.capture.Image, pxBox, clearRect, 0.42)
 	if !ok {
 		return glasswork.Dark(), glasswork.KindDark.Inks()
 	}

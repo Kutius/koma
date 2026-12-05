@@ -93,6 +93,14 @@ var (
 // SampleRegion samples a 5x3 grid under box on img, dropping the 2 darkest and
 // 2 brightest points, mirroring Glasswork's adapt.js sampler().
 func SampleRegion(img *image.RGBA, box image.Rectangle) (Sample, bool) {
+	return SampleRegionWithVeil(img, box, image.Rectangle{}, 0)
+}
+
+// SampleRegionWithVeil samples a 5x3 grid under box on img while accounting for
+// a dark overlay veil (opacity veilAlpha, e.g. 0.42) painted everywhere outside
+// clearRect. That way floating toolbars outside the active capture selection
+// adapt to the actual dimmed backdrop luminance instead of the undimmed screen.
+func SampleRegionWithVeil(img *image.RGBA, box, clearRect image.Rectangle, veilAlpha float64) (Sample, bool) {
 	if img == nil {
 		return Sample{}, false
 	}
@@ -101,6 +109,8 @@ func SampleRegion(img *image.RGBA, box image.Rectangle) (Sample, bool) {
 	if w <= 0 || h <= 0 || box.Dx() <= 0 || box.Dy() <= 0 {
 		return Sample{}, false
 	}
+	dimFactor := 1.0 - clampF(veilAlpha, 0, 1)
+	hasClear := !clearRect.Empty()
 	type pt struct {
 		rgb [3]float64
 		lum float64
@@ -112,6 +122,11 @@ func SampleRegion(img *image.RGBA, box image.Rectangle) (Sample, bool) {
 			py := clampInt(int(math.Round(float64(box.Min.Y)+float64(box.Dy())*fy)), 0, h-1)
 			off := py*img.Stride + px*4
 			rgb := [3]float64{float64(img.Pix[off]), float64(img.Pix[off+1]), float64(img.Pix[off+2])}
+			if veilAlpha > 0 && (!hasClear || !image.Pt(px, py).In(clearRect)) {
+				rgb[0] *= dimFactor
+				rgb[1] *= dimFactor
+				rgb[2] *= dimFactor
+			}
 			pts = append(pts, pt{rgb: rgb, lum: luma(rgb)})
 		}
 	}

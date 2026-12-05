@@ -40,6 +40,22 @@ func TestAdaptLightAndDarkBackgrounds(t *testing.T) {
 	if a.Keep < 0.45 || a.Keep > 1.0 {
 		t.Fatalf("unexpected Keep: %v", a.Keep)
 	}
+
+	// 3. Veil-aware sampling outside clearRect scales down luminance accurately.
+	dimmed, ok := SampleRegionWithVeil(bright, image.Rect(10, 10, 110, 50), image.Rect(0, 0, 5, 5), 0.42)
+	if !ok {
+		t.Fatal("expected valid veiled sample")
+	}
+	if dimmed.Luminance >= sBright.Luminance*0.65 || dimmed.Luminance <= sBright.Luminance*0.50 {
+		t.Fatalf("expected veiled luminance ~0.58x raw (raw=%.3f), got %.3f", sBright.Luminance, dimmed.Luminance)
+	}
+	clearInside, ok := SampleRegionWithVeil(bright, image.Rect(10, 10, 110, 50), image.Rect(0, 0, 120, 60), 0.42)
+	if !ok {
+		t.Fatal("expected valid inside-clearRect sample")
+	}
+	if clearInside.Luminance != sBright.Luminance {
+		t.Fatalf("expected inside-clearRect luminance %.3f to match raw %.3f", clearInside.Luminance, sBright.Luminance)
+	}
 }
 
 func TestAccentInksNeverWhiteAndHighContrast(t *testing.T) {

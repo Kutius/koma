@@ -1039,9 +1039,9 @@ type appleTokens struct {
 func (e *EditorState) tokens() appleTokens {
 	if e.app.IsDarkMode() {
 		g := glasswork.Dark()
-		g.Density = 0.28
-		g.Floor = 0.14
-		g.Blur = 2.2
+		g.Density = 0.35
+		g.Floor = 0
+		g.Blur = 3.6
 		inks := glasswork.KindDark.Inks()
 		return appleTokens{
 			dark:          true,
@@ -1066,9 +1066,9 @@ func (e *EditorState) tokens() appleTokens {
 		}
 	}
 	g := glasswork.Light()
-	g.Density = 0.24
-	g.Floor = 0.10
-	g.Blur = 1.8
+	g.Density = 0.35
+	g.Floor = 0
+	g.Blur = 3.6
 	inks := glasswork.KindLight.Inks()
 	return appleTokens{
 		dark:          false,

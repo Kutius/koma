@@ -8,35 +8,38 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 )
 
-// Physical Liquid Glass GPU backdrop shader synthesized directly from
-// bilalgursen/liquid-glass (engine.ts + glass-card.tsx + glass-layer.tsx)
-// and kubai087/glasswork (adapt.js legibility):
-//   - Curved optical dome bevel height field: h = sqrt(1 - (1 - t)^2), t = (-d/bevel)^(1/1.4)
-//   - 3D surface normal from height gradient + grazing-angle Fresnel (pow(1 - n.z, 6))
-//   - Dual optical modes:
-//       * Lens / Pill (Mode=0): curved meniscus refraction + chromatic split + studio rim light
-//         + neighbor rim mirroring + 3-band gamma-correct inner meniscus shading + warm bottom caustic
-//       * Card / Drawer (Mode=1): radial center-pulling edge refraction + frosted glass + crisp rim border
-//       * Tinted Prominent Glass (Mode=2): vivid accent glass with edgeClear thinning + full 3D dome optics
-//   - Interactive internal press glow (L^(1/(1+glow)) + soft white press light) + cursor-leaning rim light
+// Physical Liquid Glass GPU backdrop shader combining:
+//   - PresetLens (Mode=0, floating toolbars & capsules): faithful GPU port of
+//     kubai087/glasswork (glass.css + refract.js + lens.js + adapt.js):
+//       * Thick-rim inward refraction with distortion-free flat crystal center
+//         (rim = min(40, shortSide/3.5), offset = 1.1*rim*(1-depth)^2.6, ±15% dispersion)
+//       * Exact tone pipeline: blur -> saturate(1.8/1.6) -> contrast -> brightness(1.06/0.80) -> saturate(keep)
+//       * Wallpaper-adaptive tint wash (light #ffffff 6%–22%, dark #1e1e22 16%–38%, WCAG 4.5:1 floor)
+//       * Exact 7-layer analytical inset rim catchlights (TL + BR + 0.5px rim) & 4-side thick-slab bevel
+//   - PresetCard (Mode=1, frosted drawers/sheets): radial-pulling thick-glass refraction + luminous frost
+//   - PresetTinted (Mode=2, vivid accent glass): saturated glass with curved meniscus rim
+//   - Interactive internal press glow + subtle localized cursor hover rim glint
 var liquidGlassShader = shader.MustCompile(`package main
 
 var Radius float
-var Mode float          // 0 = clear lens/pill, 1 = frosted card/drawer, 2 = tinted prominent glass
+var Mode float          // 0 = glasswork lens/toolbar, 1 = frosted card/drawer, 2 = tinted prominent glass
 var IsDark float        // 0 = light glass, 1 = dark glass
 var Frost float         // tint cover amount (0..1)
-var Refract float       // refraction displacement in design units
-var BendCurve float     // bend falloff exponent (1.6 lens, 9.75 card)
-var EdgeBand float      // bend reach fraction of bevel (0.35 default)
-var Dispersion float    // chromatic split amount
-var Saturation float    // vibrancy boost
-var RimStrength float   // rim light intensity (0.55)
-var InnerStrength float // 3-band meniscus inner shading (0.10)
-var TopRefl float       // top optical reflection (0.30)
-var Caustic float       // warm bottom caustic (0.08)
-var MirrorAmt float     // rim mirroring of surrounding colors (0..1)
-var BorderAlpha float   // crisp inset border line opacity
-var BorderWidth float   // border line width in DIPs
+var Refract float       // Mode 0: edge offset in rim widths (1.1); Mode 1/2: displacement in design units
+var BendCurve float     // Mode 0: rim falloff power (2.6); Mode 1/2: bend falloff exponent
+var EdgeBand float      // Mode 0: max rim width in DIPs (40.0); Mode 1/2: bend reach fraction of bevel
+var Dispersion float    // chromatic split amount (0.15 in Mode 0)
+var Saturation float    // primary vibrancy boost (1.80 light / 1.60 dark)
+var Brightness float    // tone lift/dim (1.06 light / 0.80 dark)
+var Contrast float      // contrast multiplier (1.0 default)
+var Keep float          // adapt.js secondary saturation retention (0.45..1.0)
+var RimStrength float   // rim light catchlight multiplier (1.0 default in Mode 0)
+var InnerStrength float // bevel multiplier (1.0 default in Mode 0) / inner shading in Mode 1/2
+var TopRefl float       // top optical reflection (Mode 1/2)
+var Caustic float       // warm bottom caustic (Mode 1/2)
+var MirrorAmt float     // rim mirroring (Mode 1/2)
+var BorderAlpha float   // crisp inset border line opacity (Mode 1)
+var BorderWidth float   // border line width in DIPs (Mode 1)
 var TintColor vec4      // tint or prominent accent color
 var LightPos vec2       // spring-smoothed cursor position in local DIPs from center
 var LightMix float      // 0..1 smooth hover presence for localized cursor rim glint
@@ -47,6 +50,28 @@ var PressSpread float   // 0..1 spreading halo radius as press glow blooms & fad
 func roundRect(p vec2, b vec2, r float) float {
 	q := abs(p) - b + vec2(r, r)
 	return length(max(q, vec2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r
+}
+
+func saturateBy(c vec3, s float) vec3 {
+	return vec3(
+		(0.213+0.787*s)*c.r+(0.715-0.715*s)*c.g+(0.072-0.072*s)*c.b,
+		(0.213-0.213*s)*c.r+(0.715+0.285*s)*c.g+(0.072-0.072*s)*c.b,
+		(0.213-0.213*s)*c.r+(0.715-0.715*s)*c.g+(0.072+0.928*s)*c.b,
+	)
+}
+
+// insetBoxShadow analytically reproduces CSS "box-shadow: inset ox oy blur spread"
+// on a rounded rectangle in DIPs using the logistic Gaussian CDF (sigma = blur * 0.5).
+func insetBoxShadow(p vec2, hb vec2, r float, offset vec2, blur float, spread float) float {
+	cutHB := max(hb-vec2(spread), vec2(0.5))
+	cutR := clamp(r-spread, 0.0, min(cutHB.x, cutHB.y))
+	dCut := roundRect(p-offset, cutHB, cutR)
+	if blur <= 0.01 {
+		px := max(0.75/pixelScale(), 0.4)
+		return smoothstep(-px, px, dCut)
+	}
+	sigma := max(blur*0.5, 0.35)
+	return 1.0 / (1.0 + exp(-clamp(1.702*dCut/sigma, -12.0, 12.0)))
 }
 
 func dim1(k float) float {
@@ -68,8 +93,123 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	hb := sz * 0.5
 	localDip := pos - hb
 
-	// Map to bilalgursen/liquid-glass 120-unit optical design space (anchored on short side,
-	// capped so tall drawers/panels keep refined bezel proportions rather than giant domes).
+	// =========================================================================
+	// Mode 0: kubai087/glasswork Lumno Liquid Glass (toolbars & floating pills)
+	// =========================================================================
+	if Mode < 0.5 {
+		radDip := clamp(Radius, 0.0, min(hb.x, hb.y))
+		distDip := roundRect(localDip, hb, radDip)
+		maskDip := clamp(0.5-distDip*pixelScale(), 0.0, 1.0)
+		if maskDip <= 0.001 {
+			return vec4(0.0)
+		}
+
+		// 1. Thick-rim inward refraction (refract.js + lens.js):
+		// Rim shrinks to shortSide/3.5 on compact toolbars so the middle stays optically flat.
+		eDip := 0.5
+		gradDip := vec2(
+			roundRect(localDip+vec2(eDip, 0.0), hb, radDip)-roundRect(localDip-vec2(eDip, 0.0), hb, radDip),
+			roundRect(localDip+vec2(0.0, eDip), hb, radDip)-roundRect(localDip-vec2(0.0, eDip), hb, radDip),
+		)
+		inward := -gradDip / max(length(gradDip), 1e-5)
+		rim := clamp(min(EdgeBand, min(sz.x, sz.y)/3.5), 4.0, max(EdgeBand, 4.0))
+		depth := clamp(-distDip/rim, 0.0, 1.0)
+		amount := Refract * rim * pow(1.0-depth, BendCurve)
+
+		var glass vec3
+		if Dispersion > 0.001 && amount > 0.01 {
+			cR := backdropSample(pos + inward*amount*(1.0+Dispersion)).r
+			cG := backdropSample(pos + inward*amount).g
+			cB := backdropSample(pos + inward*amount*(1.0-Dispersion)).b
+			glass = vec3(cR, cG, cB)
+		} else {
+			glass = backdropSample(pos + inward*amount).rgb
+		}
+
+		// 2. Tone grading (glass.css + refract.js): saturate -> contrast -> brightness -> keep
+		glass = saturateBy(glass, Saturation)
+		glass = (glass-vec3(0.5))*Contrast + vec3(0.5)
+		glass *= Brightness
+		glass = saturateBy(glass, Keep)
+		glass = clamp(glass, vec3(0.0), vec3(1.0))
+
+		// 3. Adaptive tint wash (light #ffffff 6%–22%, dark #1e1e22 16%–38%, WCAG 4.5:1 floor)
+		glass = mix(glass, TintColor.rgb, Frost)
+
+		// 4. Analytical 7-layer glass.css inset bevel + rim catchlights (composited back-to-front)
+		catchK := RimStrength
+		bevelK := InnerStrength
+		if IsDark > 0.5 {
+			// Subtle thick-slab edge bevel (stays within ~6px of perimeter so middle stays pure)
+			bBot := insetBoxShadow(localDip, hb, radDip, vec2(0.0, -6.0), 8.0, -6.0)
+			bRight := insetBoxShadow(localDip, hb, radDip, vec2(-4.0, 0.0), 8.0, -6.0)
+			bLeft := insetBoxShadow(localDip, hb, radDip, vec2(4.0, 0.0), 8.0, -6.0)
+			bTop := insetBoxShadow(localDip, hb, radDip, vec2(0.0, 6.0), 8.0, -6.0)
+			glass = mix(glass, vec3(0.0), clamp(bBot*0.08*bevelK, 0.0, 0.45))
+			glass = mix(glass, vec3(1.0), clamp(bRight*0.04*bevelK, 0.0, 0.45))
+			glass = mix(glass, vec3(1.0), clamp(bLeft*0.07*bevelK, 0.0, 0.45))
+			glass = mix(glass, vec3(1.0), clamp(bTop*0.18*bevelK, 0.0, 0.50))
+
+			// Even 0.5px inner outline + bottom-right + top-left crisp catchlights
+			rimEven := insetBoxShadow(localDip, hb, radDip, vec2(0.0, 0.0), 0.0, 0.5)
+			rimBR := insetBoxShadow(localDip, hb, radDip, vec2(-1.0, -1.0), 0.5, -0.5)
+			rimTL := insetBoxShadow(localDip, hb, radDip, vec2(1.0, 1.0), 0.5, -0.5)
+			glass = mix(glass, vec3(1.0), clamp(rimEven*0.06*catchK, 0.0, 0.65))
+			glass = mix(glass, vec3(1.0), clamp(rimBR*0.18*catchK, 0.0, 0.70))
+			glass = mix(glass, vec3(1.0), clamp(rimTL*0.46*catchK, 0.0, 0.85))
+		} else {
+			bBot := insetBoxShadow(localDip, hb, radDip, vec2(0.0, -6.0), 8.0, -6.0)
+			bRight := insetBoxShadow(localDip, hb, radDip, vec2(-4.0, 0.0), 8.0, -6.0)
+			bLeft := insetBoxShadow(localDip, hb, radDip, vec2(4.0, 0.0), 8.0, -6.0)
+			bTop := insetBoxShadow(localDip, hb, radDip, vec2(0.0, 6.0), 8.0, -6.0)
+			glass = mix(glass, vec3(0.0), clamp(bBot*0.06*bevelK, 0.0, 0.35))
+			glass = mix(glass, vec3(1.0), clamp(bRight*0.12*bevelK, 0.0, 0.50))
+			glass = mix(glass, vec3(1.0), clamp(bLeft*0.22*bevelK, 0.0, 0.55))
+			glass = mix(glass, vec3(1.0), clamp(bTop*0.50*bevelK, 0.0, 0.72))
+
+			rimEven := insetBoxShadow(localDip, hb, radDip, vec2(0.0, 0.0), 0.0, 0.5)
+			rimBR := insetBoxShadow(localDip, hb, radDip, vec2(-1.5, -1.5), 1.0, -1.0)
+			rimTL := insetBoxShadow(localDip, hb, radDip, vec2(1.5, 1.5), 1.0, -1.0)
+			glass = mix(glass, vec3(1.0), clamp(rimEven*0.30*catchK, 0.0, 0.80))
+			glass = mix(glass, vec3(1.0), clamp(rimBR*0.60*catchK, 0.0, 0.90))
+			glass = mix(glass, vec3(1.0), clamp(rimTL*1.00*catchK, 0.0, 0.96))
+		}
+
+		// 5. Subtle localized cursor rim glint on hover (never flashes top edge on enter)
+		if LightMix > 0.001 {
+			rimBand := 1.0 - smoothstep(0.0, 1.8, abs(distDip+0.9))
+			cReach := clamp(min(sz.x, sz.y)*1.75, 52.0, 120.0)
+			cDist := length(localDip-LightPos) / cReach
+			cSpot := exp(-cDist*cDist*1.8) * LightMix
+			glintA := 0.24
+			if IsDark > 0.5 {
+				glintA = 0.22
+			}
+			glass = mix(glass, vec3(1.0), clamp(rimBand*cSpot*glintA, 0.0, 0.45))
+		}
+
+		// 6. Interactive internal press glow
+		if PressAmt > 0.004 {
+			baseSpan := clamp(max(sz.x, sz.y)*0.90, 36.0, 180.0)
+			span := baseSpan * (0.48 + 0.62*clamp(PressSpread, 0.0, 1.0))
+			pd := length(localDip-PressPos) / max(span, 1.0)
+			glowHere := PressAmt * 1.45 * exp(-pd*pd*2.0)
+			glassL := max(dot(glass, vec3(0.2126, 0.7152, 0.0722)), 0.001)
+			glass *= pow(glassL, 1.0/(1.0+glowHere)) / glassL
+
+			whiteStrength := 0.22
+			if IsDark > 0.5 {
+				whiteStrength = 0.12
+			}
+			whiteGlow := PressAmt * whiteStrength * max(1.0-pd, 0.0)
+			glass = mix(glass, vec3(1.0), clamp(whiteGlow, 0.0, 0.48))
+		}
+
+		glass = clamp(glass, vec3(0.0), vec3(1.0))
+		return vec4(glass*maskDip, maskDip)
+	}
+
+	// Map to bilalgursen/liquid-glass 120-unit optical design space for Mode 1 (Card) & Mode 2 (Tinted).
 	refH := clamp(min(sz.x, sz.y), 24.0, 72.0)
 	unit := refH / 120.0
 	local := localDip / unit
@@ -652,6 +792,9 @@ var (
 	uEdgeBand      = liquidGlassShader.Uniform("EdgeBand")
 	uDispersion    = liquidGlassShader.Uniform("Dispersion")
 	uSaturation    = liquidGlassShader.Uniform("Saturation")
+	uBrightness    = liquidGlassShader.Uniform("Brightness")
+	uContrast      = liquidGlassShader.Uniform("Contrast")
+	uKeep          = liquidGlassShader.Uniform("Keep")
 	uRimStrength   = liquidGlassShader.Uniform("RimStrength")
 	uInnerStrength = liquidGlassShader.Uniform("InnerStrength")
 	uTopRefl       = liquidGlassShader.Uniform("TopRefl")
@@ -722,27 +865,27 @@ type interactiveSurface struct {
 	lightMix    float32
 }
 
-// Light creates a crystal-clear Apple Liquid Glass lens for light themes (dark ink).
+// Light creates a crystal-frosted kubai087/glasswork Liquid Glass lens for light themes (dark ink).
 func Light() Surface {
 	return Surface{
 		Kind:       KindLight,
 		Preset:     PresetLens,
-		Density:    0.26,
+		Density:    0.35,
 		Keep:       1.0,
-		Blur:       1.8,
+		Blur:       3.6,
 		Shadow:     true,
 		CursorLite: true,
 	}
 }
 
-// Dark creates a luminous smoked Apple Liquid Glass lens for dark themes (light ink).
+// Dark creates a smoky-frosted kubai087/glasswork Liquid Glass lens for dark themes (light ink).
 func Dark() Surface {
 	return Surface{
 		Kind:       KindDark,
 		Preset:     PresetLens,
-		Density:    0.28,
+		Density:    0.35,
 		Keep:       1.0,
-		Blur:       2.2,
+		Blur:       3.6,
 		Shadow:     true,
 		CursorLite: true,
 	}
@@ -761,7 +904,9 @@ func Card(kind Kind) Surface {
 	return s
 }
 
-// FromAdaptation constructs a crystal optical lens tuned from adapt.js background sampling.
+// FromAdaptation constructs a crystal-frosted kubai087/glasswork optical lens tuned from adapt.js
+// background sampling: calm backdrops stay crisp (3.6px blur) while busy UI text/code behind
+// floating toolbars gently increases frosted diffusion (up to 7.2px) while preserving rim refraction.
 func FromAdaptation(a Adaptation) Surface {
 	s := Light()
 	if a.Kind == KindDark {
@@ -770,6 +915,7 @@ func FromAdaptation(a Adaptation) Surface {
 	s.Density = a.Density
 	s.Keep = a.Keep
 	s.Floor = a.Floor
+	s.Blur = 3.6 + 3.6*clamp32(a.Density, 0, 1)
 	return s
 }
 
@@ -941,24 +1087,24 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 		} else {
 			if s.Kind == KindDark {
 				zIsDark = 1.0
-				zTint = ui.Hex("#13151C")
-				zAlpha = 0.83
-				zRim = 0.52
-				zInner = 0.06
-				zTopRefl = 0.24
-				zCaustic = 0.085
-				zBorderA = 0.26
-				zBorderW = 1.0
+				zTint = ui.Hex("#1E1E22")
+				zAlpha = 0.84
+				zRim = 0.46
+				zInner = 0.045
+				zTopRefl = 0.20
+				zCaustic = 0.05
+				zBorderA = 0.22
+				zBorderW = 0.85
 			} else {
 				zIsDark = 0.0
 				zTint = ui.Hex("#FFFFFF")
-				zAlpha = 0.82
-				zRim = 0.62
-				zInner = 0.045
-				zTopRefl = 0.36
-				zCaustic = 0.08
-				zBorderA = 0.78
-				zBorderW = 1.0
+				zAlpha = 0.84
+				zRim = 0.64
+				zInner = 0.03
+				zTopRefl = 0.28
+				zCaustic = 0.04
+				zBorderA = 0.72
+				zBorderW = 0.85
 			}
 		}
 
@@ -1034,6 +1180,9 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 		edgeBand    float32
 		dispersion  float32
 		saturation  float32
+		brightness  float32
+		contrast    float32
+		keep        float32
 		rimStrength float32
 		innerStr    float32
 		topRefl     float32
@@ -1044,9 +1193,16 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 		blur        float32
 	)
 
+	brightness = 1.0
+	contrast = 1.0
+	keep = s.Keep
+	if keep <= 0 {
+		keep = 1.0
+	}
+
 	if s.Kind == KindDark {
 		isDark = 1.0
-		tintRGB = ui.Hex("#16181F")
+		tintRGB = ui.Hex("#1E1E22")
 		if s.Preset == PresetCard {
 			tintRGB = ui.Hex("#171921")
 		}
@@ -1109,39 +1265,39 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 		}
 
 	default:
-		// PresetLens: Apple iOS 26 / macOS Tahoe clear convex Liquid Glass pill —
-		// crystal-clear core with noticeable meniscus lensing, subtle chromatic dispersion,
-		// diagonal specular shoulders, and zero dark outline choking the glass edge.
+		// PresetLens: kubai087/glasswork Lumno Liquid Glass material —
+		// thick-rim inward refraction (flat crystal middle, rim=min(40, shortSide/3.5), edge=1.1,
+		// power=2.6, dispersion=±15%), crisp brightness lift/dim (1.06 light / 0.80 dark),
+		// adaptive tint wash & saturation keep, and 7-layer analytical inset catchlight + bevel.
 		mode = 0.0
+		density := clamp32(s.Density, 0.0, 1.0)
 		if s.Kind == KindDark {
-			frost = clamp32(max(s.Floor, 0.10+0.14*s.Density), 0.10, 0.46)
-			saturation = 1.42
-			innerStr = 0.072
-			topRefl = 0.34
-			rimStrength = 0.72
-			caustic = 0.095
+			// glass.css dark: tint #1e1e22, thin 0.16, dense 0.38, sat 1.60, bri 0.80, con 1.00
+			frost = clamp32(max(s.Floor, 0.16+(0.38-0.16)*density), 0.16, 0.92)
+			saturation = 1.60
+			brightness = 0.80
+			contrast = 1.00
 		} else {
-			frost = clamp32(max(s.Floor, 0.10+0.14*s.Density), 0.10, 0.48)
-			saturation = 1.48
-			innerStr = 0.038
-			topRefl = 0.46
-			rimStrength = 0.78
-			caustic = 0.095
+			// glass.css light: tint #ffffff, thin 0.06, dense 0.22, sat 1.80, bri 1.06, con 1.00
+			frost = clamp32(max(s.Floor, 0.06+(0.22-0.06)*density), 0.06, 0.92)
+			saturation = 1.80
+			brightness = 1.06
+			contrast = 1.00
 		}
+		refract = 1.10   // lens.js edge offset in rim widths
+		bendCurve = 2.60 // lens.js power falloff
+		edgeBand = 40.0  // lens.js max rim width in DIPs
+		dispersion = 0.15
+		rimStrength = 1.0 // glass.css --m-catch
+		innerStr = 1.0    // glass.css --m-bevel
+		topRefl = 0.0
+		caustic = 0.0
+		mirrorAmt = 0.0
 		borderAlpha = 0.0
 		borderW = 0.0
-		refract = 46.0
-		bendCurve = 1.50
-		edgeBand = 0.44
-		dispersion = 0.38
-		mirrorAmt = 0.92
 		blur = s.Blur
 		if blur <= 0 {
-			if s.Kind == KindDark {
-				blur = 2.2
-			} else {
-				blur = 1.8
-			}
+			blur = 2.0
 		}
 	}
 
@@ -1169,11 +1325,15 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 			p.Shadow(box, rad, 0, 4, 14, 0, tintRGB.Alpha(0.22))
 			p.Shadow(box, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.18))
 		} else if s.Kind == KindDark {
-			p.Shadow(box, rad, 0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.46))
-			p.Shadow(box, rad, 0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.28))
+			// glass.css dark outer hairline + soft elevation shadow
+			p.Shadow(box, rad, 0, 10, 26, 0, ui.RGBA(0, 0, 0, 0.28))
+			p.Shadow(box, rad, 0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.22))
+			p.Shadow(box, rad, 0, 0, 0, 0.5, ui.RGBA(0, 0, 0, 0.28))
 		} else {
-			p.Shadow(box, rad, 0, 8, 24, 0, ui.RGBA(12, 16, 28, 0.11))
-			p.Shadow(box, rad, 0, 2, 6, 0, ui.RGBA(12, 16, 28, 0.065))
+			// glass.css light outer hairline + airy elevation shadow
+			p.Shadow(box, rad, 0, 10, 26, 0, ui.RGBA(0, 0, 0, 0.055))
+			p.Shadow(box, rad, 0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.10))
+			p.Shadow(box, rad, 0, 0, 0, 0.5, ui.RGBA(0, 0, 0, 0.12))
 		}
 	}
 
@@ -1195,6 +1355,9 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 	vals.Float(uEdgeBand, edgeBand)
 	vals.Float(uDispersion, dispersion)
 	vals.Float(uSaturation, saturation)
+	vals.Float(uBrightness, brightness)
+	vals.Float(uContrast, contrast)
+	vals.Float(uKeep, keep)
 	vals.Float(uRimStrength, rimStrength)
 	vals.Float(uInnerStrength, innerStr)
 	vals.Float(uTopRefl, topRefl)
