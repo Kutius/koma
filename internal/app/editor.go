@@ -1012,7 +1012,7 @@ func (e *EditorState) zoomAround(viewX, viewY, factor float32) {
 	e.zoom = newZ
 }
 
-// appleTokens ties Koma's light/dark modes directly to Glasswork's two materials.
+// appleTokens ties Koma's light/dark modes directly to Koma's Optical Monolith palette.
 type appleTokens struct {
 	dark          bool
 	glass         glasswork.Surface
@@ -1023,58 +1023,81 @@ type appleTokens struct {
 	textSecondary ui.Color
 	textTertiary  ui.Color
 	accent        ui.Color
+	ctaBg         ui.Color
+	ctaFg         ui.Color
+	ctaKeyBg      ui.Color
+	ctaKeyBorder  ui.Color
 	hoverFill     ui.Color
 	hairline      ui.Color
 	cardBg        ui.Color
+	groupBg       ui.Color
+	groupBorder   ui.Color
+	scrim         ui.Color
 }
 
 func (e *EditorState) tokens() appleTokens {
 	if e.app.IsDarkMode() {
 		g := glasswork.Dark()
-		g.Density = 0.56
-		g.Floor = 0.38
+		g.Density = 0.36
+		g.Floor = 0.22
+		g.Blur = 4.0
 		inks := glasswork.KindDark.Inks()
 		return appleTokens{
 			dark:          true,
 			glass:         g,
 			inks:          inks,
-			canvasBg:      ui.Hex("#111319"),
-			dotColor:      ui.RGBA(255, 255, 255, 0.08),
-			textPrimary:   ui.Hex("#F8FAFC"),
-			textSecondary: ui.Hex("#CBD5E1"),
-			textTertiary:  ui.Hex("#94A3B8"),
-			accent:        ui.Hex("#0A84FF"),
-			hoverFill:     ui.RGBA(255, 255, 255, 0.14),
-			hairline:      ui.RGBA(255, 255, 255, 0.16),
-			cardBg:        ui.Hex("#1E222B"),
+			canvasBg:      ui.Hex("#09090B"),
+			dotColor:      ui.RGBA(255, 255, 255, 0.055),
+			textPrimary:   ui.Hex("#F4F3EF"),
+			textSecondary: ui.Hex("#9E9D98"),
+			textTertiary:  ui.Hex("#6F6E6A"),
+			accent:        ui.Hex("#FF5E3A"),
+			ctaBg:         ui.Hex("#F4F3EE"),
+			ctaFg:         ui.Hex("#121214"),
+			ctaKeyBg:      ui.RGBA(18, 18, 20, 0.10),
+			ctaKeyBorder:  ui.RGBA(18, 18, 20, 0.16),
+			hoverFill:     ui.RGBA(255, 255, 255, 0.088),
+			hairline:      ui.RGBA(255, 255, 255, 0.105),
+			cardBg:        ui.Hex("#1C1C20"),
+			groupBg:       ui.RGBA(255, 255, 255, 0.054),
+			groupBorder:   ui.RGBA(255, 255, 255, 0.105),
+			scrim:         ui.RGBA(0, 0, 0, 0.48),
 		}
 	}
 	g := glasswork.Light()
-	g.Density = 0.62
-	g.Floor = 0.48
+	g.Density = 0.32
+	g.Floor = 0.15
+	g.Blur = 3.2
 	inks := glasswork.KindLight.Inks()
 	return appleTokens{
 		dark:          false,
 		glass:         g,
 		inks:          inks,
-		canvasBg:      ui.Hex("#DFE6F0"),
-		dotColor:      ui.RGBA(15, 23, 42, 0.11),
-		textPrimary:   ui.Hex("#0F172A"),
-		textSecondary: ui.Hex("#334155"),
-		textTertiary:  ui.Hex("#475569"),
-		accent:        ui.Hex("#0066E6"),
-		hoverFill:     ui.RGBA(15, 23, 42, 0.09),
-		hairline:      ui.RGBA(15, 23, 42, 0.16),
-		cardBg:        ui.Hex("#FFFFFF"),
+		canvasBg:      ui.Hex("#F4F3EE"),
+		dotColor:      ui.RGBA(20, 19, 16, 0.065),
+		textPrimary:   ui.Hex("#141413"),
+		textSecondary: ui.Hex("#64635E"),
+		textTertiary:  ui.Hex("#8C8A83"),
+		accent:        ui.Hex("#C42E16"),
+		ctaBg:         ui.Hex("#151517"),
+		ctaFg:         ui.Hex("#FFFFFF"),
+		ctaKeyBg:      ui.RGBA(255, 255, 255, 0.14),
+		ctaKeyBorder:  ui.RGBA(255, 255, 255, 0.22),
+		hoverFill:     ui.RGBA(20, 19, 16, 0.055),
+		hairline:      ui.RGBA(20, 19, 16, 0.09),
+		cardBg:        ui.Hex("#FAF9F5"),
+		groupBg:       ui.RGBA(255, 255, 255, 0.58),
+		groupBorder:   ui.RGBA(20, 19, 16, 0.075),
+		scrim:         ui.RGBA(18, 17, 15, 0.14),
 	}
 }
 
 // View renders the full-bleed canvas with floating Glasswork liquid glass chrome.
 func (e *EditorState) View(c *ui.Context) {
 	if e.app.IsDarkMode() {
-		c.SetTheme(ui.DarkTheme())
+		c.SetTheme(ui.DarkTheme().WithAccent(ui.Hex("#FF5E3A")))
 	} else {
-		c.SetTheme(ui.LightTheme())
+		c.SetTheme(ui.LightTheme().WithAccent(ui.Hex("#C42E16")))
 	}
 	tk := e.tokens()
 	e.drainPendingRedact()

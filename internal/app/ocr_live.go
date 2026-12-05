@@ -1399,7 +1399,7 @@ func renderLiveOCRSubControls(
 			Cursor(ui.CursorPointer).Tooltip(copyTip)
 		glasswork.ApplyLiquidButton(copyBtn, glasswork.PrimaryButtonOpts())
 		copyBtn.Children(func() {
-			ui.Icon(c, icons.Copy.Active).Size(14, 14).TextColor(ui.Hex("#FFFFFF")).Shrink(0)
+			ui.Icon(c, icons.Copy.Idle).Size(14, 14).TextColor(ui.Hex("#FFFFFF")).Shrink(0)
 			ui.Text(c, copyLabel).FontSize(11.5).FontWeight(600).TextColor(ui.Hex("#FFFFFF")).SingleLine().Shrink(0)
 		})
 		if copyBtn.Clicked() {
@@ -1477,7 +1477,7 @@ func renderLiveOCRQuickCopyPill(
 			Cursor(ui.CursorPointer).Tooltip(copyTip)
 		glasswork.ApplyLiquidButton(copyBtn, glasswork.PrimaryButtonOpts())
 		copyBtn.Children(func() {
-			ui.Icon(c, icons.Copy.Active).Size(13.5, 13.5).TextColor(ui.Hex("#FFFFFF")).Shrink(0)
+			ui.Icon(c, icons.Copy.Idle).Size(13.5, 13.5).TextColor(ui.Hex("#FFFFFF")).Shrink(0)
 			ui.Text(c, "复制").FontSize(11.5).FontWeight(600).TextColor(ui.Hex("#FFFFFF")).SingleLine().Shrink(0)
 		})
 		if copyBtn.Clicked() && onCopy != nil {

@@ -333,18 +333,24 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			p.session.closeAll()
 		}
 
-		// Prominent Tinted Glasswork Liquid Glass Primary Commit Pill ("完成")
-		// with Solar Bold Duotone icon + droplet wobble + gel-pull stretch.
+		// High-Contrast Architectural Commit CTA ("完成"):
+		// Ceramic Ivory on dark glass bar, Machined Obsidian on light glass bar.
+		doneBg := ui.Hex("#151517")
+		doneFg := ui.Hex("#FFFFFF")
+		if barSurf.Kind == glasswork.KindDark {
+			doneBg = ui.Hex("#F4F3EE")
+			doneFg = ui.Hex("#121214")
+		}
 		doneBtn := ui.Row(c.Key("qq-done-btn")).
 			Height(32).Padding(0, 14, 0, 11).Gap(5).Margin(0, 0, 0, 4).
 			Radius(16).AlignItems(ui.Center).
 			Role(ui.RoleButton).Label("完成").
-			Material(glasswork.Tinted(ui.Hex("#0A84FF"))).
+			Material(glasswork.Tinted(doneBg)).
 			Cursor(ui.CursorPointer).Tooltip("完成并复制到剪贴板 (Enter / 双击选区)")
 		glasswork.ApplyLiquidButton(doneBtn, glasswork.PrimaryButtonOpts())
 		doneBtn.Children(func() {
-			ui.Icon(c, icons.Check.Idle).Size(17, 17).TextColor(ui.Hex("#FFFFFF")).Shrink(0)
-			ui.Text(c, "完成").FontSize(12.5).FontWeight(600).TextColor(ui.Hex("#FFFFFF")).SingleLine().Shrink(0)
+			ui.Icon(c, icons.Check.Idle).Size(17, 17).TextColor(doneFg).Shrink(0)
+			ui.Text(c, "完成").FontSize(12.5).FontWeight(600).TextColor(doneFg).SingleLine().Shrink(0)
 		})
 		if doneBtn.Clicked() {
 			p.commitCopy(viewW, viewH)
@@ -359,11 +365,10 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		}
 		subBar := ui.Row(c.Key("qq-sub-bar")).
 			Absolute().Left(subX).Top(subY).Height(subBarH).
-			Padding(4, 12, 4, 12).Gap(10).
+			Padding(4, 14, 4, 14).Gap(10).
 			Radius(20).
 			Material(barSurf).
 			AlignItems(ui.Center).
-			ClipX().
 			Transition(glasswork.MorphBarTransition(subEnterY))
 		if sb := subBar.Bounds(); sb.W > 60 {
 			if math.Abs(float64(sb.W-p.measuredSubW)) > 1 {
@@ -679,10 +684,10 @@ func glassStepBtn(c *ui.Context, inks glasswork.InkColors, glyph, label, tip str
 func (p *overlayPane) drawGlassworkLoupe(pt *ui.Painter, r ui.Rect) {
 	const (
 		gridCells = 13
-		cellSize  = 10
-		gridDim   = gridCells * cellSize
-		cardW     = gridDim + 14
-		cardH     = gridDim + 54
+		cellSize  = 11
+		gridDim   = gridCells * cellSize // 143 DIPs
+		cardW     = gridDim + 16         // 159 DIPs
+		cardH     = gridDim + 56         // compact 2-row readout with balanced 8px bottom margin
 	)
 
 	lx := p.mouseX + 24
@@ -702,7 +707,7 @@ func (p *overlayPane) drawGlassworkLoupe(pt *ui.Painter, r ui.Rect) {
 		p.loupeSurf = glasswork.Pill(p.loupeKind)
 		p.lastLoupeAdX, p.lastLoupeAdY = lx, ly
 	}
-	glasswork.Paint(pt, card, 18, p.loupeSurf)
+	glasswork.Paint(pt, card, 16, p.loupeSurf)
 	inks := p.loupeInks
 
 	px, py := p.dipToPx(p.mouseX, p.mouseY, r.W, r.H)
@@ -711,7 +716,7 @@ func (p *overlayPane) drawGlassworkLoupe(pt *ui.Painter, r ui.Rect) {
 	half := gridCells / 2
 	sx := winapi.ClampInt(px-half, 0, max(0, iw-gridCells))
 	sy := winapi.ClampInt(py-half, 0, max(0, ih-gridCells))
-	dstGrid := ui.Rect{X: lx + 7, Y: ly + 7, W: gridDim, H: gridDim}
+	dstGrid := ui.Rect{X: lx + 8, Y: ly + 8, W: gridDim, H: gridDim}
 
 	if p.loupeRGBA == nil {
 		p.loupeRGBA = image.NewRGBA(image.Rect(0, 0, gridCells, gridCells))
@@ -735,7 +740,7 @@ func (p *overlayPane) drawGlassworkLoupe(pt *ui.Painter, r ui.Rect) {
 		p.lastLoupeSX, p.lastLoupeSY = sx, sy
 	}
 
-	pt.Clip(dstGrid, 11, func() {
+	pt.Clip(dstGrid, 10, func() {
 		pt.Image(p.loupeBmp, dstGrid, ui.FillBox)
 		gridLine := ui.RGBA(255, 255, 255, 0.14)
 		for i := 1; i < gridCells; i++ {
@@ -745,34 +750,62 @@ func (p *overlayPane) drawGlassworkLoupe(pt *ui.Painter, r ui.Rect) {
 		}
 		cxCell := px - sx
 		cyCell := py - sy
+		// Optical axis crosshair strips in Koma Vermilion leading straight to the sampled pixel
+		axisTint := inks.Accent.Alpha(0.16)
+		pt.Fill(ui.Rect{X: dstGrid.X + float32(cxCell*cellSize), Y: dstGrid.Y, W: cellSize, H: gridDim}, axisTint, 0)
+		pt.Fill(ui.Rect{X: dstGrid.X, Y: dstGrid.Y + float32(cyCell*cellSize), W: gridDim, H: cellSize}, axisTint, 0)
+
 		cellR := ui.Rect{
 			X: dstGrid.X + float32(cxCell*cellSize),
 			Y: dstGrid.Y + float32(cyCell*cellSize),
 			W: cellSize,
 			H: cellSize,
 		}
-		pt.Stroke(cellR, ui.Hex("#007AFF"), 1.5, 2)
+		// High-contrast dual-ring optical reticle (white outer + Leica Vermilion inner)
+		pt.Stroke(ui.Rect{X: cellR.X - 1, Y: cellR.Y - 1, W: cellR.W + 2, H: cellR.H + 2}, ui.RGBA(255, 255, 255, 0.92), 2, 1.2)
+		pt.Stroke(cellR, inks.Accent, 1.5, 1.75)
 	})
-	pt.Stroke(dstGrid, inks.Hairline, 11, 1)
+	pt.Stroke(dstGrid, inks.Hairline, 10, 1)
 
 	cr, cg, cb, _ := winapi.ColorAt(p.capture.Image, px, py)
 	colStr := FormatPickedColor(cr, cg, cb, p.colorFmt)
-	infoY := dstGrid.Y + gridDim + 8
-
-	swatch := ui.Rect{X: lx + 9, Y: infoY + 2, W: 14, H: 14}
-	pt.Fill(swatch, ui.RGB(cr, cg, cb), 7)
-	pt.Stroke(swatch, inks.Hairline, 7, 1)
-
-	colSize := float32(11.5)
-	if len(colStr) > 10 {
-		colSize = 9.5
+	fmtTag := "HEX"
+	switch p.colorFmt {
+	case ColorFormatRGB:
+		fmtTag = "RGB"
+	case ColorFormatHSL:
+		fmtTag = "HSL"
 	}
-	pt.RichText(lx+28, infoY+(11.5-colSize)*0.5, 0, ui.Span{Text: colStr, Size: colSize, Weight: 700, Color: inks.Primary})
-	pt.RichText(lx+9, infoY+20, 0, ui.Span{
-		Text:  fmt.Sprintf("%d, %d  ·  Shift", px, py),
-		Size:  10.5,
-		Color: inks.Secondary,
-	})
+	infoY := dstGrid.Y + gridDim + 7
+
+	// Row 1: Sampled color swatch + formatted color value (HEX / RGB / HSL)
+	colSize := float32(11.5)
+	if len(colStr) > 14 {
+		colSize = 9.0
+	} else if len(colStr) > 9 {
+		colSize = 9.8
+	}
+	colSpan := ui.Span{Text: colStr, Size: colSize, Weight: 700, Color: inks.Primary}
+	_, colTH := pt.MeasureText(0, colSpan)
+	swatchY := infoY + (colTH-13)*0.5
+	swatch := ui.Rect{X: lx + 9, Y: swatchY, W: 13, H: 13}
+	pt.Fill(swatch, ui.RGB(cr, cg, cb), 6.5)
+	pt.Stroke(swatch, inks.Hairline, 6.5, 1)
+	pt.RichText(lx+27, infoY, 0, colSpan)
+
+	// Row 2: Coordinates (left) + clean typographic format & Shift cue (right, zero pill clutter)
+	row2Y := infoY + 18
+	pt.RichText(lx+9, row2Y, 0, ui.Span{Text: fmt.Sprintf("%d, %d", px, py), Size: 10, Weight: 500, Color: inks.Secondary})
+
+	var rightSpans [2]ui.Span
+	rightSpans[0] = ui.Span{Text: fmtTag, Size: 9.8, Weight: 700, Color: inks.Accent}
+	rs := rightSpans[:1]
+	if !p.hasSelection {
+		rightSpans[1] = ui.Span{Text: " · Shift", Size: 9.5, Weight: 500, Color: inks.Secondary.Alpha(0.72)}
+		rs = rightSpans[:2]
+	}
+	rtw, _ := pt.MeasureText(0, rs...)
+	pt.RichText(lx+cardW-9-rtw, row2Y+0.5, 0, rs...)
 }
 
 func glassToolBtn(c *ui.Context, inks glasswork.InkColors, ic icons.IconPair, label, tip string, active, danger bool) bool {

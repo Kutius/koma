@@ -62,7 +62,7 @@ func (p *overlayPane) view(c *ui.Context) {
 	if p.bmp == nil || p.capture.Image == nil {
 		return
 	}
-	c.SetTheme(ui.DarkTheme())
+	c.SetTheme(ui.DarkTheme().WithAccent(ui.Hex("#FF5E3A")))
 	viewW, viewH := c.Size()
 	p.lastViewW, p.lastViewH = viewW, viewH
 	p.drainPendingRedact()
@@ -963,7 +963,6 @@ func (p *overlayPane) view(c *ui.Context) {
 			pt.Image(p.bmp, r, ui.FillBox)
 
 			veil := ui.RGBA(0, 0, 0, 0.42)
-			appleBlue := ui.Hex("#0A84FF")
 
 			showBox := p.dragMode == dragCreate || p.hasSelection
 			var bx0, by0, bx1, by1 float32
@@ -1111,21 +1110,73 @@ func (p *overlayPane) view(c *ui.Context) {
 					outerStrokeR = boxRadius + 1
 					innerStrokeR = boxRadius
 				}
-				pt.Stroke(ui.Rect{X: selRect.X - 1, Y: selRect.Y - 1, W: selRect.W + 2, H: selRect.H + 2}, ui.RGBA(255, 255, 255, 0.72), outerStrokeR, 1)
-				pt.Stroke(selRect, appleBlue, innerStrokeR, 1.8)
+				// Pure Dual-Contrast Leica EVF Viewfinder Frame: deep obsidian outer hairline + razor-crisp pure white core
+				// (color-neutral so it never collides with red, blue, or green annotations on any background!)
+				pt.Stroke(ui.Rect{X: selRect.X - 1.5, Y: selRect.Y - 1.5, W: selRect.W + 3, H: selRect.H + 3}, ui.RGBA(0, 0, 0, 0.52), outerStrokeR+0.5, 1.5)
+				pt.Stroke(selRect, ui.Hex("#FFFFFF").Alpha(0.96), innerStrokeR, 1.5)
+
+				// Pre-selection window/element snap: luminous corner viewfinder brackets with subtle vermilion lock glow
+				if !p.hasSelection && hasSnapTarget && selRect.W >= 36 && selRect.H >= 36 {
+					arm := min(float32(16), min(selRect.W, selRect.H)*0.22)
+					cr := min(max(boxRadius, 3), arm*0.55)
+					drawBracket := func(x0, y0, dx, dy float32) {
+						var path ui.Path
+						path.MoveTo(x0+dx*arm, y0)
+						path.LineTo(x0+dx*cr, y0)
+						path.QuadTo(x0, y0, x0, y0+dy*cr)
+						path.LineTo(x0, y0+dy*arm)
+						pt.StrokePath(&path, 4.2, ui.Hex("#FF5E3A").Alpha(0.36))
+						pt.StrokePath(&path, 2.2, ui.Hex("#FFFFFF").Alpha(0.98))
+					}
+					drawBracket(bx0, by0, 1, 1)
+					drawBracket(bx1, by0, -1, 1)
+					drawBracket(bx0, by1, 1, -1)
+					drawBracket(bx1, by1, -1, -1)
+				}
 
 				if p.hasSelection && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Dragging {
 					cx, cy := (bx0+bx1)/2, (by0+by1)/2
-					pts := [8][2]float32{
-						{bx0, by0}, {cx, by0}, {bx1, by0},
-						{bx1, cy}, {bx1, by1}, {cx, by1},
-						{bx0, by1}, {bx0, cy},
+					handleStroke := ui.Hex("#141416").Alpha(0.85)
+					// Crisp machined ceramic corner handles
+					corners := [4][2]float32{
+						{bx0, by0}, {bx1, by0}, {bx1, by1}, {bx0, by1},
 					}
-					for _, hp := range pts {
-						hr := ui.Rect{X: hp[0] - 4.5, Y: hp[1] - 4.5, W: 9, H: 9}
-						pt.Shadow(hr, 4.5, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.35))
-						pt.Fill(hr, ui.Hex("#FFFFFF"), 4.5)
-						pt.Stroke(hr, appleBlue, 4.5, 1.5)
+					for _, hp := range corners {
+						hr := ui.Rect{X: hp[0] - 4.25, Y: hp[1] - 4.25, W: 8.5, H: 8.5}
+						pt.Shadow(hr, 4.25, 0, 1.5, 4.5, 0, ui.RGBA(0, 0, 0, 0.38))
+						pt.Fill(hr, ui.Hex("#FFFFFF"), 4.25)
+						pt.Stroke(hr, handleStroke, 4.25, 1.45)
+					}
+					// Sleek machined edge pill grips (or compact pearls on narrow selections)
+					if selRect.W >= 56 {
+						for _, ey := range [2]float32{by0, by1} {
+							hr := ui.Rect{X: cx - 7, Y: ey - 2.6, W: 14, H: 5.2}
+							pt.Shadow(hr, 2.6, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.36))
+							pt.Fill(hr, ui.Hex("#FFFFFF"), 2.6)
+							pt.Stroke(hr, handleStroke, 2.6, 1.35)
+						}
+					} else {
+						for _, ey := range [2]float32{by0, by1} {
+							hr := ui.Rect{X: cx - 3.5, Y: ey - 3.5, W: 7, H: 7}
+							pt.Shadow(hr, 3.5, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.36))
+							pt.Fill(hr, ui.Hex("#FFFFFF"), 3.5)
+							pt.Stroke(hr, handleStroke, 3.5, 1.35)
+						}
+					}
+					if selRect.H >= 56 {
+						for _, ex := range [2]float32{bx0, bx1} {
+							hr := ui.Rect{X: ex - 2.6, Y: cy - 7, W: 5.2, H: 14}
+							pt.Shadow(hr, 2.6, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.36))
+							pt.Fill(hr, ui.Hex("#FFFFFF"), 2.6)
+							pt.Stroke(hr, handleStroke, 2.6, 1.35)
+						}
+					} else {
+						for _, ex := range [2]float32{bx0, bx1} {
+							hr := ui.Rect{X: ex - 3.5, Y: cy - 3.5, W: 7, H: 7}
+							pt.Shadow(hr, 3.5, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.36))
+							pt.Fill(hr, ui.Hex("#FFFFFF"), 3.5)
+							pt.Stroke(hr, handleStroke, 3.5, 1.35)
+						}
 					}
 				}
 

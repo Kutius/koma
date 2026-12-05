@@ -53,29 +53,29 @@ type InkColors struct {
 func (k Kind) Inks() InkColors {
 	if k == KindDark {
 		return InkColors{
-			Primary:      ui.RGBA(255, 255, 255, 0.94),
-			Secondary:    ui.RGBA(235, 235, 245, 0.66),
-			Hover:        ui.RGBA(255, 255, 255, 0.12),
-			Active:       ui.RGBA(255, 255, 255, 0.18),
-			Hairline:     ui.RGBA(255, 255, 255, 0.16),
-			Accent:       ui.Hex("#58B0FF"),
-			AccentFill:   ui.Hex("#0A84FF").Alpha(0.24),
-			AccentBorder: ui.Hex("#58B0FF").Alpha(0.42),
+			Primary:      ui.RGBA(244, 243, 239, 0.96),
+			Secondary:    ui.RGBA(228, 226, 220, 0.62),
+			Hover:        ui.RGBA(255, 255, 255, 0.09),
+			Active:       ui.RGBA(255, 255, 255, 0.15),
+			Hairline:     ui.RGBA(255, 255, 255, 0.11),
+			Accent:       ui.Hex("#FF5E3A"),
+			AccentFill:   ui.Hex("#FF5533").Alpha(0.18),
+			AccentBorder: ui.Hex("#FF5E3A").Alpha(0.40),
 			Danger:       ui.Hex("#FF6961"),
-			DangerFill:   ui.Hex("#FF453A").Alpha(0.22),
+			DangerFill:   ui.Hex("#FF453A").Alpha(0.18),
 		}
 	}
 	return InkColors{
-		Primary:      ui.RGBA(0, 0, 0, 0.86),
-		Secondary:    ui.RGBA(60, 60, 67, 0.72),
-		Hover:        ui.RGBA(0, 0, 0, 0.065),
-		Active:       ui.RGBA(0, 0, 0, 0.11),
-		Hairline:     ui.RGBA(0, 0, 0, 0.12),
-		Accent:       ui.Hex("#005AD6"),
-		AccentFill:   ui.Hex("#0066E6").Alpha(0.16),
-		AccentBorder: ui.Hex("#0066E6").Alpha(0.32),
-		Danger:       ui.Hex("#C81E1E"),
-		DangerFill:   ui.Hex("#FF3B30").Alpha(0.15),
+		Primary:      ui.RGBA(20, 20, 19, 0.94),
+		Secondary:    ui.RGBA(68, 66, 61, 0.70),
+		Hover:        ui.RGBA(20, 19, 16, 0.055),
+		Active:       ui.RGBA(20, 19, 16, 0.095),
+		Hairline:     ui.RGBA(20, 19, 16, 0.095),
+		Accent:       ui.Hex("#C42E16"),
+		AccentFill:   ui.Hex("#D9381E").Alpha(0.11),
+		AccentBorder: ui.Hex("#C42E16").Alpha(0.30),
+		Danger:       ui.Hex("#C42E16"),
+		DangerFill:   ui.Hex("#D9381E").Alpha(0.12),
 	}
 }
 

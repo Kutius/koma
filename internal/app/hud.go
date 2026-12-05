@@ -140,20 +140,20 @@ func (h *globalToastHUD) view(c *ui.Context) {
 	msg := h.msg
 	h.mu.Unlock()
 
-	surf := glasswork.Dark()
-	fg := ui.Hex("#FFFFFF")
+	surf := glasswork.Pill(glasswork.KindDark)
+	fg := ui.Hex("#F5F5F7")
 	if !dark {
-		surf = glasswork.Light()
-		fg = ui.Hex("#0F172A")
+		surf = glasswork.Pill(glasswork.KindLight)
+		fg = ui.Hex("#1D1D1F")
 	}
 
 	ui.Box(c).Fill().Center().Padding(8).Children(func() {
 		pill := ui.Row(c.Key("global-toast-pill")).
-			Height(38).Padding(0, 16, 0, 14).Gap(8).
-			Radius(19).Material(surf).AlignItems(ui.Center).
+			Height(40).Padding(0, 17, 0, 14).Gap(8).
+			Radius(20).Material(surf).AlignItems(ui.Center).
 			Transition(glasswork.ToolbarAppearTransition(8))
 		pill.Children(func() {
-			ui.Icon(c, icons.Check.Active).Size(15, 15).TextColor(ui.Hex("#34C759")).Shrink(0)
+			ui.Icon(c, icons.Check.Active).Size(15.5, 15.5).TextColor(ui.Hex("#34C759")).Shrink(0)
 			ui.Text(c, msg).FontSize(12.5).FontWeight(600).TextColor(fg).SingleLine()
 		})
 	})
@@ -260,7 +260,7 @@ func (d *delayCountdownHUD) view(c *ui.Context) {
 	ui.Box(c).Fill().Center().Padding(8).Children(func() {
 		pill := ui.Row(c.Key("delay-hud-pill")).
 			Height(42).Padding(0, 10, 0, 14).Gap(9).
-			Radius(21).Material(glasswork.Dark()).AlignItems(ui.Center).
+			Radius(21).Material(glasswork.Pill(glasswork.KindDark)).AlignItems(ui.Center).
 			Transition(glasswork.ToolbarAppearTransition(-6))
 		pill.Clicked()
 		pill.Children(func() {

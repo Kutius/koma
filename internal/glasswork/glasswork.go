@@ -57,6 +57,12 @@ func dim3(k vec3) vec3 {
 	return pow(clamp(k, vec3(0.0), vec3(1.0)), vec3(1.0/2.2))
 }
 
+func glassGrain(p vec2) float {
+	p3 := fract(vec3(p.x, p.y, p.x) * 0.1031)
+	p3 += dot(p3, p3.yzx+33.33)
+	return fract((p3.x+p3.y)*p3.z) - 0.5
+}
+
 func Fragment(dst vec4, pos vec2) vec4 {
 	sz := rectSize()
 	hb := sz * 0.5
@@ -133,7 +139,22 @@ func Fragment(dst vec4, pos vec2) vec4 {
 			luma := dot(glass, vec3(0.2126, 0.7152, 0.0722))
 			glass = max(mix(vec3(luma), glass, Saturation), vec3(0.0))
 		}
-		glass = mix(glass, TintColor.rgb, Frost)
+		// Layered architectural smoked-glass body: subtle top-to-bottom density gradient
+		// gives dark frosted slabs physical weight & figure-ground presence over obsidian walls.
+		bodyTint := TintColor.rgb
+		if IsDark > 0.5 {
+			vF := clamp(0.5+0.5*ny, 0.0, 1.0)
+			bodyTint = mix(TintColor.rgb+vec3(0.022, 0.022, 0.025), TintColor.rgb*0.86, vF)
+		}
+		glass = mix(glass, bodyTint, Frost)
+		if IsDark > 0.5 {
+			// Tactile satin micro-etched dark frosted glass grain (breaks flat digital feel)
+			glass += vec3(glassGrain(pos) * (2.6 / 255.0))
+			// Soft 4px internal light-catching bevel thickness just inside the frosted slab rim
+			devPxC := 1.0 / (unit * pixelScale())
+			slabRim := exp(-pow((dist+devPxC*3.5)/max(devPxC*3.0, 1.8), 2.0)) * smoothstep(0.0, devPxC*1.2, -dist)
+			glass += vec3(0.048, 0.048, 0.052) * slabRim * (0.60 + clamp(-dir.y, 0.0, 1.0)*0.65)
+		}
 	} else {
 		// Mode 0: Clear Optical Lens / Floating Toolbar Pill (bilalgursen GlassLayer clear):
 		// Slight center magnification + curved meniscus inward refraction + subtle chromatic split.
@@ -153,19 +174,34 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		}
 	}
 
-	// Top atmospheric sky reflection (bilalgursen engine.ts lines 1160-1163).
+	// Architectural cut-crystal upper reflection: razor-restrained neutral studio sheen
+	// along the upper bevel shoulder (never cloudy or plastic).
 	if TopRefl > 0.001 {
-		top := (1.0-smoothstep(-0.05, 0.75, ny))*(1.0-nx*0.12)*TopRefl*0.6 + 0.02*(TopRefl/0.30)
-		topDim := dim3(vec3(1.0) - vec3(1.0, 1.0, 0.72)*top)
-		glass = glass * topDim
+		topArc := (1.0 - smoothstep(-0.94, 0.10, ny)) * (1.0 - abs(nx)*0.16)
+		domeShoulder := smoothstep(-0.96, -0.45, ny) * (1.0 - smoothstep(-0.45, 0.12, ny))
+		if IsDark > 0.5 {
+			glass += vec3(1.0) * (topArc*0.18 + domeShoulder*0.12) * TopRefl
+		} else {
+			glass = mix(glass, vec3(1.0), clamp((topArc*0.48+domeShoulder*0.20)*TopRefl, 0.0, 0.38))
+		}
 	}
 
-	// Clear lens subtle tint veil (keeps glass bright on light theme, smoky on dark theme).
+	// Clear lens veil: optically clearer right along the cut outer chamfer so refracted architectural lines pop!
 	if Mode < 0.5 {
-		glass = mix(glass, TintColor.rgb, Frost)
+		frostHere := Frost * (1.0 - edge*0.35)
+		lensTint := TintColor.rgb
+		if IsDark > 0.5 {
+			vL := clamp(0.5+0.5*ny, 0.0, 1.0)
+			lensTint = mix(TintColor.rgb+vec3(0.020, 0.020, 0.024), TintColor.rgb*0.85, vL)
+		}
+		glass = mix(glass, lensTint, frostHere)
+		if IsDark > 0.5 {
+			glass += vec3(glassGrain(pos) * (1.4 / 255.0))
+		}
 	}
 
-	// 3-band gamma-correct optical inner meniscus shading (bilalgursen lines 1197-1209).
+	// 3-band gamma-correct optical inner meniscus shading:
+	// gentle cool optical depth on light glass (never muddy gray), richer sculptural depth on dark glass.
 	up := clamp(-dir.y, 0.0, 1.0)
 	right := clamp(dir.x, 0.0, 1.0)
 	left := clamp(-dir.x, 0.0, 1.0)
@@ -173,46 +209,53 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	if InnerStrength > 0.001 {
 		innerBand := smoothstep(bevel*-0.19, bevel*-0.024, dist)
-		glass *= dim1(1.0 - innerBand*(up+left*0.6+right*0.3+down*0.15)*InnerStrength*2.2)
+		innerWeight := up*0.55 + left*0.50 + right*0.35 + down*0.25
+		if IsDark > 0.5 {
+			innerWeight = up*0.95 + left*0.60 + right*0.32 + down*0.18
+		}
+		glass *= dim1(1.0 - innerBand*innerWeight*InnerStrength*1.55)
 
 		deepBand := smoothstep(bevel*-0.73, bevel*-0.13, dist)
-		glass *= dim1(1.0 - deepBand*left*InnerStrength*2.0)
+		glass *= dim1(1.0 - deepBand*left*InnerStrength*1.25)
 
 		ringU := (dist + bevel*0.45) / max(bevel*0.26, 1.0)
 		ring := exp(-ringU * ringU)
-		glass *= dim1(1.0 - ring*(right*0.9+up*0.5+left*0.4+down*0.3)*InnerStrength*1.5)
+		glass *= dim1(1.0 - ring*(right*0.75+up*0.35+left*0.35+down*0.25)*InnerStrength*1.10)
 	}
 
-	// Optical rim light + 3D Fresnel + real surrounding color mirroring (bilalgursen engine.ts lines 1205-1257).
+	// Precision ground-crystal chamfer rim + sharp 3D Fresnel + diagonal bevel glints + color mirroring.
 	if RimStrength > 0.001 {
-		fresnel := pow(clamp(1.0-normal.z, 0.0, 1.0), 6.0)
+		fresnel := pow(clamp(1.0-normal.z, 0.0, 1.0), 4.6)
 		devPxU := 1.0 / (unit * pixelScale())
-		rimW := max(devPxU*0.95, 0.85)
-		rimLine := 1.0 - smoothstep(0.0, rimW*1.35, abs(dist+rimW*1.5))
+		rimW := max(devPxU*0.92, 0.80)
+		// Crisp knife-edge 1px specular chamfer cut
+		rimLine := 1.0 - smoothstep(0.0, rimW*1.22, abs(dist+rimW*1.25))
+		// Tight inner total-internal-reflection shadow groove (gives hard machined crystal thickness!)
+		tirGroove := exp(-pow((dist+rimW*3.2)/max(rimW*1.5, 1.1), 2.0)) * smoothstep(0.0, rimW*1.2, -dist)
 
-		// Exact bilalgursen studio lighting: curved left/right end glints + subtle bottom bounce,
-		// NO flat white stripe along the top edge!
-		fall := exp(-(ly / 30.0) * (ly / 30.0))
-		studio := right*right*fall*0.90 + down*down*0.20 + left*left*0.55
+		// Hard-edged diagonal architectural specular arcs peaking tightly on curved corners & pill endcaps:
+		fall := exp(-(ly / 28.0) * (ly / 28.0))
+		cornerCurv := pow(clamp(abs(dir.x)*abs(dir.y)*2.0, 0.0, 1.0), 0.85)
+		tlSpec := pow(max(dot(dir, normalize(vec2(-0.72, -0.69))), 0.0), 2.6) * (0.24 + 0.90*cornerCurv)
+		brSpec := pow(max(dot(dir, normalize(vec2(0.72, 0.69))), 0.0), 3.0) * (0.18 + 0.80*cornerCurv)
+		endBias := smoothstep(0.45, 0.96, abs(nx))
+		studio := right*right*fall*0.80 + left*left*fall*0.58 + down*down*0.14 + tlSpec*1.05 + brSpec*0.68 + endBias*0.12
 
-		// Localized specular rim sheen near the hovered cursor (never flashes the whole top edge!).
 		cursorSpot := 0.0
 		if LightMix > 0.001 {
 			cReach := clamp(min(sz.x, sz.y)*1.75, 52.0, 120.0)
 			cDist := length(localDip-LightPos) / cReach
-			cursorSpot = exp(-cDist*cDist*1.6) * LightMix * 0.26
+			cursorSpot = exp(-cDist*cDist*1.6) * LightMix * 0.36
 		}
 		rimDir := studio + cursorSpot
 		front := right
 		back := left
 
-		// Mirror colorful surroundings outside the rim into the curved bevel crescent!
-		// Early-out for interior pixels (-dist >= mirrorDepth) skips 2 texture fetches per pixel.
 		rimCol := vec3(1.0)
-		mirrorDepth := min(halfU.x, halfU.y) * 0.58
+		mirrorDepth := min(halfU.x, halfU.y) * 0.56
 		if MirrorAmt > 0.01 && Mode < 0.5 && -dist < mirrorDepth {
 			into := clamp(-dist/max(mirrorDepth, 1.0), 0.0, 1.0)
-			reachDip := clamp(sz.y*0.48, 18.0, 56.0)
+			reachDip := clamp(sz.y*0.48, 18.0, 54.0)
 			lookDip := reachDip * (1.0 - into)
 			rimAtDip := pos - dir*(dist*unit)
 			seen1 := backdropSample(rimAtDip + dir*(lookDip*0.45)).rgb
@@ -221,36 +264,58 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 			seenMax := max(max(seen.r, seen.g), seen.b)
 			bounce := mix(vec3(1.0), seen/max(seenMax, 0.001), smoothstep(0.10, 0.55, seenMax))
-			rimCol = mix(vec3(1.0), bounce, down*0.55)
-			rimCol = mix(rimCol, bounce*0.65, back*0.80)
+			rimCol = mix(vec3(1.0), bounce, down*0.48)
+			rimCol = mix(rimCol, bounce*0.72, back*0.68)
 
-			// Subtle neighbor color reflection band along the inner curved meniscus
-			band := pow(1.0-into, 1.35) * 0.42 * smoothstep(0.0, rimW*1.8, -dist)
+			band := pow(1.0-into, 1.55) * 0.42 * smoothstep(0.0, rimW*1.6, -dist)
 			mirror := min(max(rimLine*0.65, band), 1.0) * MirrorAmt
 			lumaS := dot(seen, vec3(0.2126, 0.7152, 0.0722))
 			chromaS := seenMax - min(min(seen.r, seen.g), seen.b)
 			if chromaS > 0.06 {
-				glass = mix(glass, max(glass, seen*1.08), mirror*clamp(chromaS*1.8, 0.0, 0.65))
-			} else if lumaS > 0.75 {
-				glass += vec3(0.08) * mirror
+				glass = mix(glass, max(glass, seen*1.10), mirror*clamp(chromaS*1.9, 0.0, 0.68))
+			} else if lumaS > 0.72 {
+				glass += vec3(0.09) * mirror
 			}
 		}
 
-		// Attenuate rim slightly in light mode so white highlight stays crisp without blowing out.
-		rimScale := RimStrength
-		if IsDark > 0.5 {
-			rimScale = RimStrength * 0.78
+		// Subtle crisp dark internal-reflection groove inside the bright cut edge
+		if Mode < 0.5 {
+			grooveAmt := 0.075
+			if IsDark > 0.5 {
+				grooveAmt = 0.14
+			}
+			glass *= 1.0 - tirGroove*grooveAmt
 		}
-		glass += rimCol * (rimLine*rimDir*rimScale + fresnel*front*0.045)
+
+		rimScale := RimStrength
+		fresnelAmt := 0.11
+		if IsDark > 0.5 {
+			rimScale = RimStrength * 0.68
+			fresnelAmt = 0.09
+		}
+		glass += rimCol * (rimLine*rimDir*rimScale + fresnel*(0.35+front*0.35+cornerCurv*0.42)*fresnelAmt)
+
+		// Crisp optical thickness outer edge definition so clear crystal capsules separate sharply
+		if Mode < 0.5 {
+			outerHair := smoothstep(-devPxU*1.15-aa, -devPxU*0.10, dist) * (0.58 + down*0.42)
+			if IsDark < 0.5 {
+				glass = mix(glass, vec3(0.08, 0.08, 0.07), outerHair*0.16)
+			} else {
+				glass = mix(glass, vec3(0.0), outerHair*0.30)
+			}
+		}
 	}
 
-	// Warm internal caustic gathering along the bottom curved meniscus (bilalgursen line 1280).
+	// Subtle colorless internal caustic gathering along the bottom curved meniscus.
 	if Caustic > 0.001 {
-		glass += vec3(1.0, 0.92, 0.86) * smoothstep(0.72, 0.98, depth) * down * Caustic
+		causticTint := vec3(1.0)
+		if IsDark > 0.5 {
+			causticTint = vec3(0.92, 0.92, 0.94)
+		}
+		glass += causticTint * smoothstep(0.68, 0.98, depth) * down * Caustic
 	}
 
-	// Interactive internal press glow (bilalgursen GLOW + LIGHT: starts focused at press point,
-	// spreads smoothly outward as it decays, and brightens luminance cleanly while preserving hue!).
+	// Interactive internal press glow (starts focused at press point, spreads smoothly outward).
 	if PressAmt > 0.004 {
 		baseSpan := clamp(max(sz.x, sz.y)*0.90, 36.0, 180.0)
 		span := baseSpan * (0.48 + 0.62*clamp(PressSpread, 0.0, 1.0))
@@ -259,20 +324,28 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		glassL := max(dot(glass, vec3(0.2126, 0.7152, 0.0722)), 0.001)
 		glass *= pow(glassL, 1.0/(1.0+glowHere)) / glassL
 
-		whiteStrength := 0.28
+		whiteStrength := 0.26
 		if IsDark > 0.5 {
-			whiteStrength = 0.16
+			whiteStrength = 0.15
 		}
 		whiteGlow := PressAmt * whiteStrength * max(1.0-pd, 0.0)
 		glass = mix(glass, vec3(1.0), clamp(whiteGlow, 0.0, 0.55))
 	}
 
-	// Crisp inset optical border line (especially refined on GlassCard & light capsules).
+	// Directional crisp 1px optical hairline border (pure colorless white catchlight at top, softer sides/bottom).
 	if BorderAlpha > 0.001 && BorderWidth > 0.0 {
 		bwU := BorderWidth / unit
 		bLine := smoothstep(-bwU-aa, -bwU+aa, dist)
-		borderCol := vec3(1.0)
-		glass = mix(glass, borderCol, bLine*BorderAlpha)
+		borderDir := 0.68 + up*0.65 - down*0.26
+		glass = mix(glass, vec3(1.0), clamp(bLine*BorderAlpha*borderDir, 0.0, 0.90))
+		// Razor-thin hardware outer contact seal on both Light & Dark slabs for crisp cut-glass edge contrast
+		devPxU := 1.0 / (unit * pixelScale())
+		outSep := smoothstep(-devPxU*0.95-aa, -devPxU*0.1, dist)
+		if IsDark < 0.5 {
+			glass = mix(glass, vec3(0.08, 0.08, 0.09), outSep*0.085)
+		} else {
+			glass = mix(glass, vec3(0.0), outSep*0.52)
+		}
 	}
 
 	glass = clamp(glass, vec3(0.0), vec3(1.0))
@@ -314,6 +387,12 @@ func dim1(k float) float {
 
 func dim3(k vec3) vec3 {
 	return pow(clamp(k, vec3(0.0), vec3(1.0)), vec3(1.0/2.2))
+}
+
+func glassGrain(p vec2) float {
+	p3 := fract(vec3(p.x, p.y, p.x) * 0.1031)
+	p3 += dot(p3, p3.yzx+33.33)
+	return fract((p3.x+p3.y)*p3.z) - 0.5
 }
 
 func Fragment(dst vec4, pos vec2) vec4 {
@@ -366,11 +445,56 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	ly := local.y
 
 	glass := TintColor.rgb
-	alpha := BaseAlpha * (1.0 - edge*0.14)
+	alpha := BaseAlpha * (1.0 - edge*0.08)
+
+	// Architectural Primary CTA & Floating Pill Optical Depth:
+	// Supports 3 distinct precision finishes:
+	//   1. Luminous Ceramic Ivory CTA (luma > 0.78, e.g. #F4F3EE on Dark obsidian)
+	//   2. Machined Anodized Obsidian CTA (luma < 0.22 & low chroma, e.g. #151517 on Light alabaster)
+	//   3. Saturated Tinted CTA (chroma > 0.18) or Neutral Dark/Light Floating Pill
+	tintMax := max(max(TintColor.r, TintColor.g), TintColor.b)
+	tintMin := min(min(TintColor.r, TintColor.g), TintColor.b)
+	tintChroma := tintMax - tintMin
+	tintLuma := dot(TintColor.rgb, vec3(0.2126, 0.7152, 0.0722))
+	isTintedCTA := tintChroma > 0.18
+	isCeramicCTA := !isTintedCTA && tintLuma > 0.78 && BorderAlpha < 0.01
+	isObsidianCTA := !isTintedCTA && tintLuma < 0.20 && BorderAlpha < 0.01
+	vGrad := clamp(0.5+0.5*ny, 0.0, 1.0)
+	if isTintedCTA {
+		topLift := mix(TintColor.rgb, vec3(1.0), 0.10)
+		botDeep := TintColor.rgb * 0.86
+		glass = mix(topLift, botDeep, vGrad)
+	} else if isCeramicCTA {
+		topCer := min(TintColor.rgb+vec3(0.045, 0.045, 0.040), vec3(1.0))
+		botCer := TintColor.rgb * 0.935
+		glass = mix(topCer, botCer, vGrad)
+	} else if isObsidianCTA {
+		topObs := TintColor.rgb + vec3(0.075, 0.075, 0.080)
+		botObs := TintColor.rgb * 0.76
+		glass = mix(topObs, botObs, vGrad)
+	} else if IsDark > 0.5 {
+		topCarb := TintColor.rgb + vec3(0.028, 0.028, 0.030)
+		botCarb := TintColor.rgb * 0.82
+		glass = mix(topCarb, botCarb, vGrad)
+	} else {
+		topCer := min(TintColor.rgb+vec3(0.025, 0.025, 0.022), vec3(1.0))
+		botCer := TintColor.rgb * 0.96
+		glass = mix(topCer, botCer, vGrad)
+	}
 
 	if TopRefl > 0.001 {
-		top := (1.0-smoothstep(-0.05, 0.75, ny))*(1.0-nx*0.12)*TopRefl*0.6 + 0.02*(TopRefl/0.30)
-		glass *= dim3(vec3(1.0) - vec3(1.0, 1.0, 0.72)*top)
+		topArc := (1.0 - smoothstep(-0.92, 0.04, ny)) * (1.0 - abs(nx)*0.22)
+		if isCeramicCTA {
+			glass = mix(glass, vec3(1.0), clamp(topArc*TopRefl*0.55, 0.0, 0.26))
+		} else if isObsidianCTA {
+			glass += vec3(1.0) * topArc * TopRefl * 0.16
+		} else if isTintedCTA {
+			glass = mix(glass, vec3(1.0), clamp(topArc*TopRefl*0.28, 0.0, 0.14))
+		} else if IsDark > 0.5 {
+			glass += vec3(1.0) * topArc * TopRefl * 0.11
+		} else {
+			glass = mix(glass, vec3(1.0), clamp(topArc*TopRefl*0.42, 0.0, 0.24))
+		}
 	}
 
 	up := clamp(-dir.y, 0.0, 1.0)
@@ -380,38 +504,56 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	if InnerStrength > 0.001 {
 		innerBand := smoothstep(bevel*-0.19, bevel*-0.024, dist)
-		glass *= dim1(1.0 - innerBand*(up+left*0.6+right*0.3+down*0.15)*InnerStrength*2.2)
+		wInner := up*0.35 + left*0.45 + right*0.30 + down*0.25
+		glass *= dim1(1.0 - innerBand*wInner*InnerStrength*1.05)
 		deepBand := smoothstep(bevel*-0.73, bevel*-0.13, dist)
-		glass *= dim1(1.0 - deepBand*left*InnerStrength*2.0)
-		ringU := (dist + bevel*0.45) / max(bevel*0.26, 1.0)
-		ring := exp(-ringU * ringU)
-		glass *= dim1(1.0 - ring*(right*0.9+up*0.5+left*0.4+down*0.3)*InnerStrength*1.5)
+		glass *= dim1(1.0 - deepBand*left*InnerStrength*0.80)
 	}
 
 	if RimStrength > 0.001 {
-		fresnel := pow(clamp(1.0-normal.z, 0.0, 1.0), 6.0)
+		fresnel := pow(clamp(1.0-normal.z, 0.0, 1.0), 4.0)
 		devPxU := 1.0 / (unit * pixelScale())
-		rimW := max(devPxU*0.95, 0.85)
-		rimLine := 1.0 - smoothstep(0.0, rimW*1.35, abs(dist+rimW*1.5))
-		fall := exp(-(ly / 30.0) * (ly / 30.0))
-		studio := right*right*fall*0.90 + down*down*0.20 + left*left*0.55
+		rimW := max(devPxU*1.0, 0.85)
+		rimLine := 1.0 - smoothstep(0.0, rimW*1.45, abs(dist+rimW*1.35))
+		fall := exp(-(ly / 32.0) * (ly / 32.0))
+		cornerCurv := pow(clamp(abs(dir.x)*abs(dir.y)*2.0, 0.0, 1.0), 0.75)
+		tlSpec := pow(max(dot(dir, normalize(vec2(-0.72, -0.69))), 0.0), 2.2) * (0.28 + 0.82*cornerCurv)
+		brSpec := pow(max(dot(dir, normalize(vec2(0.72, 0.69))), 0.0), 2.6) * (0.20 + 0.72*cornerCurv)
+		studio := right*right*fall*0.85 + down*down*0.18 + left*left*fall*0.55 + tlSpec*0.90 + brSpec*0.62
+		if isTintedCTA {
+			studio += up * up * 0.24 * (1.0 - abs(nx)*0.30)
+		}
 		cursorSpot := 0.0
 		if LightMix > 0.001 {
 			cReach := clamp(min(sz.x, sz.y)*1.75, 52.0, 120.0)
 			cDist := length(localDip-LightPos) / cReach
-			cursorSpot = exp(-cDist*cDist*1.6) * LightMix * 0.26
+			cursorSpot = exp(-cDist*cDist*1.6) * LightMix * 0.34
 		}
 		rimScale := RimStrength
-		if IsDark > 0.5 {
-			rimScale = RimStrength * 0.78
+		if IsDark > 0.5 && !isTintedCTA && !isObsidianCTA && !isCeramicCTA {
+			rimScale = RimStrength * 0.58
 		}
-		rimAdd := rimLine*(studio+cursorSpot)*rimScale + fresnel*right*0.045
+		if isObsidianCTA {
+			rimScale = RimStrength * 0.52
+		}
+		if isCeramicCTA {
+			// Crisp machined dark outer rim + bright upper polish on ceramic ivory CTA
+			outerHair := smoothstep(-devPxU*1.1-aa, -devPxU*0.12, dist)
+			glass = mix(glass, vec3(0.08, 0.08, 0.07), outerHair*0.14)
+		}
+		rimAdd := rimLine*(studio+cursorSpot)*rimScale + fresnel*(0.05+right*0.05+cornerCurv*0.07)
 		glass += vec3(1.0) * rimAdd
-		alpha = clamp(alpha+rimAdd*0.5, 0.0, 1.0)
+		alpha = clamp(alpha+rimAdd*0.42, 0.0, 1.0)
 	}
 
 	if Caustic > 0.001 {
-		glass += vec3(1.0, 0.92, 0.86) * smoothstep(0.72, 0.98, depth) * down * Caustic
+		causticCol := vec3(1.0)
+		if isTintedCTA {
+			causticCol = mix(TintColor.rgb, vec3(1.0), 0.45)
+		} else if IsDark > 0.5 {
+			causticCol = vec3(0.92, 0.92, 0.94)
+		}
+		glass += causticCol * smoothstep(0.68, 0.98, depth) * down * Caustic
 	}
 
 	if PressAmt > 0.004 {
@@ -421,9 +563,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		glowHere := PressAmt * 1.55 * exp(-pd*pd*2.0)
 		glassL := max(dot(glass, vec3(0.2126, 0.7152, 0.0722)), 0.001)
 		glass *= pow(glassL, 1.0/(1.0+glowHere)) / glassL
-		whiteStrength := 0.28
+		whiteStrength := 0.26
 		if IsDark > 0.5 {
-			whiteStrength = 0.16
+			whiteStrength = 0.14
 		}
 		whiteGlow := PressAmt * whiteStrength * max(1.0-pd, 0.0)
 		glass = mix(glass, vec3(1.0), clamp(whiteGlow, 0.0, 0.55))
@@ -432,8 +574,17 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	if BorderAlpha > 0.001 && BorderWidth > 0.0 {
 		bwU := BorderWidth / unit
 		bLine := smoothstep(-bwU-aa, -bwU+aa, dist)
-		glass = mix(glass, vec3(1.0), bLine*BorderAlpha)
-		alpha = clamp(alpha+bLine*BorderAlpha*0.45, 0.0, 1.0)
+		borderDir := 0.62 + up*0.72 - down*0.28
+		glass = mix(glass, vec3(1.0), clamp(bLine*BorderAlpha*borderDir, 0.0, 0.88))
+		// Razor-thin neutral outer seal on both light & dark floating pills for crisp hardware edge separation
+		devPxU := 1.0 / (unit * pixelScale())
+		outSep := smoothstep(-devPxU*0.95-aa, -devPxU*0.1, dist)
+		if IsDark > 0.5 {
+			glass = mix(glass, vec3(0.0), outSep*0.35)
+		} else {
+			glass = mix(glass, vec3(0.08, 0.08, 0.09), outSep*0.095)
+		}
+		alpha = clamp(alpha+bLine*BorderAlpha*0.35, 0.0, 1.0)
 	}
 
 	glass = clamp(glass, vec3(0.0), vec3(1.0))
@@ -544,7 +695,7 @@ type interactiveSurface struct {
 	lightMix    float32
 }
 
-// Light creates a crystal-clear optical liquid glass lens for light themes (dark ink).
+// Light creates a precision cut-crystal lens for light themes (dark archival ink).
 func Light() Surface {
 	return Surface{
 		Kind:       KindLight,
@@ -557,7 +708,7 @@ func Light() Surface {
 	}
 }
 
-// Dark creates a crystal-clear smoky optical liquid glass lens for dark themes (light ink).
+// Dark creates a precision smoked-crystal lens for dark themes (ceramic light ink).
 func Dark() Surface {
 	return Surface{
 		Kind:       KindDark,
@@ -570,14 +721,14 @@ func Dark() Surface {
 	}
 }
 
-// Card creates a bilalgursen GlassCard-style frosted radial-refraction panel for drawers & sheets.
+// Card creates a thick architectural frosted cut-crystal panel for drawers & sheets.
 func Card(kind Kind) Surface {
 	s := Light()
 	if kind == KindDark {
 		s = Dark()
 	}
 	s.Preset = PresetCard
-	s.Blur = 5.5
+	s.Blur = 16.0
 	s.Shadow = true
 	s.CursorLite = false
 	return s
@@ -756,30 +907,30 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 			}
 			zIsDark = 1.0
 			zAlpha = 0.94
-			zRim = 0.55
-			zInner = 0.10
-			zTopRefl = 0.28
-			zCaustic = 0.08
+			zRim = 0.56
+			zInner = 0.075
+			zTopRefl = 0.34
+			zCaustic = 0.13
 		} else {
 			if s.Kind == KindDark {
 				zIsDark = 1.0
-				zTint = ui.Hex("#20232C")
-				zAlpha = 0.78
-				zRim = 0.42
-				zInner = 0.09
-				zTopRefl = 0.16
-				zCaustic = 0.05
-				zBorderA = 0.16
+				zTint = ui.Hex("#1C1C1E")
+				zAlpha = 0.91
+				zRim = 0.36
+				zInner = 0.05
+				zTopRefl = 0.20
+				zCaustic = 0.055
+				zBorderA = 0.20
 				zBorderW = 1.0
 			} else {
 				zIsDark = 0.0
-				zTint = ui.Hex("#F8FAFC")
-				zAlpha = 0.78
-				zRim = 0.48
-				zInner = 0.08
-				zTopRefl = 0.18
+				zTint = ui.Hex("#FAFAFC")
+				zAlpha = 0.92
+				zRim = 0.44
+				zInner = 0.04
+				zTopRefl = 0.24
 				zCaustic = 0.05
-				zBorderA = 0.45
+				zBorderA = 0.58
 				zBorderW = 1.0
 			}
 		}
@@ -795,12 +946,24 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 
 		if s.Shadow {
 			if s.Preset == PresetTinted {
-				p.Shadow(box, rad, 0, 6, 18, 0, zTint.Alpha(0.32))
-				p.Shadow(box, rad, 0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.14))
+				// Grounded machined architectural shadow (works cleanly for Obsidian, Ceramic Ivory, & Tinted CTAs)
+				luma := 0.2126*float32(zTint.R)/255.0 + 0.7152*float32(zTint.G)/255.0 + 0.0722*float32(zTint.B)/255.0
+				if luma > 0.75 {
+					p.Shadow(box, rad, 0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.44))
+					p.Shadow(box, rad, 0, 1, 5, 0, ui.RGBA(255, 255, 255, 0.14))
+				} else if luma < 0.22 {
+					p.Shadow(box, rad, 0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.22))
+					p.Shadow(box, rad, 0, 2, 5, 0, ui.RGBA(0, 0, 0, 0.14))
+				} else {
+					p.Shadow(box, rad, 0, 4, 14, 0, zTint.Alpha(0.22))
+					p.Shadow(box, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.18))
+				}
 			} else if s.Kind == KindDark {
-				p.Shadow(box, rad, 0, 3, 10, 0, ui.RGBA(0, 0, 0, 0.26))
+				p.Shadow(box, rad, 0, 14, 34, 0, ui.RGBA(0, 0, 0, 0.52))
+				p.Shadow(box, rad, 0, 3, 9, 0, ui.RGBA(0, 0, 0, 0.30))
 			} else {
-				p.Shadow(box, rad, 0, 3, 10, 0, ui.RGBA(15, 23, 42, 0.09))
+				p.Shadow(box, rad, 0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.10))
+				p.Shadow(box, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.06))
 			}
 		}
 
@@ -856,15 +1019,17 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 
 	if s.Kind == KindDark {
 		isDark = 1.0
-		tintRGB = ui.Hex("#1A1B1F")
+		tintRGB = ui.Hex("#1C1C20")
+		if s.Preset == PresetCard {
+			tintRGB = ui.Hex("#202024")
+		}
 	} else {
 		isDark = 0.0
-		tintRGB = ui.Hex("#FFFFFF")
+		tintRGB = ui.Hex("#FAF9F5")
 	}
 
 	switch s.Preset {
 	case PresetTinted:
-		// Faithful to bilalgursen GlassButton material="tinted": no flat white border ring!
 		mode = 2.0
 		tintRGB = s.Tint
 		if tintRGB.A == 0 {
@@ -876,9 +1041,9 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 		edgeBand = 0.35
 		dispersion = 0.0
 		saturation = 1.0
-		rimStrength = 0.55
-		innerStr = 0.10
-		topRefl = 0.28
+		rimStrength = 0.44
+		innerStr = 0.06
+		topRefl = 0.24
 		caustic = 0.08
 		mirrorAmt = 0.0
 		borderAlpha = 0.0
@@ -886,52 +1051,61 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 		blur = 2.2
 
 	case PresetCard:
-		// Faithful to bilalgursen glass-card.tsx CARD_OPTICS:
-		// Radial bend, 5.5px frost, calm tint, subtle 1px hairline border (and NO stacked studio rim light).
+		// Architectural thick cut-crystal frosted slab: rhythmic fluted light columns softly glow
+		// behind the sheet while dark smoked glass carries rich tactile mass & satin mineral grain.
 		mode = 1.0
 		if s.Kind == KindDark {
-			frost = 0.58
-			borderAlpha = 0.18
+			frost = 0.72
+			borderAlpha = 0.26
+			innerStr = 0.05
+			topRefl = 0.28
+			rimStrength = 0.40
 		} else {
 			frost = 0.68
-			borderAlpha = 0.42
+			borderAlpha = 0.80
+			innerStr = 0.02
+			topRefl = 0.30
+			rimStrength = 0.36
 		}
-		refract = 18.0
-		bendCurve = 9.75
-		edgeBand = 0.35
-		dispersion = 0.0
-		saturation = 1.15
-		rimStrength = 0.0
-		innerStr = 0.04
-		topRefl = 0.08
-		caustic = 0.03
+		refract = 20.0
+		bendCurve = 8.8
+		edgeBand = 0.32
+		dispersion = 0.08
+		saturation = 1.24
+		caustic = 0.045
 		mirrorAmt = 0.0
 		borderW = 1.0
-		blur = 5.5
+		blur = s.Blur
+		if blur <= 0 {
+			blur = 20.0
+		}
 
 	default:
-		// PresetLens: bilalgursen GlassLayer clear optics — pure optical meniscus,
-		// ZERO flat white border ring! Separation comes purely from curved refraction,
-		// 3-band inner meniscus shading, directional end glints, and soft ambient shadow.
+		// PresetLens: precision bevel-cut optical crystal — razor-clear core with crisp chamfered
+		// refraction bending straight architectural flutes & micro-grids cleanly around the rim.
 		mode = 0.0
 		if s.Kind == KindDark {
-			frost = clamp32(max(s.Floor, 0.22+0.20*s.Density), 0.18, 0.72)
-			saturation = 1.32
+			frost = clamp32(max(s.Floor, 0.14+0.15*s.Density), 0.12, 0.56)
+			saturation = 1.24
+			innerStr = 0.085
+			topRefl = 0.26
+			rimStrength = 0.62
+			caustic = 0.065
 		} else {
-			frost = clamp32(max(s.Floor, 0.14+0.20*s.Density), 0.12, 0.72)
-			saturation = 1.38
+			frost = clamp32(max(s.Floor, 0.14+0.15*s.Density), 0.12, 0.58)
+			saturation = 1.26
+			innerStr = 0.048
+			topRefl = 0.34
+			rimStrength = 0.66
+			caustic = 0.075
 		}
 		borderAlpha = 0.0
 		borderW = 0.0
-		refract = 28.0
-		bendCurve = 1.6
-		edgeBand = 0.38
-		dispersion = 0.20
-		rimStrength = 0.52
-		innerStr = 0.11
-		topRefl = 0.28
-		caustic = 0.08
-		mirrorAmt = 0.85
+		refract = 36.0
+		bendCurve = 2.0
+		edgeBand = 0.28
+		dispersion = 0.28
+		mirrorAmt = 0.88
 		blur = s.Blur
 		if blur <= 0 {
 			blur = 3.2
@@ -948,20 +1122,25 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 		return
 	}
 
-	// 1. Bilalgursen twin-layer soft optical drop shadow (tight contact + ambient float)
+	// 1. Twin-layer soft optical drop shadow (pure neutral shadow, never glowing neon)
 	if s.Shadow {
 		if s.Preset == PresetCard {
-			p.Shadow(box, rad, 0, 14, 34, 0, ui.RGBA(0, 0, 0, 0.09))
-			p.Shadow(box, rad, 0, 24, 52, 0, ui.RGBA(0, 0, 0, 0.08))
+			if s.Kind == KindDark {
+				p.Shadow(box, rad, 0, 24, 58, 0, ui.RGBA(0, 0, 0, 0.52))
+				p.Shadow(box, rad, 0, 5, 16, 0, ui.RGBA(0, 0, 0, 0.30))
+			} else {
+				p.Shadow(box, rad, 0, 20, 48, 0, ui.RGBA(0, 0, 0, 0.11))
+				p.Shadow(box, rad, 0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.06))
+			}
 		} else if s.Preset == PresetTinted {
-			p.Shadow(box, rad, 0, 6, 18, 0, tintRGB.Alpha(0.32))
-			p.Shadow(box, rad, 0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.14))
+			p.Shadow(box, rad, 0, 4, 14, 0, tintRGB.Alpha(0.22))
+			p.Shadow(box, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.18))
 		} else if s.Kind == KindDark {
-			p.Shadow(box, rad, 0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.30))
-			p.Shadow(box, rad, 0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.18))
+			p.Shadow(box, rad, 0, 12, 30, 0, ui.RGBA(0, 0, 0, 0.44))
+			p.Shadow(box, rad, 0, 2, 7, 0, ui.RGBA(0, 0, 0, 0.26))
 		} else {
-			p.Shadow(box, rad, 0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.10))
-			p.Shadow(box, rad, 0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.06))
+			p.Shadow(box, rad, 0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.08))
+			p.Shadow(box, rad, 0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.045))
 		}
 	}
 

@@ -212,6 +212,10 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 	}
 	if dumpDir != "" {
 		savePreview(t, dumpDir, "v3_01_home_glasswork.png", ttHome.Image())
+		a.SetDarkMode(true)
+		ttHomeDark := ui.NewTester(ed.View, 1220, 780)
+		savePreview(t, dumpDir, "v3_01b_home_dark.png", ttHomeDark.Image())
+		a.SetDarkMode(false)
 	}
 
 	// 2. QQ-style In-Place Overlay: verify EVERY toolbar button click actually triggers!

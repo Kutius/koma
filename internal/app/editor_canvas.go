@@ -18,10 +18,10 @@ var (
 var DotColor vec4
 
 func Fragment(dst vec4, pos vec2) vec4 {
-	cell := mod(pos, vec2(28.0, 28.0)) - vec2(14.75, 14.75)
+	cell := mod(pos, vec2(24.0, 24.0)) - vec2(12.0, 12.0)
 	d := length(cell)
 	aa := max(0.75/pixelScale(), 0.35)
-	a := 1.0 - smoothstep(0.75-aa, 0.75+aa, d)
+	a := 1.0 - smoothstep(0.68-aa, 0.68+aa, d)
 	alpha := a * DotColor.a
 	return vec4(DotColor.rgb*alpha, alpha)
 }
@@ -483,7 +483,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 		}
 
 		pt.Clip(r, 0, func() {
-			drawAppleMeshWallpaper(pt, r, tk.dark)
+			drawStudioCanvasBackdrop(pt, r, tk.dark)
 			drawSubtleDotGrid(pt, r, tk.dotColor)
 
 			dw, dh, _, _ := e.docDisplaySize()
@@ -494,17 +494,24 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				H: float32(dh) * e.zoom,
 			}
 
-			shAlpha := float32(0.18)
+			// Multi-layered gallery print elevation shadow (deep ambient + crisp contact)
 			if tk.dark {
-				shAlpha = 0.42
+				pt.Shadow(docRect, 10, 0, 24, 56, 0, ui.RGBA(0, 0, 0, 0.56))
+				pt.Shadow(docRect, 10, 0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.36))
+			} else {
+				pt.Shadow(docRect, 10, 0, 20, 46, 0, ui.RGBA(15, 23, 42, 0.16))
+				pt.Shadow(docRect, 10, 0, 4, 12, 0, ui.RGBA(15, 23, 42, 0.08))
 			}
-			pt.Shadow(docRect, 12, 0, 14, 38, 0, ui.RGBA(0, 0, 0, shAlpha))
 
 			if e.rasterBmp != nil {
-				pt.Clip(docRect, 8, func() {
+				pt.Clip(docRect, 9, func() {
 					pt.Image(e.rasterBmp, docRect, ui.FillBox)
 				})
-				pt.Stroke(docRect, tk.hairline, 8, 1)
+				frameStroke := ui.RGBA(15, 23, 42, 0.12)
+				if tk.dark {
+					frameStroke = ui.RGBA(255, 255, 255, 0.12)
+				}
+				pt.Stroke(docRect, frameStroke, 9, 1)
 			}
 
 			ox, oy := imgOriginOnView()
@@ -719,10 +726,10 @@ func drawSubtleDotGrid(pt *ui.Painter, r ui.Rect, col ui.Color) {
 		dotGridShader.Draw(pt, r, shader.Options{Values: vals})
 		return
 	}
-	const step float32 = 28
-	for y := r.Y + 14; y < r.Y+r.H; y += step {
-		for x := r.X + 14; x < r.X+r.W; x += step {
-			pt.Fill(ui.Rect{X: x, Y: y, W: 1.5, H: 1.5}, col, 1)
+	const step float32 = 24
+	for y := r.Y + 12; y < r.Y+r.H; y += step {
+		for x := r.X + 12; x < r.X+r.W; x += step {
+			pt.Fill(ui.Rect{X: x, Y: y, W: 1.35, H: 1.35}, col, 0.7)
 		}
 	}
 }

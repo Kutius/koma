@@ -3,14 +3,144 @@ package app
 import (
 	"fmt"
 	"math"
+	"sync"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"koma/internal/canvas"
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/ocr"
+)
+
+// tahoeOpticalBackdropShader renders Koma's signature Architectural Fluted-Prism
+// optical light-field (硬朗长虹光学棱镜与建筑天光切面):
+//   - Home (IsStudio=0): crisp diagonal architectural skylight beam cutting through
+//     precision vertical cylindrical fluted crystal ribs (22px columns with analytical
+//     Fresnel catchlights and fine caustic grooves), dissolving cleanly into bead-blasted
+//     matte obsidian (Dark) or warm Kyoto museum alabaster (Light) with fine tactile grain.
+//   - Studio (IsStudio=1): color-accurate Hasselblad/Leica inspection light-table with
+//     whisper-quiet 32px precision optical cross-ticks (+) so screenshots remain 100%
+//     color-faithful while floating bevel-cut crystal docks refract crisp geometric structure.
+var tahoeOpticalBackdropShader = shader.MustCompile(`package main
+
+var IsDark float   // 0 = Kyoto Sunlit Alabaster, 1 = Wetzlar Matte Obsidian
+var IsStudio float // 0 = Home architectural fluted glass, 1 = color-accurate Studio light-table
+
+func hash12(p vec2) float {
+	p3 := fract(vec3(p.x, p.y, p.x) * 0.1031)
+	p3 += dot(p3, p3.yzx+33.33)
+	return fract((p3.x + p3.y) * p3.z)
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	sz := max(rectSize(), vec2(1.0, 1.0))
+	uv := pos / sz
+	aspect := sz.x / sz.y
+	p := vec2((uv.x-0.5)*aspect, uv.y-0.5)
+
+	// Fine bead-blasted anodized aluminum / archival washi paper micro-grain (eliminates banding too)
+	grain := (hash12(pos) - 0.5)
+
+	if IsStudio > 0.5 {
+		// Precision Inspection Light-Table: strictly neutral matte + razor-fine 32px optical cross-ticks (+)
+		cell := mod(pos, vec2(32.0, 32.0)) - vec2(16.0, 16.0)
+		ax := abs(cell.x)
+		ay := abs(cell.y)
+		// 5px-wide hairline precision calibration "+" mark at every 32px intersection
+		crossH := (1.0 - smoothstep(0.35, 1.05, ay)) * (1.0 - smoothstep(2.6, 3.4, ax))
+		crossV := (1.0 - smoothstep(0.35, 1.05, ax)) * (1.0 - smoothstep(2.6, 3.4, ay))
+		cross := max(crossH, crossV)
+		// Gentle radial falloff so the grid breathes subtly around the workspace perimeter
+		rad := length(p * vec2(0.75, 1.0))
+		gridFade := 0.55 + 0.45*smoothstep(0.18, 0.95, rad)
+
+		var col vec3
+		if IsDark > 0.5 {
+			col = mix(vec3(0.064, 0.064, 0.068), vec3(0.036, 0.036, 0.039), uv.y)
+			// Subtle overhead darkroom inspection light falloff
+			spot := exp(-pow(length((uv-vec2(0.50, 0.42))*vec2(1.0, 1.25)), 2.0) * 1.4)
+			col += vec3(0.022, 0.022, 0.024) * spot
+			col += vec3(0.075, 0.074, 0.072) * cross * gridFade
+		} else {
+			col = mix(vec3(0.945, 0.941, 0.925), vec3(0.902, 0.896, 0.876), uv.y)
+			spot := exp(-pow(length((uv-vec2(0.50, 0.40))*vec2(1.0, 1.25)), 2.0) * 1.5)
+			col = mix(col, vec3(0.976, 0.973, 0.962), spot*0.42)
+			col -= vec3(0.055, 0.053, 0.048) * cross * gridFade
+		}
+		col = clamp(col+vec3(grain*(1.1/255.0)), vec3(0.0), vec3(1.0))
+		return vec4(col, 1.0)
+	}
+
+	// HOME STAGE: Crisp Architectural Diagonal Skylight Beam + Vertical Fluted Optical Glass Ribs (长虹玻璃)
+	// Two hard-edged architectural light planes slicing diagonally across the studio wall (~32 deg):
+	// Primary wide skylight shaft crossing behind top-left capsule, center action dock, and bottom-right pill
+	diag := p.x*0.54 + p.y*0.84
+	beamPrimary := smoothstep(-0.56, -0.44, diag) * (1.0 - smoothstep(0.14, 0.30, diag))
+	// Crisp secondary parallel louver reflection strip (architectural venetian/glass slat shadow!)
+	beamSlave := smoothstep(0.38, 0.45, diag) * (1.0 - smoothstep(0.56, 0.68, diag))
+	lightShaft := clamp(beamPrimary + beamSlave*0.58, 0.0, 1.0)
+
+	// Analytical vertical cylindrical fluted crystal ribs (pitch = 22 DIPs — razor sharp, architectural!)
+	const pitch = 22.0
+	phase := fract(pos.x / pitch)
+	nx := (phase - 0.5) * 2.0 // [-1, 1] across cylindrical flute
+	nz := sqrt(max(0.04, 1.0-nx*nx))
+	// Directional grazing skylight from upper-left illuminating each vertical optical flute
+	fluteSpec := pow(clamp(nx*0.62+nz*0.78, 0.0, 1.0), 6.5)
+	fluteBody := clamp(0.5+0.5*nx, 0.0, 1.0)
+	// Crisp optical caustic seam right where two cylindrical flutes meet
+	seamDist := min(phase, 1.0-phase)
+	fluteSeam := exp(-pow(seamDist*18.0, 2.0))
+	// Fine razor specular edge on the lit left side of each glass flute
+	fluteKnife := exp(-pow((phase-0.16)*15.0, 2.0))
+
+	// Calm architectural vignette + gentle softening right behind the center title so typography stays crisp
+	rad := length(p * vec2(0.74, 1.02))
+	centerCalm := smoothstep(0.10, 0.44, length(p-vec2(0.0, -0.04)))
+	fluteMask := lightShaft * (0.28 + 0.72*centerCalm)
+
+	var col vec3
+	if IsDark > 0.5 {
+		// Wetzlar Bead-Blasted Matte Obsidian: strictly achromatic carbon & brushed titanium light flutes
+		col = mix(vec3(0.052, 0.052, 0.056), vec3(0.026, 0.026, 0.029), clamp(uv.y*1.05, 0.0, 1.0))
+
+		// Hard-edged architectural moonlight cut across the matte obsidian wall
+		col += vec3(0.042, 0.042, 0.044) * lightShaft
+		// Cylindrical fluted crystal modulation inside the architectural beam
+		col += vec3(0.068, 0.068, 0.072) * (fluteBody*0.42 + fluteSpec*0.65) * fluteMask
+		// Crisp razor-sharp vertical knife-edge speculars along each optical glass flute
+		col += vec3(0.135, 0.134, 0.136) * fluteKnife * fluteMask
+		// Crisp dark caustic groove separating adjacent flutes
+		col *= 1.0 - fluteSeam*0.36*fluteMask
+		// Subtle warm-neutral overhead architectural vignette
+		col *= 0.88 + 0.12*smoothstep(1.25, 0.25, rad)
+	} else {
+		// Kyoto Sunlit Museum Alabaster: warm archival mineral paper + crisp sunlit fluted architectural glass
+		col = mix(vec3(0.952, 0.948, 0.932), vec3(0.902, 0.896, 0.875), clamp(uv.y*1.05, 0.0, 1.0))
+
+		// Architectural sunlit skylight plane vs cool gallery plaster shadow
+		col = mix(col, vec3(0.988, 0.985, 0.976), lightShaft*0.58)
+		// Subtle shadow cast by each vertical glass flute + crisp sunlit crystal highlight
+		col -= vec3(0.044, 0.042, 0.038) * (1.0-fluteBody) * fluteMask
+		col = mix(col, vec3(1.0, 0.998, 0.992), clamp((fluteSpec*0.42+fluteKnife*0.65)*fluteMask, 0.0, 0.82))
+		// Crisp dark optical caustic hairline between adjacent glass flutes
+		col -= vec3(0.056, 0.054, 0.049) * fluteSeam * fluteMask
+	}
+
+	col = clamp(col+vec3(grain*(1.35/255.0)), vec3(0.0), vec3(1.0))
+	return vec4(col, 1.0)
+}
+`)
+
+var (
+	uTahoeIsDark   = tahoeOpticalBackdropShader.Uniform("IsDark")
+	uTahoeIsStudio = tahoeOpticalBackdropShader.Uniform("IsStudio")
+	tahoeValsPool  = sync.Pool{
+		New: func() any { return tahoeOpticalBackdropShader.NewValues() },
+	}
 )
 
 func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
@@ -25,6 +155,9 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 	e.app.mu.Unlock()
 
 	// Top-Left Glasswork Liquid Glass Capsule
+	// On Home stage, keep it calm and uncluttered (brand + history + active countdown)
+	// so it never duplicates the central capture CTA and action bar; in Studio mode,
+	// surface the full quick-capture shortcuts cleanly.
 	leftCap := ui.Row(c).
 		Absolute().Top(topY).Left(leftX).Height(40).
 		Padding(4, 10, 4, 8).Gap(4).
@@ -40,7 +173,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			if e.brandBmp != nil {
 				ui.Image(c, e.brandBmp).Size(22, 22)
 			}
-			ui.Text(c, "Koma").FontSize(13.5).FontWeight(700).TextColor(tk.textPrimary)
+			ui.Text(c, "Koma").FontSize(13.5).FontWeight(700).LetterSpacing(-0.25).TextColor(tk.textPrimary)
 		})
 		if brand.Clicked() && e.baseImg != nil {
 			e.ClearDocument()
@@ -52,14 +185,16 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 		if appleIconBtn(c, tk, icons.History, "最近截图", histTip, e.historyOpen) {
 			e.historyOpen = !e.historyOpen
 		}
-		if appleIconBtn(c, tk, icons.CaptureArea, "区域截图", FormatHotkeyTooltip("区域截图", e.app.Hotkey(HotkeyArea)), false) {
-			e.app.StartAreaCapture(true)
-		}
-		if appleIconBtn(c, tk, icons.LongCapture, "长截图", FormatHotkeyTooltip("滚动长截图", e.app.Hotkey(HotkeyLong)), false) {
-			e.app.StartLongCapture(true)
-		}
-		if appleIconBtn(c, tk, icons.CaptureScreen, "全屏截图", FormatHotkeyTooltip("全屏截图", e.app.Hotkey(HotkeyFull)), false) {
-			e.app.CaptureFullscreen(true)
+		if e.baseImg != nil {
+			if appleIconBtn(c, tk, icons.CaptureArea, "区域截图", FormatHotkeyTooltip("区域截图", e.app.Hotkey(HotkeyArea)), false) {
+				e.app.StartAreaCapture(true)
+			}
+			if appleIconBtn(c, tk, icons.LongCapture, "长截图", FormatHotkeyTooltip("滚动长截图", e.app.Hotkey(HotkeyLong)), false) {
+				e.app.StartLongCapture(true)
+			}
+			if appleIconBtn(c, tk, icons.CaptureScreen, "全屏截图", FormatHotkeyTooltip("全屏截图", e.app.Hotkey(HotkeyFull)), false) {
+				e.app.CaptureFullscreen(true)
+			}
 		}
 		if countdown > 0 {
 			ui.Row(c).Height(26).Padding(0, 8, 0, 8).Radius(13).
@@ -67,7 +202,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 				ui.Textf(c, "%d 秒…", countdown).FontSize(11.5).FontWeight(700).TextColor(ui.Hex("#FF9500")).
 					ContentTransition(glasswork.ContentNumericDown)
 			})
-		} else if appleIconBtn(c, tk, icons.CaptureDelay, "延时截图", FormatHotkeyTooltip("延时 3 秒截图", e.app.Hotkey(HotkeyDelay)), false) {
+		} else if e.baseImg != nil && appleIconBtn(c, tk, icons.CaptureDelay, "延时截图", FormatHotkeyTooltip("延时 3 秒截图", e.app.Hotkey(HotkeyDelay)), false) {
 			e.app.StartDelayedCapture(3)
 		}
 	})
@@ -105,12 +240,12 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 				Height(30).Padding(0, 14, 0, 11).Gap(5).Margin(0, 0, 0, 2).
 				Radius(15).AlignItems(ui.Center).
 				Role(ui.RoleButton).Label("复制").
-				Material(glasswork.Tinted(tk.accent)).
+				Material(glasswork.Tinted(tk.ctaBg)).
 				Cursor(ui.CursorPointer).Tooltip("复制成品图到剪贴板 (Ctrl+C)")
 			glasswork.ApplyLiquidButton(copyBtn, glasswork.PrimaryButtonOpts())
 			copyBtn.Children(func() {
-				ui.Icon(c, icons.Copy.Active).Size(16, 16).TextColor(ui.Hex("#FFFFFF")).Shrink(0)
-				ui.Text(c, "复制").FontSize(12.5).FontWeight(600).TextColor(ui.Hex("#FFFFFF")).SingleLine().Shrink(0)
+				ui.Icon(c, icons.Copy.Idle).Size(15.5, 15.5).TextColor(tk.ctaFg).Shrink(0)
+				ui.Text(c, "复制").FontSize(12.5).FontWeight(600).TextColor(tk.ctaFg).SingleLine().Shrink(0)
 			})
 			if copyBtn.Clicked() {
 				e.copyComposite()
@@ -124,35 +259,46 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 	recent := append([]HistoryEntry(nil), e.app.history...)
 	e.app.mu.Unlock()
 
-	// Clean, uncluttered Apple-style Home stage: let the focal CTA and layout speak.
-	ui.Column(c).Absolute().Fill().Center().Padding(40).Gap(20).Draw(func(pt *ui.Painter, r ui.Rect) {
+	// Gallery-grade Apple Tahoe optical Home stage: serene architectural light field,
+	// whisper-quiet viewfinder reticle geometry, focal sapphire CTA, and clean action capsule.
+	ui.Column(c).Absolute().Fill().Center().Padding(40).Gap(22).Draw(func(pt *ui.Painter, r ui.Rect) {
 		drawAppleMeshWallpaper(pt, r, tk.dark)
+		drawHomeOpticalReticle(pt, r, tk.dark)
 	}).Children(func() {
-		ui.Column(c).AlignItems(ui.Center).Gap(10).Children(func() {
+		ui.Column(c).AlignItems(ui.Center).Gap(12).Children(func() {
 			if e.brandBmp != nil {
-				ui.Box(c).Size(76, 76).Center().Draw(func(pt *ui.Painter, r ui.Rect) {
-					sr := ui.Rect{X: r.X + 2.5, Y: r.Y + 2.5, W: r.W - 5, H: r.H - 5}
-					pt.Shadow(sr, 17, 0, 10, 24, 0, ui.Hex("#007AFF").Alpha(0.26))
+				ui.Box(c).Size(84, 84).Center().Draw(func(pt *ui.Painter, r ui.Rect) {
+					sr := ui.Rect{X: r.X + 3, Y: r.Y + 3, W: r.W - 6, H: r.H - 6}
+					if tk.dark {
+						pt.Shadow(sr, 19, 0, 16, 36, 0, ui.RGBA(0, 0, 0, 0.72))
+						pt.Shadow(sr, 19, 0, 3, 10, 0, ui.RGBA(0, 0, 0, 0.45))
+					} else {
+						pt.Shadow(sr, 19, 0, 14, 30, 0, ui.RGBA(20, 19, 16, 0.22))
+						pt.Shadow(sr, 19, 0, 3, 9, 0, ui.RGBA(20, 19, 16, 0.12))
+					}
 					pt.Image(e.brandBmp, r, ui.Contain)
 				})
 			}
-			ui.Text(c, "Koma").FontSize(32).FontWeight(700).TextColor(tk.textPrimary)
+			ui.Text(c, "Koma").FontSize(36).FontWeight(700).LetterSpacing(-1.15).TextColor(tk.textPrimary)
 		})
 
-		// Primary Tinted Glasswork Liquid Glass CTA with droplet wobble + gel-pull stretch
+		// High-Contrast Architectural Primary CTA (Machined Obsidian on Light / Luminous Ceramic Ivory on Dark)
 		primaryCTA := ui.Row(c.Key("home-primary-cta")).
-			Height(46).Padding(0, 22, 0, 18).Gap(9).
-			Radius(23).AlignItems(ui.Center).
+			Height(48).Padding(0, 18, 0, 20).Gap(10).
+			Radius(24).AlignItems(ui.Center).
 			Role(ui.RoleButton).Label("区域截图").
-			Material(glasswork.Tinted(tk.accent)).
+			Material(glasswork.Tinted(tk.ctaBg)).
 			Cursor(ui.CursorPointer)
 		glasswork.ApplyLiquidButton(primaryCTA, glasswork.PrimaryButtonOpts())
 		primaryCTA.Children(func() {
-			ui.Icon(c, icons.CaptureArea.Active).Size(19.5, 19.5).TextColor(ui.Hex("#FFFFFF"))
-			ui.Text(c, "区域截图").FontSize(14.5).FontWeight(600).TextColor(ui.Hex("#FFFFFF"))
+			ui.Icon(c, icons.CaptureArea.Active).Size(20, 20).TextColor(tk.ctaFg)
+			ui.Text(c, "区域截图").FontSize(15).FontWeight(600).LetterSpacing(-0.15).TextColor(tk.ctaFg).SingleLine()
 			if hkArea := e.app.Hotkey(HotkeyArea); hkArea != "" {
-				ui.Row(c).Padding(2, 8, 2, 8).Radius(9).Background(ui.RGBA(255, 255, 255, 0.22)).Children(func() {
-					ui.Text(c, FormatHotkeyDisplay(hkArea)).FontSize(11).FontWeight(600).TextColor(ui.Hex("#FFFFFF"))
+				ui.Row(c).Height(22).Padding(0, 8, 0, 8).Radius(7).
+					Background(tk.ctaKeyBg).
+					Border(1, tk.ctaKeyBorder).
+					AlignItems(ui.Center).Children(func() {
+					ui.Text(c, FormatHotkeyDisplay(hkArea)).FontSize(11).FontWeight(600).LetterSpacing(0.2).TextColor(tk.ctaFg.Alpha(0.92)).SingleLine()
 				})
 			}
 		})
@@ -162,7 +308,7 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 
 		// Compact Secondary Glasswork Action Capsule (essential capture & open actions only)
 		ui.Row(c).
-			Padding(5, 8, 5, 8).Gap(4).
+			Height(44).Padding(5, 8, 5, 8).Gap(3).
 			Radius(22).
 			Material(tk.glass).
 			AlignItems(ui.Center).
@@ -187,31 +333,32 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 
 		if len(recent) > 0 {
 			limit := min(4, len(recent))
-			ui.Row(c).Gap(12).Margin(8, 0, 0, 0).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(14).Margin(10, 0, 0, 0).AlignItems(ui.Center).Children(func() {
 				for i := 0; i < limit; i++ {
 					it := recent[i]
 					tip := fmt.Sprintf("%s · %d×%d", it.Title, it.Width, it.Height)
-					cardBg := ui.RGBA(255, 255, 255, 0.58)
-					cardBorder := ui.RGBA(255, 255, 255, 0.65)
-					if tk.dark {
-						cardBg = ui.RGBA(30, 34, 43, 0.72)
-						cardBorder = ui.RGBA(255, 255, 255, 0.14)
-					}
 					card := ui.Column(c.Key(it.ID)).
-						Width(148).Padding(6).Radius(16).
+						Width(156).Padding(6).Gap(5).Radius(16).
 						Role(ui.RoleButton).Label(tip).Tooltip(tip).
-						Background(cardBg).Border(1, cardBorder).Cursor(ui.CursorPointer).
+						Material(tk.glass).Cursor(ui.CursorPointer).
 						Transition(glasswork.StaggeredEnterTransition(i))
+					if card.Hovered() {
+						card.Border(1, tk.accent.Alpha(0.65))
+					}
 					glasswork.ApplyLiquidButton(card, glasswork.CardHoverOpts())
 					card.Children(func() {
 						thumb := it.Thumb
 						if thumb == nil && !it.thumbFailed {
 							e.app.RequestHistoryThumb(it.ID)
 						}
-						ui.Box(c).Height(84).Radius(10).Background(tk.canvasBg).Center().Children(func() {
+						ui.Box(c).Height(88).Radius(10).Background(tk.canvasBg).Center().Children(func() {
 							if thumb != nil {
 								ui.Image(c, thumb).Fill().Fit(ui.Contain).Radius(10)
 							}
+						})
+						ui.Row(c).Padding(0, 4, 0, 4).AlignItems(ui.Center).Children(func() {
+							ui.Textf(c, "%d × %d", it.Width, it.Height).FontSize(10.5).FontWeight(600).TextColor(tk.textSecondary).Grow(1)
+							ui.Text(c, it.CapturedAt.Format("15:04")).FontSize(10.5).TextColor(tk.textTertiary)
 						})
 					})
 					if card.Clicked() {
@@ -226,61 +373,114 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 }
 
 func drawAppleMeshWallpaper(pt *ui.Painter, r ui.Rect, dark bool) {
-	radBig := max(r.W, r.H) * 0.60
-	if dark {
-		// High-contrast Space Graphite backdrop: crisp white Windows controls & bright dark glass
-		pt.FillGradient(r, ui.LinearGradient{
-			Angle: 140,
-			Oklab: true,
-			Stops: []ui.GradientStop{
-				{Color: ui.Hex("#0E1117"), At: 0},
-				{Color: ui.Hex("#131823"), At: 0.55},
-				{Color: ui.Hex("#171522"), At: 1},
-			},
-		}, 0)
-		pt.FillRadialGradient(r, ui.RadialGradient{
-			Center: ui.Point{X: 0.22, Y: 0.22},
-			Radius: radBig,
-			Stops:  []ui.GradientStop{{Color: ui.Hex("#0A84FF").Alpha(0.24), At: 0}, {Color: ui.Transparent, At: 1}},
-			Oklab:  true,
-		}, 0)
-		pt.FillRadialGradient(r, ui.RadialGradient{
-			Center: ui.Point{X: 0.78, Y: 0.76},
-			Radius: radBig,
-			Stops:  []ui.GradientStop{{Color: ui.Hex("#8B5CF6").Alpha(0.20), At: 0}, {Color: ui.Transparent, At: 1}},
-			Oklab:  true,
-		}, 0)
+	if pt.Preferences().ReduceTransparency {
+		if dark {
+			pt.Fill(r, ui.Hex("#0D0D0E"), 0)
+		} else {
+			pt.Fill(r, ui.Hex("#F0F2F5"), 0)
+		}
 		return
 	}
+	v := tahoeValsPool.Get().(*shader.Values)
+	defer tahoeValsPool.Put(v)
+	if dark {
+		v.Float(uTahoeIsDark, 1.0)
+	} else {
+		v.Float(uTahoeIsDark, 0.0)
+	}
+	v.Float(uTahoeIsStudio, 0.0)
+	tahoeOpticalBackdropShader.Draw(pt, r, shader.Options{Values: v})
+}
 
-	// Crisp Cool-Slate Light backdrop: strong contrast for dark ink, glass capsules, and dark Windows controls!
-	pt.FillGradient(r, ui.LinearGradient{
-		Angle: 135,
-		Oklab: true,
-		Stops: []ui.GradientStop{
-			{Color: ui.Hex("#D5E1F2"), At: 0},
-			{Color: ui.Hex("#E3E9F3"), At: 0.52},
-			{Color: ui.Hex("#E3DCEB"), At: 1},
-		},
-	}, 0)
-	pt.FillRadialGradient(r, ui.RadialGradient{
-		Center: ui.Point{X: 0.20, Y: 0.22},
-		Radius: radBig,
-		Stops:  []ui.GradientStop{{Color: ui.Hex("#60A5FA").Alpha(0.32), At: 0}, {Color: ui.Transparent, At: 1}},
-		Oklab:  true,
-	}, 0)
-	pt.FillRadialGradient(r, ui.RadialGradient{
-		Center: ui.Point{X: 0.78, Y: 0.72},
-		Radius: radBig * 0.88,
-		Stops:  []ui.GradientStop{{Color: ui.Hex("#C084FC").Alpha(0.20), At: 0}, {Color: ui.Transparent, At: 1}},
-		Oklab:  true,
-	}, 0)
-	pt.FillRadialGradient(r, ui.RadialGradient{
-		Center: ui.Point{X: 0.42, Y: 0.88},
-		Radius: radBig * 0.82,
-		Stops:  []ui.GradientStop{{Color: ui.Hex("#38BDF8").Alpha(0.22), At: 0}, {Color: ui.Transparent, At: 1}},
-		Oklab:  true,
-	}, 0)
+// drawHomeOpticalReticle draws Leica-inspired precision rangefinder viewfinder geometry:
+// razor-sharp architectural corner crop brackets, calibrated vernier millimeter ticks along
+// cardinal axes, etched optical aperture circles, and a single 5px Leica Vermilion tally dot.
+func drawHomeOpticalReticle(pt *ui.Painter, r ui.Rect, dark bool) {
+	if r.W < 480 || r.H < 360 {
+		return
+	}
+	cx := r.X + r.W*0.5
+	cy := r.Y + r.H*0.5
+
+	ringCol := ui.RGBA(20, 19, 16, 0.065)
+	bracketCol := ui.RGBA(20, 19, 16, 0.18)
+	tickMajor := ui.RGBA(20, 19, 16, 0.22)
+	tickMinor := ui.RGBA(20, 19, 16, 0.095)
+	tallyCol := ui.Hex("#D9381E")
+	if dark {
+		ringCol = ui.RGBA(255, 255, 255, 0.065)
+		bracketCol = ui.RGBA(255, 255, 255, 0.22)
+		tickMajor = ui.RGBA(255, 255, 255, 0.26)
+		tickMinor = ui.RGBA(255, 255, 255, 0.11)
+		tallyCol = ui.Hex("#FF5E3A")
+	}
+
+	// Concentric precision optical aperture rings
+	for _, rad := range []float32{176, 260} {
+		rr := ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}
+		pt.Stroke(rr, ringCol, rad, 1)
+	}
+
+	// Hard-edged architectural Leica viewfinder framing brackets
+	fw := min(r.W-140, float32(680))
+	fh := min(r.H-140, float32(420))
+	fx0, fy0 := cx-fw*0.5, cy-fh*0.5
+	fx1, fy1 := cx+fw*0.5, cy+fh*0.5
+	const arm float32 = 20
+	const cr float32 = 3
+
+	drawCorner := func(x0, y0, dx, dy float32) {
+		var path ui.Path
+		path.MoveTo(x0+dx*arm, y0)
+		path.LineTo(x0+dx*cr, y0)
+		path.QuadTo(x0, y0, x0, y0+dy*cr)
+		path.LineTo(x0, y0+dy*arm)
+		pt.StrokePath(&path, 1.35, bracketCol)
+	}
+	drawCorner(fx0, fy0, 1, 1)
+	drawCorner(fx1, fy0, -1, 1)
+	drawCorner(fx0, fy1, 1, -1)
+	drawCorner(fx1, fy1, -1, -1)
+
+	// Calibrated rangefinder vernier millimeter scale along cardinal points
+	for _, s := range []float32{-36, -24, -12, 12, 24, 36} {
+		pt.Line(cx+s, fy0-3, cx+s, fy0+3, 1.0, tickMinor)
+		pt.Line(cx+s, fy1-3, cx+s, fy1+3, 1.0, tickMinor)
+		pt.Line(fx0-3, cy+s, fx0+3, cy+s, 1.0, tickMinor)
+		pt.Line(fx1-3, cy+s, fx1+3, cy+s, 1.0, tickMinor)
+	}
+	const tick float32 = 7
+	pt.Line(cx, fy0-tick, cx, fy0+tick, 1.2, tickMajor)
+	pt.Line(cx, fy1-tick, cx, fy1+tick, 1.2, tickMajor)
+	pt.Line(fx0-tick, cy, fx0+tick, cy, 1.2, tickMajor)
+	pt.Line(fx1-tick, cy, fx1+tick, cy, 1.2, tickMajor)
+
+	// Signature 5px Leica Vermilion optical calibration dot seated at top-center reticle notch
+	dotR := ui.Rect{X: cx - 2.5, Y: fy0 - 15.5, W: 5, H: 5}
+	pt.Fill(dotR, tallyCol, 2.5)
+}
+
+// drawStudioCanvasBackdrop paints a color-accurate neutral architectural light-field
+// (Final Cut / macOS Tahoe neutral carbon dark & ceramic silver light) with subtle
+// optical studio folds so floating Liquid Glass docks visibly refract light at their bevels.
+func drawStudioCanvasBackdrop(pt *ui.Painter, r ui.Rect, dark bool) {
+	if pt.Preferences().ReduceTransparency {
+		if dark {
+			pt.Fill(r, ui.Hex("#0E0E10"), 0)
+		} else {
+			pt.Fill(r, ui.Hex("#ECECEF"), 0)
+		}
+		return
+	}
+	v := tahoeValsPool.Get().(*shader.Values)
+	defer tahoeValsPool.Put(v)
+	if dark {
+		v.Float(uTahoeIsDark, 1.0)
+	} else {
+		v.Float(uTahoeIsDark, 0.0)
+	}
+	v.Float(uTahoeIsStudio, 1.0)
+	tahoeOpticalBackdropShader.Draw(pt, r, shader.Options{Values: v})
 }
 
 func (e *EditorState) hasContextualControls() bool {
@@ -307,11 +507,10 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 			Justify(ui.Center).PassThrough().
 			Children(func() {
 				sub := ui.Row(c.Key("studio-sub-pill")).
-					Height(40).Padding(4, 14, 4, 14).Gap(10).
+					Height(40).Padding(4, 16, 4, 16).Gap(10).
 					Radius(20).
 					Material(tk.glass).
 					AlignItems(ui.Center).
-					ClipX().
 					Transition(glasswork.MorphBarTransition(8))
 				sub.Clicked()
 
@@ -665,16 +864,17 @@ func (e *EditorState) renderAppleColorDots(c *ui.Context, tk appleTokens) {
 }
 
 func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
+	// Vertically centered with the 46px bottom dock (Bottom 16 + 23 = 39 -> Bottom 21 + 18 = 39)
 	leftPill := ui.Row(c).
-		Absolute().Bottom(18).Left(16).Height(34).
-		Padding(0, 12, 0, 12).Gap(10).
-		Radius(17).
+		Absolute().Bottom(21).Left(16).Height(36).
+		Padding(0, 13, 0, 13).Gap(10).
+		Radius(18).
 		Material(tk.glass).
 		AlignItems(ui.Center)
 	leftPill.Clicked()
 	leftPill.Children(func() {
 		bw, bh := e.baseImg.Bounds().Dx(), e.baseImg.Bounds().Dy()
-		ui.Textf(c, "%d × %d", bw, bh).FontSize(11.5).FontWeight(600).TextColor(tk.textSecondary)
+		ui.Textf(c, "%d × %d", bw, bh).FontSize(11.5).FontWeight(600).TextColor(tk.textSecondary).SingleLine()
 
 		if e.hoverValid {
 			hex := fmt.Sprintf("#%02X%02X%02X", e.hoverR, e.hoverG, e.hoverB)
@@ -686,7 +886,7 @@ func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
 			}
 			chip.Children(func() {
 				ui.Box(c).Size(10, 10).Radius(5).Background(ui.RGB(e.hoverR, e.hoverG, e.hoverB)).Border(1, tk.hairline)
-				ui.Text(c, hex).FontSize(11).FontWeight(600).TextColor(tk.textPrimary)
+				ui.Text(c, hex).FontSize(11).FontWeight(600).TextColor(tk.textPrimary).SingleLine()
 			})
 			if chip.Clicked() {
 				mygo.Clipboard.WriteText(hex)
@@ -696,9 +896,9 @@ func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
 	})
 
 	rightPill := ui.Row(c).
-		Absolute().Bottom(18).Right(16).Height(34).
+		Absolute().Bottom(21).Right(16).Height(36).
 		Padding(0, 8, 0, 8).Gap(2).
-		Radius(17).
+		Radius(18).
 		Material(tk.glass).
 		AlignItems(ui.Center)
 	rightPill.Clicked()
@@ -738,9 +938,9 @@ func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
 
 func (e *EditorState) renderHomeCornerControls(c *ui.Context, tk appleTokens) {
 	pill := ui.Row(c).
-		Absolute().Bottom(18).Right(18).Height(34).
+		Absolute().Bottom(18).Right(18).Height(36).
 		Padding(0, 8, 0, 8).Gap(4).
-		Radius(17).
+		Radius(18).
 		Material(tk.glass).
 		AlignItems(ui.Center)
 	pill.Clicked()
@@ -816,15 +1016,22 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 	e.app.mu.Unlock()
 
 	drawer := ui.Column(c.Key("history-drawer")).
-		Absolute().Top(62).Bottom(64).Left(14).Width(244).
-		Padding(10).Gap(8).Radius(24).
+		Absolute().Top(62).Bottom(68).Left(14).Width(252).
+		Padding(12).Gap(10).Radius(24).
 		Material(glasswork.Card(tk.glass.Kind)).
 		Transition(glasswork.PanelTransition(-24, 0))
 	drawer.Clicked()
 
 	drawer.Children(func() {
-		ui.Row(c).Padding(2, 6, 4, 6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "历史").FontSize(13).FontWeight(700).TextColor(tk.textPrimary).Grow(1)
+		ui.Row(c).Padding(2, 4, 2, 6).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "历史").FontSize(13.5).FontWeight(700).TextColor(tk.textPrimary)
+			if len(items) > 0 {
+				ui.Box(c).Padding(1, 7, 1, 7).Radius(8).
+					Background(tk.inks.AccentFill).Children(func() {
+					ui.Textf(c, "%d", len(items)).FontSize(11).FontWeight(700).TextColor(tk.inks.Accent).SingleLine()
+				})
+			}
+			ui.Box(c).Grow(1)
 			if appleMiniBtn(c, tk, icons.Close, "关闭") {
 				e.historyOpen = false
 			}
@@ -840,14 +1047,14 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 				it := item
 				tip := fmt.Sprintf("%s · %d×%d · %s", it.Title, it.Width, it.Height, it.CapturedAt.Format("15:04:05"))
 				card := ui.Column(c.Key(it.ID)).
-					Padding(6).Gap(4).Radius(12).
+					Padding(6).Gap(5).Radius(14).
 					Role(ui.RoleButton).Label(tip).Tooltip(tip).
-					Background(tk.cardBg.Alpha(0.75)).Border(1, tk.hairline).
+					Background(tk.groupBg).Border(1, tk.groupBorder).
 					Cursor(ui.CursorPointer).
 					Transition(glasswork.StaggeredEnterTransition(idx))
 				hov := card.Hovered()
 				if hov {
-					card.Border(1, tk.accent.Alpha(0.7))
+					card.Border(1, tk.accent.Alpha(0.72))
 				}
 				glasswork.ApplyLiquidButton(card, glasswork.CardHoverOpts())
 				card.Children(func() {
@@ -855,14 +1062,14 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 					if thumb == nil && !it.thumbFailed {
 						e.app.RequestHistoryThumb(it.ID)
 					}
-					ui.Box(c).Height(96).Radius(8).Background(tk.canvasBg).Center().Children(func() {
+					ui.Box(c).Height(96).Radius(9).Background(tk.canvasBg).Center().Children(func() {
 						if thumb != nil {
-							ui.Image(c, thumb).Fill().Fit(ui.Contain).Radius(8)
+							ui.Image(c, thumb).Fill().Fit(ui.Contain).Radius(9)
 						}
 					})
-					ui.Row(c).Padding(0, 3, 0, 3).AlignItems(ui.Center).Gap(4).Children(func() {
+					ui.Row(c).Height(22).Padding(0, 3, 0, 3).AlignItems(ui.Center).Gap(4).Children(func() {
 						ui.Textf(c, "%d×%d · %s", it.Width, it.Height, it.CapturedAt.Format("15:04")).
-							FontSize(10.5).TextColor(tk.textSecondary).Grow(1)
+							FontSize(10.5).FontWeight(500).TextColor(tk.textSecondary).Grow(1)
 						if hov {
 							if appleMiniBtn(c, tk, icons.Pin, "贴图") {
 								if img := it.DecodeImage(); img != nil {
@@ -912,7 +1119,11 @@ func appleIconBtn(c *ui.Context, tk appleTokens, ic icons.IconPair, label, tip s
 
 func appleIconBtnDisabled(c *ui.Context, tk appleTokens, ic icons.IconPair, label, tip string, disabled bool) bool {
 	if disabled {
-		ui.Box(c).Size(28, 28).Center().Radius(14).Opacity(0.30).Tooltip(tip).Children(func() {
+		op := float32(0.36)
+		if !tk.dark {
+			op = 0.42
+		}
+		ui.Box(c).Size(30, 30).Center().Radius(15).Opacity(op).Tooltip(tip).Children(func() {
 			ui.Icon(c, ic.Idle).Size(16.5, 16.5).TextColor(tk.textSecondary)
 		})
 		return false
@@ -1010,10 +1221,17 @@ func appleMiniBtn(c *ui.Context, tk appleTokens, ic icons.IconPair, tip string) 
 }
 
 func appleHelpRow(c *ui.Context, tk appleTokens, key, desc string) {
-	ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Row(c).Padding(2, 7, 2, 7).Radius(7).Background(tk.hoverFill).Children(func() {
-			ui.Text(c, key).FontSize(11).FontWeight(600).TextColor(tk.textPrimary)
+	keyBg := ui.RGBA(15, 23, 42, 0.055)
+	keyBorder := ui.RGBA(15, 23, 42, 0.11)
+	if tk.dark {
+		keyBg = ui.RGBA(255, 255, 255, 0.09)
+		keyBorder = ui.RGBA(255, 255, 255, 0.14)
+	}
+	ui.Row(c).Height(34).Padding(0, 12, 0, 12).AlignItems(ui.Center).Gap(10).Children(func() {
+		ui.Text(c, desc).FontSize(12.5).FontWeight(500).TextColor(tk.textPrimary).Grow(1).SingleLine()
+		ui.Row(c).Height(22).Padding(0, 8, 0, 8).Radius(6).
+			Background(keyBg).Border(1, keyBorder).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Text(c, key).FontSize(11).FontWeight(600).TextColor(tk.textSecondary).SingleLine()
 		})
-		ui.Text(c, desc).FontSize(12).TextColor(tk.textSecondary).Grow(1)
 	})
 }

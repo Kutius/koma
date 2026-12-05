@@ -3,6 +3,8 @@ package app
 import (
 	"image"
 	"image/color"
+	"image/png"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -277,6 +279,86 @@ func TestOverlayRoundedCutoutCornerPixelsSeamless(t *testing.T) {
 	}
 	if selPast := selImg.RGBAAt(116, 65); selPast.R < 225 {
 		t.Fatalf("expected selected rounded window past corner tile un-veiled, got %+v", selPast)
+	}
+}
+
+func TestPreSelectionLoupeShiftFormatHint(t *testing.T) {
+	a := New()
+	sample := GenerateSampleCanvas()
+	w, h := sample.Bounds().Dx(), sample.Bounds().Dy()
+	mon := winapi.Monitor{
+		Handle:     0x4001,
+		DeviceName: `\\.\DISPLAY1`,
+		Bounds:     image.Rect(0, 0, w, h),
+		DPI:        96,
+		Scale:      1.0,
+		Primary:    true,
+	}
+	disp := mygo.Display{
+		ID:          int64(mon.Handle),
+		Label:       mon.DeviceName,
+		Bounds:      mygo.Rectangle{X: 0, Y: 0, Width: w, Height: h},
+		ScaleFactor: 1.0,
+		Primary:     true,
+	}
+	sess := &overlaySession{app: a}
+	pane := newOverlayPane(sess, disp, winapi.MonitorCapture{Monitor: mon, Image: sample}, nil)
+	sess.panes = []*overlayPane{pane}
+
+	dumpDir := os.Getenv("KOMA_PREVIEW_DIR")
+	opts := ui.TesterOptions{
+		Preferences: ui.Preferences{
+			ReduceMotion:       true,
+			ReduceTransparency: dumpDir == "",
+		},
+	}
+	tt := ui.NewTesterWith(pane.view, w, h, opts)
+	tt.Move(495, 290)
+
+	dump := func(name string, img image.Image) {
+		if dumpDir == "" || img == nil {
+			return
+		}
+		_ = os.MkdirAll(dumpDir, 0o755)
+		f, err := os.Create(filepath.Join(dumpDir, name))
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		_ = png.Encode(f, img)
+	}
+
+	if pane.colorFmt != ColorFormatHEX {
+		t.Fatalf("expected initial colorFmt=HEX, got %d", pane.colorFmt)
+	}
+	dump("v5_loupe_hex.png", tt.Image())
+
+	// Switch to RGB and HSL via direct cycle matching Shift keydown
+	pane.colorFmt = ColorFormatRGB
+	tt.Move(496, 290)
+	dump("v5_loupe_rgb.png", tt.Image())
+
+	pane.colorFmt = ColorFormatHSL
+	tt.Move(497, 290)
+	dump("v5_loupe_hsl.png", tt.Image())
+
+	if dumpDir != "" {
+		aDark := New()
+		aDark.SetThemeMode(ThemeModeDark)
+		ed := NewEditorState(aDark)
+		ttHome := ui.NewTesterWith(ed.View, 1220, 780, opts)
+		dump("v5_home_dark.png", ttHome.Image())
+
+		ed.OpenSettings()
+		ttSet := ui.NewTesterWith(ed.View, 1220, 780, opts)
+		dump("v5_settings_dark.png", ttSet.Image())
+		ed.CloseSettings()
+
+		ed.LoadImage(sample, "暗色看片台")
+		ed.AddDemoAnnotations()
+		ed.tool = canvas.ToolMeasure
+		ttStudio := ui.NewTesterWith(ed.View, 1220, 780, opts)
+		dump("v5_studio_dark.png", ttStudio.Image())
 	}
 }
 

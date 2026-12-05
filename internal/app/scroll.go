@@ -1152,22 +1152,26 @@ func drawScrollCaptureFrame(pt *ui.Painter, sel ui.Rect, state scrollStateKind) 
 	pt.Stroke(ui.Rect{X: outR.X - 1.5, Y: outR.Y - 1.5, W: outR.W + 3, H: outR.H + 3}, frameCol.Alpha(0.24), 4, 3)
 	pt.Stroke(outR, frameCol, 2, 2.0)
 
-	const arm float32 = 14
-	const halfW float32 = 1.25
+	const arm float32 = 16
+	const cr float32 = 5
 	bx0, by0 := outR.X-1, outR.Y-1
 	bx1, by1 := outR.X+outR.W+1, outR.Y+outR.H+1
-	drawBrackets := func(strokeW float32, col ui.Color) {
-		pt.Line(bx0-halfW, by0, bx0+arm, by0, strokeW, col)
-		pt.Line(bx0, by0-halfW, bx0, by0+arm, strokeW, col)
-		pt.Line(bx1+halfW, by0, bx1-arm, by0, strokeW, col)
-		pt.Line(bx1, by0-halfW, bx1, by0+arm, strokeW, col)
-		pt.Line(bx0-halfW, by1, bx0+arm, by1, strokeW, col)
-		pt.Line(bx0, by1+halfW, bx0, by1-arm, strokeW, col)
-		pt.Line(bx1+halfW, by1, bx1-arm, by1, strokeW, col)
-		pt.Line(bx1, by1+halfW, bx1, by1-arm, strokeW, col)
+	drawRoundedBrackets := func(strokeW float32, col ui.Color) {
+		drawCorner := func(x0, y0, dx, dy float32) {
+			var path ui.Path
+			path.MoveTo(x0+dx*arm, y0)
+			path.LineTo(x0+dx*cr, y0)
+			path.QuadTo(x0, y0, x0, y0+dy*cr)
+			path.LineTo(x0, y0+dy*arm)
+			pt.StrokePath(&path, strokeW, col)
+		}
+		drawCorner(bx0, by0, 1, 1)
+		drawCorner(bx1, by0, -1, 1)
+		drawCorner(bx0, by1, 1, -1)
+		drawCorner(bx1, by1, -1, -1)
 	}
-	drawBrackets(4.2, ui.RGBA(0, 0, 0, 0.42))
-	drawBrackets(2.5, ui.Hex("#FFFFFF").Alpha(0.95))
+	drawRoundedBrackets(4.4, ui.RGBA(0, 0, 0, 0.40))
+	drawRoundedBrackets(2.4, ui.Hex("#FFFFFF").Alpha(0.96))
 }
 
 func (s *scrollSession) renderPreviewCard(c *ui.Context, rect ui.Rect, stW, stH int, state scrollStateKind, scrollFrac float32) {
@@ -1175,30 +1179,35 @@ func (s *scrollSession) renderPreviewCard(c *ui.Context, rect ui.Rect, stW, stH 
 	previewContentH := int(max(120, rect.H-56))
 
 	inks := glasswork.KindDark.Inks()
-	cardSurf := glasswork.Card(glasswork.KindDark)
-	cardSurf.Floor = 0.78
-	cardSurf.Density = 0.78
+	// Use self-luminous Pill optical glass on Transparent:true windows so the card never
+	// samples an empty black (0,0,0) framebuffer and renders with crisp obsidian depth.
+	cardSurf := glasswork.Pill(glasswork.KindDark)
 	statusText, statusColor := scrollStatusInfo(state)
 
 	prevCard := ui.Column(c.Key("scroll-preview-card")).
 		Absolute().Left(rect.X).Top(rect.Y).Width(rect.W).Height(rect.H).
-		Padding(10).Gap(8).
-		Radius(18).
+		Padding(11).Gap(9).
+		Radius(20).
 		Material(cardSurf).
 		Transition(glasswork.ToolbarAppearTransition(8))
 	prevCard.Clicked()
 
 	prevCard.Children(func() {
-		ui.Row(c).Height(22).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(7, 7).Radius(3.5).Background(statusColor).Shrink(0)
-			ui.Text(c, statusText).FontSize(11.5).FontWeight(600).TextColor(inks.Primary).SingleLine().Grow(1)
-			ui.Textf(c, "%d×%d", stW, stH).FontSize(11).FontWeight(600).TextColor(inks.Secondary).SingleLine().Shrink(0).
-				ContentTransition(glasswork.ContentNumeric)
+		ui.Row(c).Height(22).Gap(7).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(12, 12).Center().Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) {
+				pt.Fill(r, statusColor.Alpha(0.26), 6)
+				pt.Fill(ui.Rect{X: r.X + 2.5, Y: r.Y + 2.5, W: 7, H: 7}, statusColor, 3.5)
+			})
+			ui.Text(c, statusText).FontSize(12).FontWeight(600).TextColor(inks.Primary).SingleLine().Grow(1)
+			ui.Box(c).Padding(2, 7, 2, 7).Radius(7).Background(ui.RGBA(255, 255, 255, 0.08)).Shrink(0).Children(func() {
+				ui.Textf(c, "%d×%d", stW, stH).FontSize(10.5).FontWeight(600).TextColor(inks.Secondary).SingleLine().
+					ContentTransition(glasswork.ContentNumeric)
+			})
 		})
 
 		vp := ui.Box(c.Key("scroll-preview-vp")).
-			Grow(1).Fill().Radius(11).
-			Background(ui.Hex("#0D0F14")).
+			Grow(1).Fill().Radius(12).
+			Background(ui.Hex("#0E0E10")).
 			Border(1, ui.RGBA(255, 255, 255, 0.10))
 
 		vp.HandleInput(func(ev ui.InputEvent) bool {
@@ -1250,9 +1259,8 @@ func (s *scrollSession) renderPreviewCard(c *ui.Context, rect ui.Rect, stW, stH 
 
 func (s *scrollSession) renderControlBar(c *ui.Context, isAuto bool) {
 	inks := glasswork.KindDark.Inks()
-	barSurf := glasswork.Dark()
-	barSurf.Density = 0.72
-	barSurf.Floor = 0.74
+	// Self-luminous obsidian optical pill for Transparent:true window (no black framebuffer sampling)
+	barSurf := glasswork.Pill(glasswork.KindDark)
 
 	ctrlBar := ui.Row(c.Key("scroll-ctrl-bar")).
 		Height(44).
@@ -1279,7 +1287,7 @@ func (s *scrollSession) renderControlBar(c *ui.Context, isAuto bool) {
 			Cursor(ui.CursorPointer).Tooltip(autoTip)
 		autoFg := inks.Primary
 		if isAuto {
-			autoBtn.Background(ui.Hex("#34C759").Alpha(0.24)).Border(1, ui.Hex("#34C759").Alpha(0.65))
+			autoBtn.Background(ui.Hex("#22C55E").Alpha(0.28)).Border(1, ui.Hex("#4ADE80").Alpha(0.58))
 			autoFg = ui.Hex("#4ADE80")
 		} else if autoBtn.Hovered() {
 			autoBtn.Background(inks.Hover).Border(1, ui.Transparent)
@@ -1319,12 +1327,12 @@ func (s *scrollSession) renderControlBar(c *ui.Context, isAuto bool) {
 			Height(32).Padding(0, 14, 0, 11).Gap(5).Margin(0, 0, 0, 4).Shrink(0).
 			Radius(16).AlignItems(ui.Center).
 			Role(ui.RoleButton).Label("完成").
-			Material(glasswork.Tinted(ui.Hex("#0A84FF"))).
+			Material(glasswork.Tinted(ui.Hex("#F4F3EE"))).
 			Cursor(ui.CursorPointer).Tooltip("完成并复制到剪贴板")
 		glasswork.ApplyLiquidButton(doneBtn, glasswork.PrimaryButtonOpts())
 		doneBtn.Children(func() {
-			ui.Icon(c, icons.Check.Idle).Size(17, 17).Shrink(0).TextColor(ui.Hex("#FFFFFF"))
-			ui.Text(c, "完成").FontSize(12.5).FontWeight(600).TextColor(ui.Hex("#FFFFFF")).SingleLine().Shrink(0)
+			ui.Icon(c, icons.Check.Idle).Size(17, 17).Shrink(0).TextColor(ui.Hex("#121214"))
+			ui.Text(c, "完成").FontSize(12.5).FontWeight(600).TextColor(ui.Hex("#121214")).SingleLine().Shrink(0)
 		})
 		if doneBtn.Clicked() {
 			s.finishCopy()

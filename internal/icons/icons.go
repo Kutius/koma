@@ -77,15 +77,15 @@ var (
 		`<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.72"><path d="M6 18L18 6" opacity=".5"/><path d="M9 6H18V15"/></g>`,
 		`<path fill="currentColor" fill-rule="evenodd" d="M17.4697 15.5303C17.6842 15.7448 18.0067 15.809 18.287 15.6929C18.5673 15.5768 18.75 15.3033 18.75 15V6C18.75 5.58579 18.4142 5.25 18 5.25L8.99999 5.25C8.69664 5.25 8.42317 5.43273 8.30708 5.71299C8.191 5.99324 8.25516 6.31583 8.46966 6.53033L17.4697 15.5303Z" clip-rule="evenodd"/><path fill="currentColor" d="M5.46967 17.4697C5.17678 17.7626 5.17678 18.2374 5.46967 18.5303C5.76256 18.8232 6.23744 18.8232 6.53033 18.5303L13.5 11.5607L12.4393 10.5L5.46967 17.4697Z" opacity=".5"/>`,
 	)
-	// Rect: solar:stop-line-duotone / stop-bold-duotone
+	// Rect: crisp rounded rectangle frame (Line Duotone idle / bold framed duotone active)
 	Rect = pair(
 		`<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.72"><path d="M12 22C7.28595 22 4.92893 22 3.46447 20.5355C2 19.0711 2 16.714 2 12C2 7.28595 2 4.92893 3.46447 3.46447C4.92893 2 7.28595 2 12 2C16.714 2 19.0711 2 20.5355 3.46447C22 4.92893 22 7.28595 22 12C22 16.714 22 19.0711 20.5355 20.5355C19.0711 22 16.714 22 12 22Z" opacity=".5"/><path d="M20.5355 3.46447C19.0711 2 16.714 2 12 2C7.28595 2 4.92893 2 3.46447 3.46447C2 4.92893 2 7.28595 2 12C2 16.714 2 19.0711 3.46447 20.5355"/></g>`,
-		`<path fill="currentColor" fill-rule="evenodd" d="M3.46447 3.46447C2 4.92893 2 7.28595 2 12C2 16.714 2 19.0711 3.46447 20.5355L20.5355 3.46447C19.0711 2 16.714 2 12 2C7.28595 2 4.92893 2 3.46447 3.46447Z" clip-rule="evenodd"/><path fill="currentColor" d="M3.46484 20.5359C4.92931 22.0004 7.28633 22.0004 12.0004 22.0004C16.7144 22.0004 19.0714 22.0004 20.5359 20.5359C22.0004 19.0714 22.0004 16.7144 22.0004 12.0004C22.0004 7.28633 22.0004 4.92931 20.5359 3.46484L3.46484 20.5359Z" opacity=".5"/>`,
+		`<rect x="3" y="3" width="18" height="18" rx="4.5" fill="currentColor" opacity=".26"/><rect x="3" y="3" width="18" height="18" rx="4.5" fill="none" stroke="currentColor" stroke-width="2.15"/>`,
 	)
-	// Ellipse: solar:record-line-duotone / record-bold-duotone
+	// Ellipse: crisp circle/ellipse frame (Line Duotone idle / bold framed duotone active)
 	Ellipse = pair(
 		`<g fill="none"><g stroke="currentColor" stroke-linecap="round" stroke-width="1.72"><circle cx="12" cy="12" r="10" opacity=".5"/><path d="M19.0711 4.92898C15.1658 1.02373 8.83418 1.02373 4.92893 4.92898C1.02369 8.83422 1.02369 15.1659 4.92893 19.0711"/></g></g>`,
-		`<circle cx="12" cy="12" r="7" fill="currentColor" opacity=".5"/><path fill="currentColor" fill-rule="evenodd" d="M12 22C17.5228 22 22 17.5228 22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22ZM12 19C15.866 19 19 15.866 19 12C19 8.13401 15.866 5 12 5C8.13401 5 5 8.13401 5 12C5 15.866 8.13401 19 12 19Z" clip-rule="evenodd"/>`,
+		`<circle cx="12" cy="12" r="9.2" fill="currentColor" opacity=".26"/><circle cx="12" cy="12" r="9.2" fill="none" stroke="currentColor" stroke-width="2.15"/>`,
 	)
 	// Pen: solar:pen-2-line-duotone / pen-2-bold-duotone
 	Pen = pair(
@@ -341,7 +341,7 @@ func smoothstep(e0, e1, x float64) float64 {
 func evalKomaIconSample(u, v, sizePx float64) (r, g, b, a float64) {
 	aa := 2.4 / math.Max(sizePx, 16)
 
-	// 1. Continuous Apple superellipse body (n = 4.6)
+	// 1. Continuous machined superellipse monolith body (n = 4.6)
 	const bodyR = 0.94
 	const bodyN = 4.6
 	sd := squircleSDF(u, v, bodyR, bodyN)
@@ -350,143 +350,149 @@ func evalKomaIconSample(u, v, sizePx float64) (r, g, b, a float64) {
 		return 0, 0, 0, 0
 	}
 
-	// Outward normal of the squircle via analytical superellipse gradient
+	// Analytical outward normal of the squircle housing
 	gx := math.Copysign(math.Pow(math.Abs(u)/bodyR+1e-6, bodyN-1), u)
 	gy := math.Copysign(math.Pow(math.Abs(v)/bodyR+1e-6, bodyN-1), v)
 	glen := math.Hypot(gx, gy)
 	nx, ny := gx/glen, gy/glen
 
-	// 2. Luminous Apple Tahoe sapphire -> cobalt -> deep indigo base mesh
-	diag := clamp01(0.5 + 0.38*v + 0.22*u)
-	r = lerp(0.18, 0.04, diag)
-	g = lerp(0.73, 0.34, diag)
-	b = lerp(1.00, 0.92, diag)
+	// 2. Machined Space-Black Anodized Magnesium/Aluminum Housing (Leica M11 / Hasselblad X2D feel)
+	diag := clamp01(0.5 + 0.42*v + 0.22*u)
+	r = lerp(0.145, 0.055, diag)
+	g = lerp(0.147, 0.056, diag)
+	b = lerp(0.155, 0.062, diag)
 
-	// Upper-left cyan atmospheric bloom
-	dCyan := math.Hypot(u+0.48, v+0.55)
-	cyanBloom := math.Exp(-dCyan * dCyan * 1.9)
-	r = lerp(r, 0.42, cyanBloom*0.48)
-	g = lerp(g, 0.90, cyanBloom*0.52)
-	b = lerp(b, 1.00, cyanBloom*0.35)
+	// Subtle overhead brushed-anodized studio light reflection along upper housing shoulder
+	topSheen := (1.0 - smoothstep(-0.90, 0.15, v)) * (1.0 - math.Abs(u)*0.22) * 0.085
+	r += topSheen
+	g += topSheen
+	b += topSheen * 1.04
 
-	// Lower-right deep indigo-violet depth glow
-	dIndigo := math.Hypot(u-0.55, v-0.58)
-	indigoBloom := math.Exp(-dIndigo * dIndigo * 1.8)
-	r = lerp(r, 0.28, indigoBloom*0.46)
-	g = lerp(g, 0.22, indigoBloom*0.48)
-	b = lerp(b, 0.88, indigoBloom*0.35)
+	// Crisp dark outer bevel edge & precision diamond-cut titanium hairline chamfer
+	outerEdge := smoothstep(-0.042, -0.004, sd)
+	r *= 1.0 - outerEdge*0.42
+	g *= 1.0 - outerEdge*0.42
+	b *= 1.0 - outerEdge*0.42
 
-	// 3. Liquid Glass 3D curved dome optics (bevel shading + grazing rim glints + warm caustic)
-	bevelW := 0.26
-	tBevel := math.Pow(clamp01(-sd/bevelW), 1.0/1.4)
-	domeH := math.Sqrt(math.Max(0, 1.0-(1.0-tBevel)*(1.0-tBevel)))
-	depth := 1.0 - domeH
-
-	// Subtle curved meniscus darkening inside rim
-	innerBand := smoothstep(-0.14, -0.015, sd)
-	r *= 1.0 - innerBand*0.16
-	g *= 1.0 - innerBand*0.14
-	b *= 1.0 - innerBand*0.08
-
-	// Soft atmospheric top glass reflection
-	topRefl := (1.0 - smoothstep(-0.75, 0.15, v)) * (1.0 - smoothstep(0.0, 0.95, math.Abs(u))) * 0.24
-	r = lerp(r, 1.0, topRefl)
-	g = lerp(g, 1.0, topRefl)
-	b = lerp(b, 1.0, topRefl)
-
-	// Razor-sharp curved specular rim glints (top-left, right & bottom bounce — bilalgursen style)
-	rimW := math.Max(0.026, aa*2.1)
-	rimLine := 1.0 - smoothstep(0.0, rimW*1.45, math.Abs(sd+rimW*1.15))
+	rimW := math.Max(0.016, aa*1.55)
+	rimLine := 1.0 - smoothstep(0.0, rimW*1.35, math.Abs(sd+rimW*1.35))
 	up := math.Max(0, -ny)
 	down := math.Max(0, ny)
 	left := math.Max(0, -nx)
 	right := math.Max(0, nx)
-	rimDir := up*up*0.62 + left*left*0.48 + right*right*0.38 + down*down*0.18
-	rimAmt := rimLine * rimDir * 0.72
-	r = clamp01(r + rimAmt)
-	g = clamp01(g + rimAmt)
-	b = clamp01(b + rimAmt)
+	// Hard-edged diagonal specular chamfer: brightest top-left & subtle bottom-right exit catchlight
+	tlDot := math.Max(0, -nx*0.72-ny*0.69)
+	brDot := math.Max(0, nx*0.72+ny*0.69)
+	rimAmt := rimLine * (0.14 + tlDot*tlDot*0.62 + brDot*brDot*0.26 + up*0.14) * 0.72
+	r = clamp01(r + rimAmt*0.95)
+	g = clamp01(g + rimAmt*0.96)
+	b = clamp01(b + rimAmt*0.98)
 
-	// Warm internal caustic gathering along the bottom meniscus
-	caustic := smoothstep(0.55, 0.98, depth) * down * 0.16
-	r = clamp01(r + 1.00*caustic)
-	g = clamp01(g + 0.92*caustic)
-	b = clamp01(b + 0.86*caustic)
-
-	// 4. Solar Duotone Floating Liquid Glass Viewfinder Symbol
-	// 4a. Subtle ambient shadow beneath the floating viewfinder glyph
-	shV := v - 0.045
-	shRingSD := math.Abs(math.Hypot(u, shV)-0.56) - 0.045
-	shSqSD := math.Abs(roundedRectSDF(u, shV, 0.50, 0.19)) - 0.055
-	shCornerGate := smoothstep(0.11, 0.21, math.Max(math.Abs(u), math.Abs(shV))) *
-		smoothstep(0.11, 0.21, math.Min(math.Abs(u), math.Abs(shV)))
-	shDotSD := math.Hypot(u, shV) - 0.20
-	shAlpha := math.Max(
-		(1.0-smoothstep(-0.04, 0.08, shSqSD))*shCornerGate*0.24,
-		(1.0-smoothstep(-0.04, 0.08, shDotSD))*0.24,
-	)
-	shAlpha = math.Max(shAlpha, (1.0-smoothstep(-0.04, 0.08, shRingSD))*0.10)
-	r *= 1.0 - shAlpha
-	g *= 1.0 - shAlpha
-	b *= 1.0 - shAlpha
-
-	// 4b. Soft translucent outer Solar duotone halo circle (opacity ~0.26)
+	// 3. Recessed Multi-Coated Optical Lens Barrel & Aperture Ring
 	distC := math.Hypot(u, v)
-	haloRingSD := math.Abs(distC-0.59) - 0.036
-	haloMask := (1.0 - smoothstep(-aa, aa, haloRingSD)) * 0.28
-	r = lerp(r, 1.0, haloMask)
-	g = lerp(g, 1.0, haloMask)
-	b = lerp(b, 1.0, haloMask)
 
-	// 4c. Solar-style smooth curved squircle viewfinder brackets (4 continuous rounded corners)
-	// Evaluate distance to a rounded square, masked strictly to the 4 corner arcs with round endcaps!
-	const halfB = 0.46
-	const radB = 0.18
-	const thickB = 0.058
+	// Machined dark barrel recess ring (r = 0.62)
+	barrelMask := 1.0 - smoothstep(-aa, aa, distC-0.61)
+	if barrelMask > 0.001 {
+		// Recessed graphite-obsidian cavity
+		cavR := lerp(0.042, 0.088, clamp01(0.5+0.5*v))
+		cavG := lerp(0.044, 0.090, clamp01(0.5+0.5*v))
+		cavB := lerp(0.050, 0.098, clamp01(0.5+0.5*v))
+		r = lerp(r, cavR, barrelMask*0.85)
+		g = lerp(g, cavG, barrelMask*0.85)
+		b = lerp(b, cavB, barrelMask*0.85)
+
+		// Crisp machined titanium barrel lip (bottom catches light from overhead, top casts recess shadow)
+		lipSD := math.Abs(distC-0.60) - 0.014
+		lipMask := 1.0 - smoothstep(-aa, aa, lipSD)
+		lipLight := lerp(0.08, 0.42, clamp01(0.5+0.55*v+0.25*u))
+		r = lerp(r, lipLight, lipMask*0.85)
+		g = lerp(g, lipLight, lipMask*0.85)
+		b = lerp(b, lipLight*1.02, lipMask*0.85)
+	}
+
+	// Inner multi-coated optical glass element (r = 0.34): subtle deep Zeiss sapphire/emerald coating sheen
+	lensMask := 1.0 - smoothstep(-aa, aa, distC-0.34)
+	if lensMask > 0.001 {
+		// Deep smoked-crystal lens core
+		lr := 0.030
+		lg := 0.036
+		lb := 0.052
+		// Upper-left multi-coated sapphire-ice lens anti-reflective reflection
+		dCoat1 := math.Hypot(u+0.13, v+0.14)
+		coat1 := math.Exp(-dCoat1 * dCoat1 * 24.0)
+		lr += 0.14 * coat1
+		lg += 0.38 * coat1
+		lb += 0.72 * coat1
+		// Lower-right subtle warm-emerald optical coating reflection
+		dCoat2 := math.Hypot(u-0.14, v-0.15)
+		coat2 := math.Exp(-dCoat2 * dCoat2 * 26.0)
+		lr += 0.06 * coat2
+		lg += 0.34 * coat2
+		lb += 0.28 * coat2
+
+		r = lerp(r, lr, lensMask*0.96)
+		g = lerp(g, lg, lensMask*0.96)
+		b = lerp(b, lb, lensMask*0.96)
+
+		// Fine optical glass rim around lens element
+		lRim := 1.0 - smoothstep(-aa, aa, math.Abs(distC-0.335)-0.012)
+		rimL := lerp(0.52, 0.16, clamp01(0.5+0.5*v))
+		r = lerp(r, rimL, lRim*0.78)
+		g = lerp(g, rimL*1.02, lRim*0.78)
+		b = lerp(b, rimL*1.06, lRim*0.78)
+	}
+
+	// Crisp pure-ceramic center optical pupil & tiny razor specular catchlight
+	pupilMask := 1.0 - smoothstep(-aa, aa, distC-0.115)
+	r = lerp(r, 0.96, pupilMask*0.96)
+	g = lerp(g, 0.955, pupilMask*0.96)
+	b = lerp(b, 0.94, pupilMask*0.96)
+
+	glintD := math.Hypot(u+0.155, v+0.155) - 0.030
+	glintMask := (1.0 - smoothstep(-aa, aa, glintD)) * 0.85
+	r = lerp(r, 1.0, glintMask)
+	g = lerp(g, 1.0, glintMask)
+	b = lerp(b, 1.0, glintMask)
+
+	// 4. Precision Pure-Ceramic Viewfinder Corner Framing Brackets (sharp architectural geometry)
+	const halfB = 0.49
+	const radB = 0.14
+	const thickB = 0.048
 	bracketLineSD := math.Abs(roundedRectSDF(u, v, halfB, radB)) - thickB
-
-	// Cut out the middle cross gaps cleanly, capping the 8 arm endpoints with circles!
-	const gap = 0.155
+	const gap = 0.20
 	inArm := math.Abs(u) >= gap && math.Abs(v) >= gap
 	var bracketSD float64
 	if inArm {
 		bracketSD = bracketLineSD
 	} else {
-		// Round endcaps at (±gap, ±halfB) and (±halfB, ±gap)
 		d1 := math.Hypot(math.Abs(u)-gap, math.Abs(v)-halfB) - thickB
 		d2 := math.Hypot(math.Abs(u)-halfB, math.Abs(v)-gap) - thickB
 		bracketSD = math.Min(d1, d2)
 	}
 	bracketMask := 1.0 - smoothstep(-aa, aa, bracketSD)
+	brTone := lerp(0.98, 0.88, clamp01(0.5+0.5*v))
+	r = lerp(r, brTone, bracketMask*0.98)
+	g = lerp(g, brTone*0.995, bracketMask*0.98)
+	b = lerp(b, brTone*0.985, bracketMask*0.98)
 
-	// Subtle cool-white gradient on the curved brackets so they read like illuminated glass
-	brShade := lerp(1.0, 0.92, clamp01(0.5+0.5*v))
-	r = lerp(r, brShade, bracketMask*0.97)
-	g = lerp(g, lerp(1.0, 0.96, clamp01(0.5+0.5*v)), bracketMask*0.97)
-	b = lerp(b, 1.0, bracketMask*0.97)
-
-	// 4d. Center Solar Duotone Liquid Glass Lens (translucent frosted disc + bright crisp shutter core)
-	lensOuterMask := 1.0 - smoothstep(-aa, aa, distC-0.245)
-	if lensOuterMask > 0.001 {
-		// Frosted crystal disc with top specular crescent
-		lensFill := 0.30 + 0.16*clamp01(-v/0.245)
-		r = lerp(r, 1.0, lensOuterMask*lensFill)
-		g = lerp(g, 1.0, lensOuterMask*lensFill)
-		b = lerp(b, 1.0, lensOuterMask*lensFill)
-
-		// Delicate bright ring around the frosted lens
-		lensRim := 1.0 - smoothstep(-aa, aa, math.Abs(distC-0.232)-0.016)
-		r = lerp(r, 1.0, lensRim*0.58)
-		g = lerp(g, 1.0, lensRim*0.58)
-		b = lerp(b, 1.0, lensRim*0.58)
+	// 5. Iconic Leica / Braun Vermilion Precision Tally Jewel Dot (top-right housing shoulder)
+	dotDist := math.Hypot(u-0.635, v+0.635)
+	dotMask := 1.0 - smoothstep(-aa, aa, dotDist-0.072)
+	if dotMask > 0.001 {
+		// Luminous precision enamel red-orange dot with subtle spherical top catchlight
+		dotTop := clamp01(1.0 - (v+0.635)/0.08)
+		dr := lerp(0.86, 1.00, dotTop*0.55)
+		dg := lerp(0.18, 0.36, dotTop*0.55)
+		db := lerp(0.10, 0.22, dotTop*0.55)
+		r = lerp(r, dr, dotMask)
+		g = lerp(g, dg, dotMask)
+		b = lerp(b, db, dotMask)
 	}
 
-	// Crisp pure-white center shutter pupil
-	coreMask := 1.0 - smoothstep(-aa, aa, distC-0.115)
-	r = lerp(r, 1.0, coreMask*0.98)
-	g = lerp(g, 1.0, coreMask*0.98)
-	b = lerp(b, 1.0, coreMask*0.98)
-
+	_ = down
+	_ = left
+	_ = right
 	return clamp01(r), clamp01(g), clamp01(b), bodyMask
 }
 

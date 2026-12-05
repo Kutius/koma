@@ -570,12 +570,12 @@ func (p *PinWindow) view(c *ui.Context) {
 					}
 				}
 			}
-			rimCol := ui.RGBA(0, 0, 0, 0.22)
+			rimCol := ui.RGBA(0, 0, 0, 0.28)
 			if hovered {
-				rimCol = ui.Hex("#0A84FF").Alpha(0.9)
+				rimCol = ui.Hex("#0A84FF").Alpha(0.92)
 			}
 			pt.Stroke(r, rimCol, 11, 1.5)
-			pt.Stroke(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, ui.RGBA(255, 255, 255, 0.30), 10, 1)
+			pt.Stroke(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, ui.RGBA(255, 255, 255, 0.26), 10, 1)
 
 			if p.hudText != "" && time.Now().Before(p.hudUntil) {
 				span := ui.Span{Text: p.hudText, Size: 12, Weight: 600, Color: ui.Hex("#FFFFFF")}
@@ -586,7 +586,7 @@ func (p *PinWindow) view(c *ui.Context) {
 					W: tw + 24,
 					H: th + 12,
 				}
-				glasswork.Paint(pt, pill, pill.H/2, glasswork.Dark())
+				glasswork.Paint(pt, pill, pill.H/2, glasswork.Pill(glasswork.KindDark))
 				pt.RichText(pill.X+12, pill.Y+6, 0, span)
 				pt.After(200 * time.Millisecond)
 			}
