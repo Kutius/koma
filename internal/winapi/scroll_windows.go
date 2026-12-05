@@ -160,6 +160,11 @@ func CaptureRectAuto(rect image.Rectangle) (*image.RGBA, error) {
 	if err != nil {
 		return CaptureRect(rect)
 	}
+	if g.hdr != nil && IsRGBAAllBlack(img) {
+		if gdi, gerr := CaptureRect(rect); gerr == nil && !IsRGBAAllBlack(gdi) {
+			return gdi, nil
+		}
+	}
 	return img, nil
 }
 

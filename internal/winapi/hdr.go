@@ -155,6 +155,148 @@ func effectiveSDRWhiteNits(nits float32) float32 {
 	return nits
 }
 
+// hdrBlackThreshold returns the minimum linear scRGB channel value that maps to
+// a non-zero 8-bit sRGB level (>= 1) for a monitor's SDR white level.
+func hdrBlackThreshold(sdrWhiteNits float32) float32 {
+	return float32(0.00015) * effectiveSDRWhiteNits(sdrWhiteNits) / 80.0
+}
+
+// IsHDRFrameAllBlack reports whether every pixel in frame maps to pure black
+// (RGB == 0 in 8-bit sRGB, ignoring alpha). Uses a fast strided probe before a
+// full scan so ordinary non-black captures return false in nanoseconds.
+func IsHDRFrameAllBlack(frame *HDRFrame) bool {
+	if frame == nil || frame.Width <= 0 || frame.Height <= 0 {
+		return true
+	}
+	totalPix := frame.Width * frame.Height
+	if len(frame.Float16) < totalPix*4 {
+		return true
+	}
+	initHDRLUTs()
+
+	thresh := hdrBlackThreshold(frame.SDRWhiteNits)
+	src := frame.Float16
+	w, h := frame.Width, frame.Height
+
+	// Phase 1: fast strided probe (handles black letterbox edges without scanning
+	// top-to-bottom through megabytes of black border first).
+	stepX := max(1, w/32)
+	stepY := max(1, h/32)
+	for y := stepY / 2; y < h; y += stepY {
+		row := y * w * 4
+		for x := stepX / 2; x < w; x += stepX {
+			off := row + x*4
+			if halfToFloatLUT[src[off+0]] > thresh ||
+				halfToFloatLUT[src[off+1]] > thresh ||
+				halfToFloatLUT[src[off+2]] > thresh {
+				return false
+			}
+		}
+	}
+
+	// Phase 2: exact full scan so a dark screen with a single tiny bright icon/HUD
+	// element is never misclassified as all-black.
+	for off := 0; off < totalPix*4; off += 4 {
+		if halfToFloatLUT[src[off+0]] > thresh ||
+			halfToFloatLUT[src[off+1]] > thresh ||
+			halfToFloatLUT[src[off+2]] > thresh {
+			return false
+		}
+	}
+	return true
+}
+
+// IsRGBAAllBlack reports whether every pixel in img has RGB == (0, 0, 0),
+// ignoring alpha. Uses a fast strided probe before an exact full scan so normal
+// non-black captures return false in nanoseconds.
+func IsRGBAAllBlack(img *image.RGBA) bool {
+	if img == nil || img.Bounds().Empty() {
+		return true
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	stride := img.Stride
+	pix := img.Pix
+	if stride < w*4 || len(pix) < (h-1)*stride+w*4 {
+		return true
+	}
+
+	stepX := max(1, w/32)
+	stepY := max(1, h/32)
+	for y := stepY / 2; y < h; y += stepY {
+		row := y * stride
+		for x := stepX / 2; x < w; x += stepX {
+			off := row + x*4
+			if pix[off+0]|pix[off+1]|pix[off+2] != 0 {
+				return false
+			}
+		}
+	}
+
+	rowBytes := w * 4
+	for y := 0; y < h; y++ {
+		row := pix[y*stride : y*stride+rowBytes]
+		for off := 0; off < rowBytes; off += 4 {
+			if row[off+0]|row[off+1]|row[off+2] != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// selectMonitorCapture orchestrates HDR/SDR capture with automatic black-frame
+// cross-fallback so fullscreen/borderless DirectX games transitioning out of
+// Independent Flip / MPO or GDI-blocked surfaces never produce a pure-black capture.
+func selectMonitorCapture(
+	m Monitor,
+	captureHDR func(Monitor) (*HDRFrame, error),
+	captureGDI func(image.Rectangle) (*image.RGBA, error),
+	captureSDRDXGI func(Monitor) (*image.RGBA, error),
+) (MonitorCapture, error) {
+	if m.HDREnabled {
+		var blackHDR *HDRFrame
+		if captureHDR != nil {
+			if hdrFrame, err := captureHDR(m); err == nil && hdrFrame != nil {
+				if !IsHDRFrameAllBlack(hdrFrame) {
+					if sdr := ToneMapHDRToSDR(hdrFrame); sdr != nil {
+						return MonitorCapture{Monitor: m, Image: sdr, HDR: hdrFrame}, nil
+					}
+				} else {
+					blackHDR = hdrFrame
+				}
+			}
+		}
+		if img, err := captureGDI(m.Bounds); err == nil && img != nil {
+			if !IsRGBAAllBlack(img) || blackHDR == nil {
+				return MonitorCapture{Monitor: m, Image: img}, nil
+			}
+		} else if blackHDR == nil {
+			return MonitorCapture{}, err
+		}
+		if sdr := ToneMapHDRToSDR(blackHDR); sdr != nil {
+			return MonitorCapture{Monitor: m, Image: sdr, HDR: blackHDR}, nil
+		}
+		return MonitorCapture{}, fmt.Errorf("winapi: failed to capture HDR monitor %q", m.DeviceName)
+	}
+
+	img, err := captureGDI(m.Bounds)
+	if err != nil {
+		if captureSDRDXGI != nil {
+			if dxImg, derr := captureSDRDXGI(m); derr == nil && dxImg != nil {
+				return MonitorCapture{Monitor: m, Image: dxImg}, nil
+			}
+		}
+		return MonitorCapture{}, err
+	}
+	if IsRGBAAllBlack(img) && captureSDRDXGI != nil {
+		if dxImg, derr := captureSDRDXGI(m); derr == nil && dxImg != nil && !IsRGBAAllBlack(dxImg) {
+			return MonitorCapture{Monitor: m, Image: dxImg}, nil
+		}
+	}
+	return MonitorCapture{Monitor: m, Image: img}, nil
+}
+
 // ToneMapHDRToSDR converts a Windows scRGB float16 HDR capture into a crisp,
 // SDR-faithful 8-bit sRGB *image.RGBA:
 //   - Normalizes pixels by the monitor's exact Windows SDR white level so ordinary

@@ -273,6 +273,134 @@ func TestToneMapHDRToSDRWithFixedPeakPreventsWhitePumpingAndSubImageDst(t *testi
 	}
 }
 
+func TestIsHDRFrameAllBlackAndIsRGBAAllBlack(t *testing.T) {
+	// Pure black HDR frame with opaque alpha=1.0 must still be detected as all-black.
+	blackHDR := makeSyntheticHDRFrame(96, 64, 240.0, func(_, _ int) (float32, float32, float32) {
+		return 0, 0, 0
+	})
+	if !IsHDRFrameAllBlack(blackHDR) {
+		t.Fatalf("expected all-zero HDR frame (alpha=1) to report IsHDRFrameAllBlack=true")
+	}
+
+	// Negative / NaN / sub-threshold noise must also count as black.
+	noisyBlackHDR := makeSyntheticHDRFrame(32, 32, 240.0, func(x, _ int) (float32, float32, float32) {
+		if x%2 == 0 {
+			return -0.05, 0, 0.0001
+		}
+		return float32(math.NaN()), -0.0, 0
+	})
+	if !IsHDRFrameAllBlack(noisyBlackHDR) {
+		t.Fatalf("expected negative/NaN/sub-threshold HDR frame to report IsHDRFrameAllBlack=true")
+	}
+
+	// A single visible pixel tucked in the bottom-right corner (off strided grid) must NOT be all-black.
+	tinySpotHDR := makeSyntheticHDRFrame(97, 65, 240.0, func(x, y int) (float32, float32, float32) {
+		if x == 96 && y == 64 {
+			return 0.5, 0.5, 0.5
+		}
+		return 0, 0, 0
+	})
+	if IsHDRFrameAllBlack(tinySpotHDR) {
+		t.Fatalf("expected HDR frame with single non-black corner pixel to report IsHDRFrameAllBlack=false")
+	}
+
+	// Pure black RGBA (with alpha=255) -> all-black; single 1-LSB pixel -> non-black.
+	blackImg := image.NewRGBA(image.Rect(0, 0, 97, 65))
+	for i := 3; i < len(blackImg.Pix); i += 4 {
+		blackImg.Pix[i] = 255
+	}
+	if !IsRGBAAllBlack(blackImg) {
+		t.Fatalf("expected opaque all-black RGBA to report IsRGBAAllBlack=true")
+	}
+	blackImg.Pix[(64*97+96)*4] = 1
+	if IsRGBAAllBlack(blackImg) {
+		t.Fatalf("expected RGBA with single non-black corner pixel to report IsRGBAAllBlack=false")
+	}
+}
+
+func TestSelectMonitorCaptureBlackFrameFallbacks(t *testing.T) {
+	makeSolidRGBA := func(r, g, b uint8) *image.RGBA {
+		img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+		for i := 0; i < len(img.Pix); i += 4 {
+			img.Pix[i+0], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = r, g, b, 255
+		}
+		return img
+	}
+	nonBlackHDR := makeSyntheticHDRFrame(16, 16, 240.0, func(_, _ int) (float32, float32, float32) {
+		return 2.0, 2.0, 2.0
+	})
+	blackHDR := makeSyntheticHDRFrame(16, 16, 240.0, func(_, _ int) (float32, float32, float32) {
+		return 0, 0, 0
+	})
+	nonBlackGDI := makeSolidRGBA(64, 128, 255)
+	blackGDI := makeSolidRGBA(0, 0, 0)
+
+	hdrMon := Monitor{DeviceName: `\\.\DISPLAY1`, Bounds: image.Rect(0, 0, 16, 16), HDREnabled: true, SDRWhiteNits: 240}
+	sdrMon := Monitor{DeviceName: `\\.\DISPLAY1`, Bounds: image.Rect(0, 0, 16, 16), HDREnabled: false, SDRWhiteNits: 80}
+
+	// 1. Healthy HDR capture stays on DXGI HDR without calling GDI.
+	gdiCalls := 0
+	mc, err := selectMonitorCapture(hdrMon,
+		func(Monitor) (*HDRFrame, error) { return nonBlackHDR, nil },
+		func(image.Rectangle) (*image.RGBA, error) { gdiCalls++; return nonBlackGDI, nil },
+		nil,
+	)
+	if err != nil || mc.HDR == nil || IsRGBAAllBlack(mc.Image) || gdiCalls != 0 {
+		t.Fatalf("healthy HDR: err=%v hdr=%v black=%v gdiCalls=%d", err, mc.HDR != nil, IsRGBAAllBlack(mc.Image), gdiCalls)
+	}
+
+	// 2. All-black DXGI HDR frame (e.g. fullscreen game DirectFlip/MPO) falls back to non-black GDI.
+	mc, err = selectMonitorCapture(hdrMon,
+		func(Monitor) (*HDRFrame, error) { return blackHDR, nil },
+		func(image.Rectangle) (*image.RGBA, error) { return nonBlackGDI, nil },
+		nil,
+	)
+	if err != nil || mc.HDR != nil || IsRGBAAllBlack(mc.Image) {
+		t.Fatalf("black HDR -> GDI rescue failed: err=%v hdr=%v black=%v", err, mc.HDR != nil, IsRGBAAllBlack(mc.Image))
+	}
+
+	// 3. DXGI all-black error falls back cleanly to GDI.
+	mc, err = selectMonitorCapture(hdrMon,
+		func(Monitor) (*HDRFrame, error) { return nil, errDXGIAllBlack },
+		func(image.Rectangle) (*image.RGBA, error) { return nonBlackGDI, nil },
+		nil,
+	)
+	if err != nil || mc.HDR != nil || IsRGBAAllBlack(mc.Image) {
+		t.Fatalf("errDXGIAllBlack -> GDI rescue failed: err=%v hdr=%v black=%v", err, mc.HDR != nil, IsRGBAAllBlack(mc.Image))
+	}
+
+	// 4. Genuine pure-black screen (both DXGI and GDI are black) still succeeds cleanly.
+	mc, err = selectMonitorCapture(hdrMon,
+		func(Monitor) (*HDRFrame, error) { return blackHDR, nil },
+		func(image.Rectangle) (*image.RGBA, error) { return blackGDI, nil },
+		nil,
+	)
+	if err != nil || mc.Image == nil {
+		t.Fatalf("genuine black HDR screen should succeed cleanly: err=%v img=%v", err, mc.Image != nil)
+	}
+
+	// 5. Healthy SDR capture stays on GDI without calling DXGI.
+	dxgiCalls := 0
+	mc, err = selectMonitorCapture(sdrMon,
+		nil,
+		func(image.Rectangle) (*image.RGBA, error) { return nonBlackGDI, nil },
+		func(Monitor) (*image.RGBA, error) { dxgiCalls++; return nonBlackGDI, nil },
+	)
+	if err != nil || IsRGBAAllBlack(mc.Image) || dxgiCalls != 0 {
+		t.Fatalf("healthy SDR: err=%v black=%v dxgiCalls=%d", err, IsRGBAAllBlack(mc.Image), dxgiCalls)
+	}
+
+	// 6. All-black GDI capture on SDR monitor falls back to DXGI BGRA rescue.
+	mc, err = selectMonitorCapture(sdrMon,
+		nil,
+		func(image.Rectangle) (*image.RGBA, error) { return blackGDI, nil },
+		func(Monitor) (*image.RGBA, error) { return nonBlackGDI, nil },
+	)
+	if err != nil || IsRGBAAllBlack(mc.Image) {
+		t.Fatalf("black SDR GDI -> DXGI rescue failed: err=%v black=%v", err, IsRGBAAllBlack(mc.Image))
+	}
+}
+
 func BenchmarkToneMapHDRToSDR_4K(b *testing.B) {
 	frame := makeSyntheticHDRFrame(3840, 2160, 240.0, func(x, y int) (float32, float32, float32) {
 		v := float32((x+y)&0xFF) / 255.0 * 6.0 // mixed SDR + 480-nit HDR highlights

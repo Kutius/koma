@@ -16,7 +16,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var errHDRNoFrameYet = errors.New("winapi: HDR initial frame not ready yet")
+var (
+	errHDRNoFrameYet = errors.New("winapi: HDR initial frame not ready yet")
+	errDXGIAllBlack  = errors.New("winapi: DXGI desktop surface remained all-black")
+)
 
 var (
 	dxgiDLL  = windows.NewLazySystemDLL("dxgi.dll")
@@ -54,6 +57,7 @@ const (
 	dxgiFormatB8G8R8A8Unorm     = 87
 
 	dxgiErrorNotFound    = 0x887A0002
+	dxgiErrorAccessLost  = 0x887A0026
 	dxgiErrorWaitTimeout = 0x887A0027
 
 	// COM vtable slots (verified against Windows SDK headers and MyGo's d3d11 backend).
@@ -293,13 +297,146 @@ type d3d11MappedSubresource struct {
 // dpiAwarenessContextPerMonitorAwareV2 = ((DPI_AWARENESS_CONTEXT)-4).
 const dpiAwarenessContextPerMonitorAwareV2 = ^uintptr(3)
 
+func createOutputDuplication(out5, device *comObj, formats []uint32) (*comObj, uint32) {
+	var dupl *comObj
+	rd, _, _ := syscall.SyscallN(
+		out5.vtblSlot(vtOutput5DuplicateOut1),
+		uintptr(unsafe.Pointer(out5)),
+		uintptr(unsafe.Pointer(device)),
+		0,
+		uintptr(len(formats)),
+		uintptr(unsafe.Pointer(&formats[0])),
+		uintptr(unsafe.Pointer(&dupl)),
+	)
+	return dupl, uint32(rd)
+}
+
+func mappedFloat16HasNonBlack(basePtr unsafe.Pointer, w, h int, rowPitch uint32, sdrWhiteNits float32) bool {
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	initHDRLUTs()
+	thresh := hdrBlackThreshold(sdrWhiteNits)
+	rowElems := w * 4
+
+	stepX := max(1, w/32)
+	stepY := max(1, h/32)
+	for y := stepY / 2; y < h; y += stepY {
+		srcRow := unsafe.Slice((*uint16)(unsafe.Add(basePtr, uintptr(y)*uintptr(rowPitch))), rowElems)
+		for x := stepX / 2; x < w; x += stepX {
+			off := x * 4
+			if halfToFloatLUT[srcRow[off+0]] > thresh ||
+				halfToFloatLUT[srcRow[off+1]] > thresh ||
+				halfToFloatLUT[srcRow[off+2]] > thresh {
+				return true
+			}
+		}
+	}
+
+	for y := 0; y < h; y++ {
+		srcRow := unsafe.Slice((*uint16)(unsafe.Add(basePtr, uintptr(y)*uintptr(rowPitch))), rowElems)
+		for off := 0; off < rowElems; off += 4 {
+			if halfToFloatLUT[srcRow[off+0]] > thresh ||
+				halfToFloatLUT[srcRow[off+1]] > thresh ||
+				halfToFloatLUT[srcRow[off+2]] > thresh {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func mappedBGRAHasNonBlack(basePtr unsafe.Pointer, w, h int, rowPitch uint32) bool {
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	rowBytes := w * 4
+
+	stepX := max(1, w/32)
+	stepY := max(1, h/32)
+	for y := stepY / 2; y < h; y += stepY {
+		srcRow := unsafe.Slice((*byte)(unsafe.Add(basePtr, uintptr(y)*uintptr(rowPitch))), rowBytes)
+		for x := stepX / 2; x < w; x += stepX {
+			off := x * 4
+			if srcRow[off+0]|srcRow[off+1]|srcRow[off+2] != 0 {
+				return true
+			}
+		}
+	}
+
+	for y := 0; y < h; y++ {
+		srcRow := unsafe.Slice((*byte)(unsafe.Add(basePtr, uintptr(y)*uintptr(rowPitch))), rowBytes)
+		for off := 0; off < rowBytes; off += 4 {
+			if srcRow[off+0]|srcRow[off+1]|srcRow[off+2] != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractMappedDXGIFrame(basePtr unsafe.Pointer, desc d3d11Texture2DDesc, rowPitch uint32, sdrWhiteNits float32) (*HDRFrame, *image.RGBA, error) {
+	w, h := int(desc.Width), int(desc.Height)
+	switch desc.Format {
+	case dxgiFormatR16G16B16A16Float:
+		rowElems := w * 4 // 4 uint16 (8 bytes) per pixel
+		rowBytes := uint32(rowElems * 2)
+		if rowPitch < rowBytes || rowPitch%2 != 0 {
+			return nil, nil, fmt.Errorf("winapi: unexpected RowPitch %d < %d", rowPitch, rowBytes)
+		}
+		out := make([]uint16, w*h*4)
+		for y := 0; y < h; y++ {
+			srcRowPtr := unsafe.Add(basePtr, uintptr(y)*uintptr(rowPitch))
+			srcRow := unsafe.Slice((*uint16)(srcRowPtr), rowElems)
+			dstOff := y * rowElems
+			copy(out[dstOff:dstOff+rowElems], srcRow)
+		}
+		return &HDRFrame{
+			Width:        w,
+			Height:       h,
+			SDRWhiteNits: effectiveSDRWhiteNits(sdrWhiteNits),
+			Float16:      out,
+		}, nil, nil
+
+	case dxgiFormatB8G8R8A8Unorm:
+		rowBytes := w * 4
+		if rowPitch < uint32(rowBytes) {
+			return nil, nil, fmt.Errorf("winapi: unexpected BGRA RowPitch %d < %d", rowPitch, rowBytes)
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			srcRowPtr := unsafe.Add(basePtr, uintptr(y)*uintptr(rowPitch))
+			srcRow := unsafe.Slice((*byte)(srcRowPtr), rowBytes)
+			dstRow := dst.Pix[y*dst.Stride : y*dst.Stride+rowBytes]
+			for i := 0; i < rowBytes; i += 4 {
+				dstRow[i+0] = srcRow[i+2] // R
+				dstRow[i+1] = srcRow[i+1] // G
+				dstRow[i+2] = srcRow[i+0] // B
+				dstRow[i+3] = 255         // A
+			}
+		}
+		return nil, dst, nil
+
+	default:
+		return nil, nil, nil
+	}
+}
+
 // captureMonitorHDRDXGI captures a single monitor via DXGI Desktop Duplication
 // (IDXGIOutput5::DuplicateOutput1) requesting 16-bit floating-point scRGB
 // (DXGI_FORMAT_R16G16B16A16_FLOAT). Works cleanly on hybrid iGPU+dGPU systems
 // by creating the D3D11 device on the exact adapter owning mon.Handle.
 func captureMonitorHDRDXGI(mon Monitor) (*HDRFrame, error) {
-	hdr, _, err := captureMonitorDXGI(mon, []uint32{dxgiFormatR16G16B16A16Float, dxgiFormatB8G8R8A8Unorm})
+	hdr, _, _, err := captureMonitorDXGIEx(mon, []uint32{dxgiFormatR16G16B16A16Float, dxgiFormatB8G8R8A8Unorm})
 	return hdr, err
+}
+
+// captureMonitorSDRDXGI captures a single SDR monitor via DXGI Desktop Duplication
+// (DXGI_FORMAT_B8G8R8A8_UNORM), used as a fallback only when GDI BitBlt returns a
+// pure-black frame (e.g. fullscreen hardware-accelerated / exclusive surfaces).
+func captureMonitorSDRDXGI(mon Monitor) (*image.RGBA, error) {
+	_, sdr, _, err := captureMonitorDXGIEx(mon, []uint32{dxgiFormatB8G8R8A8Unorm})
+	return sdr, err
 }
 
 // captureMonitorDXGI runs the full pure-Go DXGI Desktop Duplication pipeline on
@@ -307,11 +444,16 @@ func captureMonitorHDRDXGI(mon Monitor) (*HDRFrame, error) {
 // DXGI_FORMAT_R16G16B16A16_FLOAT it returns an *HDRFrame; when it is
 // DXGI_FORMAT_B8G8R8A8_UNORM it returns its dimensions and format for diagnostics/tests.
 func captureMonitorDXGI(mon Monitor, formats []uint32) (*HDRFrame, uint32, error) {
+	hdr, _, gotFmt, err := captureMonitorDXGIEx(mon, formats)
+	return hdr, gotFmt, err
+}
+
+func captureMonitorDXGIEx(mon Monitor, formats []uint32) (*HDRFrame, *image.RGBA, uint32, error) {
 	if mon.Handle == 0 && mon.DeviceName == "" {
-		return nil, 0, fmt.Errorf("winapi: missing monitor handle/device name for DXGI capture")
+		return nil, nil, 0, fmt.Errorf("winapi: missing monitor handle/device name for DXGI capture")
 	}
 	if len(formats) == 0 {
-		return nil, 0, fmt.Errorf("winapi: no DXGI formats requested")
+		return nil, nil, 0, fmt.Errorf("winapi: no DXGI formats requested")
 	}
 
 	// Pin this goroutine to an OS thread for deterministic DXGI/D3D11 COM calls,
@@ -334,7 +476,7 @@ func captureMonitorDXGI(mon Monitor, formats []uint32) (*HDRFrame, uint32, error
 		uintptr(unsafe.Pointer(&factory)),
 	)
 	if int32(uint32(hr)) < 0 || factory == nil {
-		return nil, 0, fmt.Errorf("winapi: CreateDXGIFactory1 failed: 0x%08X", uint32(hr))
+		return nil, nil, 0, fmt.Errorf("winapi: CreateDXGIFactory1 failed: 0x%08X", uint32(hr))
 	}
 	defer factory.release()
 
@@ -386,14 +528,14 @@ func captureMonitorDXGI(mon Monitor, formats []uint32) (*HDRFrame, uint32, error
 	}
 
 	if matchedAdapter == nil || matchedOutput == nil {
-		return nil, 0, fmt.Errorf("winapi: DXGI output not found for monitor %q", mon.DeviceName)
+		return nil, nil, 0, fmt.Errorf("winapi: DXGI output not found for monitor %q", mon.DeviceName)
 	}
 	defer matchedAdapter.release()
 	defer matchedOutput.release()
 
 	out5, qhr := matchedOutput.queryInterface(&iidIDXGIOutput5)
 	if int32(qhr) < 0 || out5 == nil {
-		return nil, 0, fmt.Errorf("winapi: QueryInterface(IDXGIOutput5) failed: 0x%08X", qhr)
+		return nil, nil, 0, fmt.Errorf("winapi: QueryInterface(IDXGIOutput5) failed: 0x%08X", qhr)
 	}
 	defer out5.release()
 
@@ -417,35 +559,35 @@ func captureMonitorDXGI(mon Monitor, formats []uint32) (*HDRFrame, uint32, error
 		if ctx != nil {
 			ctx.release()
 		}
-		return nil, 0, fmt.Errorf("winapi: D3D11CreateDevice failed: 0x%08X", uint32(hr))
+		return nil, nil, 0, fmt.Errorf("winapi: D3D11CreateDevice failed: 0x%08X", uint32(hr))
 	}
 	defer ctx.release()
 	defer device.release()
 
-	var dupl *comObj
-	rd, _, _ := syscall.SyscallN(
-		out5.vtblSlot(vtOutput5DuplicateOut1),
-		uintptr(unsafe.Pointer(out5)),
-		uintptr(unsafe.Pointer(device)),
-		0,
-		uintptr(len(formats)),
-		uintptr(unsafe.Pointer(&formats[0])),
-		uintptr(unsafe.Pointer(&dupl)),
-	)
-	if int32(uint32(rd)) < 0 || dupl == nil {
-		return nil, 0, fmt.Errorf("winapi: DuplicateOutput1 failed: 0x%08X", uint32(rd))
+	dupl, rd := createOutputDuplication(out5, device, formats)
+	if int32(rd) < 0 || dupl == nil {
+		return nil, nil, 0, fmt.Errorf("winapi: DuplicateOutput1 failed: 0x%08X", rd)
 	}
-	defer dupl.release()
+	defer func() {
+		if dupl != nil {
+			dupl.release()
+		}
+	}()
 
-	// Acquire the desktop surface. On a freshly created duplication, Windows may either
-	// return the current desktop immediately on frame 0 (even with LastPresentTime==0 on
-	// a static screen) or emit a blank initial frame followed by the real frame shortly after.
-	// We capture into staging on the first S_OK frame; if it had LastPresentTime==0 and
-	// AccumulatedFrames==0, we give DWM one brief chance to deliver a presented frame and
-	// fall back to the already-copied frame 0 if the desktop is static (WAIT_TIMEOUT).
+	// Acquire the desktop surface. On a freshly created duplication (especially when
+	// a fullscreen/borderless DirectX game is transitioning out of DirectFlip / MPO
+	// back into DWM composition), Windows often delivers an initial zeroed (all-black)
+	// frame with LastPresentTime==0 or a blank transition frame before presenting the
+	// real desktop image 1–3 VSyncs later. Inspect each acquired surface before
+	// accepting it so we never freeze on a blank frame while adding zero extra latency
+	// on ordinary non-black captures.
 	var stagingTex *comObj
 	var desc d3d11Texture2DDesc
-	haveFrame := false
+	defer func() {
+		if stagingTex != nil {
+			stagingTex.release()
+		}
+	}()
 
 	copyAcquiredFrame := func(res *comObj) error {
 		srcTex, thr := res.queryInterface(&iidID3D11Texture2D)
@@ -501,22 +643,63 @@ func captureMonitorDXGI(mon Monitor, formats []uint32) (*HDRFrame, uint32, error
 			uintptr(unsafe.Pointer(stagingTex)),
 			uintptr(unsafe.Pointer(srcTex)),
 		)
-		haveFrame = true
 		return nil
 	}
-	defer func() {
+
+	recreateDupl := func() bool {
+		if dupl != nil {
+			dupl.release()
+			dupl = nil
+		}
 		if stagingTex != nil {
 			stagingTex.release()
+			stagingTex = nil
 		}
-	}()
+		time.Sleep(25 * time.Millisecond)
+		nextDupl, rNext := createOutputDuplication(out5, device, formats)
+		if int32(rNext) < 0 || nextDupl == nil {
+			return false
+		}
+		dupl = nextDupl
+		return true
+	}
 
-	for attempt := 0; attempt < 4; attempt++ {
+	deadline := time.Now().Add(480 * time.Millisecond)
+	duplRecreates := 0
+	blackPresented := 0
+	sawAnyFrame := false
+	var (
+		fallbackHDR *HDRFrame
+		fallbackSDR *image.RGBA
+		fallbackFmt uint32
+		hasFallback bool
+	)
+
+	for attempt := 0; attempt < 16; attempt++ {
+		rem := time.Until(deadline)
+		if attempt > 0 && rem <= 0 {
+			break
+		}
+
+		var timeoutMs uintptr
+		switch {
+		case hasFallback:
+			timeoutMs = 25
+		case attempt == 0:
+			timeoutMs = 120
+		default:
+			ms := rem.Milliseconds()
+			if ms > 80 {
+				ms = 80
+			}
+			if ms < 16 {
+				ms = 16
+			}
+			timeoutMs = uintptr(ms)
+		}
+
 		var frameInfo dxgiOutDuplFrameInfo
 		var res *comObj
-		timeoutMs := uintptr(25)
-		if attempt == 0 {
-			timeoutMs = 120
-		}
 		ra, _, _ := syscall.SyscallN(
 			dupl.vtblSlot(vtDuplAcquireNextFrame),
 			uintptr(unsafe.Pointer(dupl)),
@@ -524,86 +707,116 @@ func captureMonitorDXGI(mon Monitor, formats []uint32) (*HDRFrame, uint32, error
 			uintptr(unsafe.Pointer(&frameInfo)),
 			uintptr(unsafe.Pointer(&res)),
 		)
-		if uint32(ra) == dxgiErrorWaitTimeout {
-			if haveFrame {
-				// Static desktop: keep the valid frame already copied into stagingTex.
-				break
+		raCode := uint32(ra)
+		if raCode == dxgiErrorWaitTimeout {
+			if hasFallback {
+				return fallbackHDR, fallbackSDR, fallbackFmt, nil
 			}
-			time.Sleep(10 * time.Millisecond)
 			continue
 		}
-		if int32(uint32(ra)) < 0 || res == nil {
-			if haveFrame {
-				break
+		if raCode == dxgiErrorAccessLost {
+			if duplRecreates < 2 && time.Now().Before(deadline) && recreateDupl() {
+				duplRecreates++
+				blackPresented = 0
+				continue
 			}
-			return nil, 0, fmt.Errorf("winapi: AcquireNextFrame failed: 0x%08X", uint32(ra))
+			if hasFallback {
+				return fallbackHDR, fallbackSDR, fallbackFmt, nil
+			}
+			return nil, nil, 0, fmt.Errorf("winapi: AcquireNextFrame failed: 0x%08X", raCode)
 		}
+		if int32(raCode) < 0 || res == nil {
+			if hasFallback {
+				return fallbackHDR, fallbackSDR, fallbackFmt, nil
+			}
+			return nil, nil, 0, fmt.Errorf("winapi: AcquireNextFrame failed: 0x%08X", raCode)
+		}
+
 		copyErr := copyAcquiredFrame(res)
 		res.release()
 		syscall.SyscallN(dupl.vtblSlot(vtDuplReleaseFrame), uintptr(unsafe.Pointer(dupl)))
 		if copyErr != nil {
-			return nil, desc.Format, copyErr
+			if hasFallback {
+				return fallbackHDR, fallbackSDR, fallbackFmt, nil
+			}
+			return nil, nil, desc.Format, copyErr
 		}
-		if frameInfo.LastPresentTime != 0 || frameInfo.AccumulatedFrames > 0 {
-			break
+		sawAnyFrame = true
+
+		var mapped d3d11MappedSubresource
+		rm, _, _ := syscall.SyscallN(
+			ctx.vtblSlot(vtCtxMap),
+			uintptr(unsafe.Pointer(ctx)),
+			uintptr(unsafe.Pointer(stagingTex)),
+			0,
+			d3d11MapRead,
+			0,
+			uintptr(unsafe.Pointer(&mapped)),
+		)
+		if int32(uint32(rm)) < 0 || mapped.Data == 0 {
+			if hasFallback {
+				return fallbackHDR, fallbackSDR, fallbackFmt, nil
+			}
+			return nil, nil, desc.Format, fmt.Errorf("winapi: ID3D11DeviceContext::Map failed: 0x%08X", uint32(rm))
 		}
-		// Frame 0 had LastPresentTime==0; try once more briefly in case DWM is about to
-		// deliver the real presented frame, while keeping stagingTex as our safe fallback.
-		if attempt >= 1 {
-			break
+
+		basePtr := *(*unsafe.Pointer)(unsafe.Pointer(&mapped.Data))
+		w, h := int(desc.Width), int(desc.Height)
+		nonBlack := false
+		switch desc.Format {
+		case dxgiFormatR16G16B16A16Float:
+			if mapped.RowPitch >= uint32(w*8) && mapped.RowPitch%2 == 0 {
+				nonBlack = mappedFloat16HasNonBlack(basePtr, w, h, mapped.RowPitch, mon.SDRWhiteNits)
+			}
+		case dxgiFormatB8G8R8A8Unorm:
+			if mapped.RowPitch >= uint32(w*4) {
+				nonBlack = mappedBGRAHasNonBlack(basePtr, w, h, mapped.RowPitch)
+			}
+		default:
+			syscall.SyscallN(ctx.vtblSlot(vtCtxUnmap), uintptr(unsafe.Pointer(ctx)), uintptr(unsafe.Pointer(stagingTex)), 0)
+			return nil, nil, desc.Format, nil
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !haveFrame || stagingTex == nil {
-		return nil, 0, fmt.Errorf("winapi: AcquireNextFrame timed out")
+
+		isPresented := frameInfo.LastPresentTime != 0 || frameInfo.AccumulatedFrames > 0
+		if nonBlack {
+			hdrOut, sdrOut, extErr := extractMappedDXGIFrame(basePtr, desc, mapped.RowPitch, mon.SDRWhiteNits)
+			syscall.SyscallN(ctx.vtblSlot(vtCtxUnmap), uintptr(unsafe.Pointer(ctx)), uintptr(unsafe.Pointer(stagingTex)), 0)
+			if extErr != nil {
+				return nil, nil, desc.Format, extErr
+			}
+			if isPresented || attempt >= 1 {
+				return hdrOut, sdrOut, desc.Format, nil
+			}
+			// Static desktop frame 0 already holds valid pixels; keep it as a verified
+			// fallback and give DWM one brief 25ms check for a fresher presented frame.
+			fallbackHDR, fallbackSDR, fallbackFmt, hasFallback = hdrOut, sdrOut, desc.Format, true
+			continue
+		}
+
+		syscall.SyscallN(ctx.vtblSlot(vtCtxUnmap), uintptr(unsafe.Pointer(ctx)), uintptr(unsafe.Pointer(stagingTex)), 0)
+		if hasFallback {
+			return fallbackHDR, fallbackSDR, fallbackFmt, nil
+		}
+		if isPresented {
+			blackPresented++
+			if blackPresented >= 2 && frameInfo.ProtectedContentMaskedOut == 0 && duplRecreates < 1 && time.Now().Before(deadline) {
+				if recreateDupl() {
+					duplRecreates++
+					blackPresented = 0
+					continue
+				}
+			}
+		}
+		time.Sleep(12 * time.Millisecond)
 	}
 
-	var mapped d3d11MappedSubresource
-	rm, _, _ := syscall.SyscallN(
-		ctx.vtblSlot(vtCtxMap),
-		uintptr(unsafe.Pointer(ctx)),
-		uintptr(unsafe.Pointer(stagingTex)),
-		0,
-		d3d11MapRead,
-		0,
-		uintptr(unsafe.Pointer(&mapped)),
-	)
-	if int32(uint32(rm)) < 0 || mapped.Data == 0 {
-		return nil, desc.Format, fmt.Errorf("winapi: ID3D11DeviceContext::Map failed: 0x%08X", uint32(rm))
+	if hasFallback {
+		return fallbackHDR, fallbackSDR, fallbackFmt, nil
 	}
-	defer syscall.SyscallN(
-		ctx.vtblSlot(vtCtxUnmap),
-		uintptr(unsafe.Pointer(ctx)),
-		uintptr(unsafe.Pointer(stagingTex)),
-		0,
-	)
-
-	if desc.Format != dxgiFormatR16G16B16A16Float {
-		return nil, desc.Format, nil
+	if sawAnyFrame {
+		return nil, nil, desc.Format, errDXGIAllBlack
 	}
-
-	w, h := int(desc.Width), int(desc.Height)
-	rowElems := w * 4 // 4 uint16 (8 bytes) per pixel
-	rowBytes := uint32(rowElems * 2)
-	if mapped.RowPitch < rowBytes {
-		return nil, desc.Format, fmt.Errorf("winapi: unexpected RowPitch %d < %d", mapped.RowPitch, rowBytes)
-	}
-
-	out := make([]uint16, w*h*4)
-	basePtr := *(*unsafe.Pointer)(unsafe.Pointer(&mapped.Data))
-	for y := 0; y < h; y++ {
-		srcRowPtr := unsafe.Add(basePtr, uintptr(y)*uintptr(mapped.RowPitch))
-		srcRow := unsafe.Slice((*uint16)(srcRowPtr), rowElems)
-		dstOff := y * rowElems
-		copy(out[dstOff:dstOff+rowElems], srcRow)
-	}
-
-	return &HDRFrame{
-		Width:        w,
-		Height:       h,
-		SDRWhiteNits: effectiveSDRWhiteNits(mon.SDRWhiteNits),
-		Float16:      out,
-	}, desc.Format, nil
+	return nil, nil, 0, fmt.Errorf("winapi: AcquireNextFrame timed out")
 }
 
 // dxgiHDRGrabber holds a persistent DXGI Desktop Duplication session for a
@@ -795,6 +1008,7 @@ func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 	}
 
 	gotNew := false
+	gotPresented := false
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		var frameInfo dxgiOutDuplFrameInfo
 		var res *comObj
@@ -811,10 +1025,10 @@ func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 				return dst, nil
 			}
 			if gotNew {
-				// Static desktop: keep the valid frame 0 already copied into stagingTex.
+				// Static desktop: inspect the frame 0 already copied into stagingTex below.
 				break
 			}
-			timeoutMs = 30
+			timeoutMs = 40
 			continue
 		}
 		if int32(uint32(ra)) < 0 || res == nil {
@@ -831,10 +1045,14 @@ func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 			return nil, copyErr
 		}
 		gotNew = true
-		if g.haveFrame || frameInfo.LastPresentTime != 0 || frameInfo.AccumulatedFrames > 0 {
+		if frameInfo.LastPresentTime != 0 || frameInfo.AccumulatedFrames > 0 {
+			gotPresented = true
 			break
 		}
-		timeoutMs = 20
+		if g.haveFrame {
+			break
+		}
+		timeoutMs = 40
 	}
 
 	if !gotNew {
@@ -891,6 +1109,11 @@ func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 			SDRWhiteNits: g.mon.SDRWhiteNits,
 			Float16:      g.cropFloat16,
 		}
+		// Never accept an unpresented all-black initial duplication surface as Frame 0
+		// (which would poison lastPix and lock sessionPeak on a blank buffer).
+		if !g.haveFrame && !gotPresented && IsHDRFrameAllBlack(frame) {
+			return nil, errHDRNoFrameYet
+		}
 		if g.sessionPeak <= 0 {
 			g.sessionPeak = DetectHDRPeak(frame)
 		}
@@ -913,6 +1136,9 @@ func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 				dstRow[i+2] = srcRow[i+0]
 				dstRow[i+3] = 255
 			}
+		}
+		if !g.haveFrame && !gotPresented && IsRGBAAllBlack(dst) {
+			return nil, errHDRNoFrameYet
 		}
 
 	default:

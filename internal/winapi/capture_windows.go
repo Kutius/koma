@@ -282,20 +282,11 @@ func CaptureRect(rect image.Rectangle) (*image.RGBA, error) {
 // CaptureMonitor captures a single monitor at full physical resolution.
 // Monitors with Windows HDR enabled use DXGI Desktop Duplication (scRGB float16)
 // + SDR-faithful soft-shoulder tone mapping, falling back automatically to GDI
-// BitBlt if DXGI duplication is unavailable. SDR monitors stay on zero-overhead GDI.
+// BitBlt if DXGI duplication is unavailable or yields a blank transition frame.
+// SDR monitors stay on zero-overhead GDI, falling back to DXGI BGRA only if GDI
+// returns an all-black frame (e.g. hardware-accelerated fullscreen surfaces).
 func CaptureMonitor(m Monitor) (MonitorCapture, error) {
-	if m.HDREnabled {
-		if hdrFrame, err := captureMonitorHDRDXGI(m); err == nil && hdrFrame != nil {
-			if sdr := ToneMapHDRToSDR(hdrFrame); sdr != nil {
-				return MonitorCapture{Monitor: m, Image: sdr, HDR: hdrFrame}, nil
-			}
-		}
-	}
-	img, err := CaptureRect(m.Bounds)
-	if err != nil {
-		return MonitorCapture{}, err
-	}
-	return MonitorCapture{Monitor: m, Image: img}, nil
+	return selectMonitorCapture(m, captureMonitorHDRDXGI, CaptureRect, captureMonitorSDRDXGI)
 }
 
 // CaptureAllMonitors captures every active monitor in one pass.
