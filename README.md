@@ -10,17 +10,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kutius/koma/releases"><img src="https://img.shields.io/github/v/release/Kutius/koma?style=flat-square&color=007AFF" alt="Release" /></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-007AFF?style=flat-square" alt="Platform" />
-  <img src="https://img.shields.io/badge/Go-1.27%2B%20%7C%20Direct3D%2011-2ED3FF?style=flat-square" alt="Go" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-383EE0?style=flat-square" alt="License" /></a>
+  <a href="https://github.com/Kutius/koma/releases"><img src="https://img.shields.io/github/v/release/Kutius/koma?style=flat-square&color=1E62F0" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-18181B?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Go-1.27%2B%20%7C%20Direct3D%2011-2667F5?style=flat-square" alt="Go" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3F3F46?style=flat-square" alt="License" /></a>
 </p>
 
 ---
 
 市面上优秀的截图工具已经很多了。做 **Koma**（源自影像中的「コマ」，意为一帧、一格）的初衷其实很简单：只是想在 Windows 上复刻一个像 **QQ 截图** 那样顺手、不用切来切去的原位截图工具，同时尽量把它做得**轻量、好看**。
 
-基于纯 Go 与 **MyGo**（Direct3D 11 原生渲染，零 CGO、零 WebView/Electron），单文件约 13 MB，常驻托盘低内存占用。
+基于纯 Go 与 **MyGo**（Direct3D 11 原生渲染，零 CGO、零 WebView/Electron），安装包约 6 MB（便携版单文件约 19 MB），常驻托盘低内存占用。
 
 <p align="center">
   <img src="docs/images/cover.png" alt="Koma Cover" width="100%" />
@@ -28,24 +28,26 @@
 
 ## 预览
 
-| 原位截图与标注 | 极简主界面 |
+| 原位截图与标注 | 原位实况文字（Live Text OCR） |
 | :---: | :---: |
-| ![原位截图与标注](docs/images/overlay-light.png) | ![极简主界面](docs/images/home.png) |
+| ![原位截图与标注](docs/images/overlay-light.png) | ![原位实况文字](docs/images/overlay-ocr.png) |
+| **极简主界面（浅色）** | **极简主界面（深色）** |
+| ![极简主界面浅色](docs/images/home.png) | ![极简主界面深色](docs/images/home-dark.png) |
 
 ## 特性
 
 ### 核心功能
 
-- **原位截图与标注**：冻结多屏画面并自动吸附窗口，框选、标注、打字、取色与像素测距都在当前屏幕完成，双击即复制退出。
+- **原位截图与标注**：冻结多屏画面并自动吸附窗口与内部控件，支持纯净圆角窗口截图；框选、标注、打字、取色与像素测距都在当前屏幕完成，双击即复制退出。
 - **滚动长截图**：支持手动滚轮或自动滚动拼接，剔除固定顶栏、底栏与滚动条，右侧实时预览长图。
 - **桌面悬浮贴图**：将截图或剪贴板图像钉在桌面最顶层方便对照，支持无级缩放、调节透明度、旋转翻转与鼠标穿透。
-- **双引擎离线 OCR**：默认调用增强后的系统原生 OCR，也可按需下载本地 PP-OCRv6 模型，高精度识别中英混排与代码。
+- **原位实况文字与双引擎 OCR**：按 `Ctrl+Shift+O` 框选后即可在原图直接划词复制，默认调用增强后的系统原生 OCR，也可按需下载本地 PP-OCRv6 模型，高精度识别中英混排与代码。
 - **本地智能打码**：提供晶格、模糊、像素、遮盖 4 种样式，可离线识别并一键遮挡密钥、手机号、邮箱等敏感信息，也支持点词打码。
 
 ### 原生体验
 
 - **HDR 屏幕保真**：自动适配 HDR 显示器色调映射，开启 HDR 截图不再泛白过曝，支持直接导出无损 16-bit HDR PNG。
-- **Liquid Glass 界面**：GPU 着色器实时呈现光学折射、背景自适应对比度与弹簧微动效，支持浅色、深色及跟随系统主题。
+- **光学竖纹与 Liquid Glass 界面**：GPU 着色器实时呈现竖纹折射光影、磨砂液态玻璃工具栏、背景自适应对比度与弹簧微动效，支持浅色、深色与跟随系统主题，统一高对比度钴蓝强调色。
 - **低内存常驻**：历史截图采用压缩存储，关闭截图遮罩或贴图后立即释放内存与显存，闲置 OCR 模型 60 秒自动卸载。
 
 ## 下载与安装
@@ -70,7 +72,9 @@
 | `E` / `L` / `Shift+O`（选区后） | 转入工作台编辑 / 进入滚动长截图 / 原地提取文字 |
 | `↑ ↓ ← →` / `Shift+方向键` | 选区或标注 1px 微调 / 调边 |
 | `右键单击` | 重新框选 / 退出截图 |
-| `Space` / `Shift+C` / `M` | 切换窗口吸附 / 切换取色格式与取色 / 像素测距 |
+| `Tab` / `滚轮`（窗口吸附时） | 深入选取窗口内部控件 / 返回上层窗口 |
+| `W`（窗口吸附时） | 切换圆角 / 圆角投影 / 直角窗口样式 |
+| `Space` / `Shift` / `C` / `M` | 切换窗口吸附 / 切换取色格式（HEX、RGB、HSL）/ 复制色值 / 像素测距 |
 | `R` `O` `A` `P` `H` | 矩形 / 椭圆 / 箭头 / 画笔 / 荧光笔 |
 | `X` `B` `S` `T` `N` | 马赛克 / 高斯模糊 / 聚光灯 / 原地文字 / 序号 |
 | `Shift+X` / `[` `]` | 智能打码 / 调节字号、线宽与打码粒度 |
