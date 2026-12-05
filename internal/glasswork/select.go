@@ -103,64 +103,73 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		return vec4(0.0)
 	}
 
-	// Card radial center-pulling edge refraction (matches PresetCard in glasswork.go)
+	// Apple Liquid Glass popup pane refraction (smooth thick-glass perimeter bend + meniscus neck pull)
 	localP := pos - pCenter
 	minHalf := max(min(pHalf.x, pHalf.y), 1.0)
 	ratio := clamp(1.0-abs(dist)/(minHalf*1.35), 0.0, 1.0)
-	kRad := pow(ratio, 9.75) * smoothstep(1.5, -0.5, dist)
+	kRad := pow(ratio, 4.5) * smoothstep(1.5, -0.5, dist)
 	radDir := -localP / max(length(localP), 0.001)
-	bendDip := radDir * kRad * (min(PanelRect.z, PanelRect.w) * 0.12)
+	bendDip := radDir * kRad * (min(PanelRect.z, PanelRect.w) * 0.095)
+
+	eps := 1.5
+	gx := evalPopupDist(pos+vec2(eps, 0.0), pCenter, pHalf, pRad, aCenter, aHalf, aRad) - dist
+	gy := evalPopupDist(pos+vec2(0.0, eps), pCenter, pHalf, pRad, aCenter, aHalf, aRad) - dist
+	ndir := normalize(vec2(gx, gy) + vec2(1e-5, 1e-5))
 
 	// Extra meniscus pull across the stretching liquid neck so the bridge bends the backdrop cleanly
 	dPanel := roundRect(pos-pCenter, pHalf, pRad)
 	inNeck := 0.0
 	if NeckK > 0.05 && dPanel > -2.0 {
 		inNeck = smoothstep(-2.0, 4.0, dPanel)
-		eps := 1.5
-		gx := evalPopupDist(pos+vec2(eps, 0.0), pCenter, pHalf, pRad, aCenter, aHalf, aRad) - dist
-		gy := evalPopupDist(pos+vec2(0.0, eps), pCenter, pHalf, pRad, aCenter, aHalf, aRad) - dist
-		ndir := normalize(vec2(gx, gy) + vec2(1e-5, 1e-5))
-		bendDip += -ndir * (6.5 * inNeck * smoothstep(0.0, 10.0, -dist+4.0))
+		bendDip += -ndir * (7.2 * inNeck * smoothstep(0.0, 10.0, -dist+4.0))
 	}
 
 	glass := backdropSample(pos + bendDip).rgb
 
-	// Subtle vibrancy boost
+	// Apple vibrancy boost so background light glows cleanly through the frosted popup
 	luma := dot(glass, vec3(0.2126, 0.7152, 0.0722))
-	glass = max(mix(vec3(luma), glass, 1.15), vec3(0.0))
+	glass = max(mix(vec3(luma), glass, 1.46), vec3(0.0))
 
-	// Blend from clearer liquid neck into Card's calm frost inside the panel
-	localFrost := mix(Frost, Frost*0.58, inNeck*0.65)
+	// Blend from clearer liquid neck into luminous frosted glass inside the panel
+	edge := 1.0 - smoothstep(0.0, 14.0, -dist)
+	localFrost := mix(Frost*(1.0-edge*0.22), Frost*0.52, inNeck*0.68)
+	ny := clamp(localP.y/max(pHalf.y, 1.0), -1.0, 1.0)
 	bodyTint := TintColor.rgb
 	if IsDark > 0.5 {
-		vS := clamp(0.5+0.5*clamp(localP.y/max(pHalf.y, 1.0), -1.0, 1.0), 0.0, 1.0)
-		bodyTint = mix(TintColor.rgb+vec3(0.020, 0.020, 0.024), TintColor.rgb*0.88, vS)
+		vS := clamp(0.5+0.5*ny, 0.0, 1.0)
+		bodyTint = mix(TintColor.rgb+vec3(0.036, 0.040, 0.048), TintColor.rgb*0.84, vS)
 	}
 	glass = mix(glass, bodyTint, localFrost)
+
+	// Soft internal thick-glass bevel glow inset just inside the popup rim
+	slabRim := exp(-pow((dist+3.8)/3.2, 2.0)) * smoothstep(0.0, 1.2, -dist)
+	cornerCurv := pow(clamp(abs(ndir.x)*abs(ndir.y)*2.0, 0.0, 1.0), 0.75)
 	if IsDark > 0.5 {
-		glass += vec3(selGrain(pos) * (2.2 / 255.0))
+		glass += vec3(selGrain(pos) * (1.0 / 255.0))
+		glass += vec3(0.055, 0.060, 0.068) * slabRim * (0.40 + clamp(-ndir.y, 0.0, 1.0)*0.36 + cornerCurv*0.32)
+	} else {
+		glass = mix(glass, vec3(1.0), clamp(slabRim*(0.40+clamp(-ndir.y, 0.0, 1.0)*0.36+cornerCurv*0.32)*0.20, 0.0, 0.28))
 	}
 
-	// Subtle specular rim glint along the stretched liquid neck walls
+	// Specular rim glint along the stretched liquid neck walls
 	if inNeck > 0.01 {
 		rimLine := 1.0 - smoothstep(0.0, 2.0, abs(dist+1.2))
-		neckRim := 0.34
+		neckRim := 0.42
 		if IsDark > 0.5 {
-			neckRim = 0.24
+			neckRim = 0.32
 		}
 		glass += vec3(1.0) * rimLine * inNeck * neckRim
 	}
 
-	// Crisp colorless top specular catchlight & pure neutral hairline
-	ny := clamp(localP.y/max(pHalf.y, 1.0), -1.0, 1.0)
-	topArc := 1.0 - smoothstep(-0.92, 0.08, ny)
+	// Silky overhead dome reflection
+	topArc := 1.0 - smoothstep(-0.94, 0.14, ny)
 	if IsDark > 0.5 {
-		glass += vec3(1.0) * topArc * 0.035
+		glass += vec3(0.95, 0.97, 1.0) * topArc * 0.065
 	} else {
-		glass = mix(glass, vec3(1.0), topArc*0.16)
+		glass = mix(glass, vec3(1.0), topArc*0.22)
 	}
 
-	// Crisp 1px inset optical hairline border (pure white catchlight, faded cleanly at trigger seam)
+	// Apple visionOS directional 1px luminous specular hairline (brightest at upper-left & lower-right arcs)
 	if BorderAlpha > 0.001 && BorderWidth > 0.0 {
 		bLine := smoothstep(-BorderWidth-aa, -BorderWidth+aa, dist)
 		seamFade := 1.0
@@ -168,10 +177,17 @@ func Fragment(dst vec4, pos vec2) vec4 {
 			dAnchor := roundRect(pos-aCenter, aHalf, aRad)
 			seamFade = smoothstep(0.0, 4.0, dAnchor)
 		}
-		glass = mix(glass, vec3(1.0), bLine*BorderAlpha*seamFade)
+		tlB := pow(max(dot(ndir, normalize(vec2(-0.70, -0.71))), 0.0), 2.2) * (0.22 + 0.56*cornerCurv)
+		brB := pow(max(dot(ndir, normalize(vec2(0.70, 0.71))), 0.0), 2.6) * (0.16 + 0.44*cornerCurv)
+		borderDir := 0.48 + clamp(-ndir.y, 0.0, 1.0)*0.38 + tlB*0.48 + brB*0.30 - clamp(ndir.y, 0.0, 1.0)*0.16
+		bCol := vec3(1.0)
+		if IsDark > 0.5 {
+			bCol = vec3(0.95, 0.97, 1.0)
+		}
+		glass = mix(glass, bCol, clamp(bLine*BorderAlpha*borderDir*seamFade, 0.0, 0.94))
 		if IsDark < 0.5 {
-			outSep := smoothstep(-1.0-aa, -0.1, dist)
-			glass = mix(glass, vec3(0.08, 0.08, 0.09), outSep*0.09*seamFade)
+			outSep := smoothstep(-0.95-aa, -0.08, dist) * (0.45 + clamp(ndir.y, 0.0, 1.0)*0.55)
+			glass = mix(glass, vec3(0.12, 0.14, 0.18), outSep*0.055*seamFade)
 		}
 	}
 
@@ -391,18 +407,17 @@ func Select[T comparable](c *ui.Context, props SelectProps[T]) bool {
 			}
 		}
 
-		// Machined inline macOS System Settings pop-up control: quiet, tactile, zero glossy plastic glare
-		// or heavy floating HUD shadow inside recessed settings rows.
-		trigBg := ui.RGBA(255, 255, 255, 0.86)
-		trigBorder := ui.RGBA(0, 0, 0, 0.10)
+		// Apple macOS Tahoe glassy inset pop-up pill trigger
+		trigBg := ui.RGBA(255, 255, 255, 0.78)
+		trigBorder := ui.RGBA(15, 23, 42, 0.11)
 		if props.Kind == KindDark {
-			trigBg = ui.RGBA(255, 255, 255, 0.075)
-			trigBorder = ui.RGBA(255, 255, 255, 0.12)
+			trigBg = ui.RGBA(255, 255, 255, 0.085)
+			trigBorder = ui.RGBA(255, 255, 255, 0.16)
 		}
 
 		trig := sel.Trigger
-		trig.Width(w).Height(h).Padding(0, 9, 0, 11).Gap(6).
-			Radius(8).AlignItems(ui.Center).
+		trig.Width(w).Height(h).Padding(0, 10, 0, 12).Gap(6).
+			Radius(10).AlignItems(ui.Center).
 			Background(trigBg).Border(1, trigBorder).
 			Label(props.Label).
 			Cursor(ui.CursorPointer)
@@ -410,9 +425,9 @@ func Select[T comparable](c *ui.Context, props SelectProps[T]) bool {
 			trig.Border(1, inks.AccentBorder)
 		} else if trig.Hovered() {
 			if props.Kind == KindDark {
-				trig.Background(ui.RGBA(255, 255, 255, 0.115)).Border(1, ui.RGBA(255, 255, 255, 0.18))
+				trig.Background(ui.RGBA(255, 255, 255, 0.135)).Border(1, ui.RGBA(255, 255, 255, 0.24))
 			} else {
-				trig.Background(ui.Hex("#FFFFFF")).Border(1, ui.RGBA(0, 0, 0, 0.16))
+				trig.Background(ui.RGBA(255, 255, 255, 0.95)).Border(1, ui.RGBA(15, 23, 42, 0.18))
 			}
 		}
 		trig.Transition(ui.ElementTransition{Colors: true, Animation: &AnimColorFade})
@@ -676,14 +691,14 @@ func drawSelectPopupGlass(pt *ui.Painter, r ui.Rect, trigW, trigH, gap, cornerR,
 	neckW := max(trigW*lerp32(0.24, 0.56, bridge), trigH*0.75)
 
 	isDark := float32(0)
-	tint := ui.Hex("#FAF9F5")
-	frost := float32(0.84)
-	borderAlpha := float32(0.76)
+	tint := ui.Hex("#FFFFFF")
+	frost := float32(0.56)
+	borderAlpha := float32(0.84)
 	if kind == KindDark {
 		isDark = 1
-		tint = ui.Hex("#202024")
-		frost = 0.86
-		borderAlpha = 0.24
+		tint = ui.Hex("#171921")
+		frost = 0.54
+		borderAlpha = 0.36
 	}
 
 	vals := liquidSelectValuesPool.Get().(*shader.Values)
@@ -691,7 +706,7 @@ func drawSelectPopupGlass(pt *ui.Painter, r ui.Rect, trigW, trigH, gap, cornerR,
 	vals.Vec4(uSelPanelRect, localPanel.X, localPanel.Y, localPanel.W, localPanel.H)
 	vals.Vec4(uSelAnchorRect, localAnchor.X, localAnchor.Y, localAnchor.W, localAnchor.H)
 	vals.Float(uSelPanelRadius, dynRad)
-	vals.Float(uSelAnchorRadius, 8)
+	vals.Float(uSelAnchorRadius, 10)
 	vals.Float(uSelNeckK, neckK)
 	vals.Float(uSelNeckWidth, neckW)
 	vals.Float(uSelIsDark, isDark)
@@ -701,7 +716,7 @@ func drawSelectPopupGlass(pt *ui.Painter, r ui.Rect, trigW, trigH, gap, cornerR,
 	vals.Color(uSelTintColor, tint)
 
 	liquidSelectPopupShader.Draw(pt, shaderBox, shader.Options{
-		BackdropBlur: 14.0,
+		BackdropBlur: 18.0,
 		Radius:       0,
 		Values:       vals,
 	})

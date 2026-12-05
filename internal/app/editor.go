@@ -1038,9 +1038,9 @@ type appleTokens struct {
 func (e *EditorState) tokens() appleTokens {
 	if e.app.IsDarkMode() {
 		g := glasswork.Dark()
-		g.Density = 0.36
-		g.Floor = 0.22
-		g.Blur = 4.0
+		g.Density = 0.28
+		g.Floor = 0.14
+		g.Blur = 2.2
 		inks := glasswork.KindDark.Inks()
 		return appleTokens{
 			dark:          true,
@@ -1056,18 +1056,18 @@ func (e *EditorState) tokens() appleTokens {
 			ctaFg:         ui.Hex("#121214"),
 			ctaKeyBg:      ui.RGBA(18, 18, 20, 0.10),
 			ctaKeyBorder:  ui.RGBA(18, 18, 20, 0.16),
-			hoverFill:     ui.RGBA(255, 255, 255, 0.088),
-			hairline:      ui.RGBA(255, 255, 255, 0.105),
-			cardBg:        ui.Hex("#1C1C20"),
-			groupBg:       ui.RGBA(255, 255, 255, 0.054),
-			groupBorder:   ui.RGBA(255, 255, 255, 0.105),
-			scrim:         ui.RGBA(0, 0, 0, 0.48),
+			hoverFill:     ui.RGBA(255, 255, 255, 0.095),
+			hairline:      ui.RGBA(255, 255, 255, 0.12),
+			cardBg:        ui.Hex("#171921"),
+			groupBg:       ui.RGBA(255, 255, 255, 0.062),
+			groupBorder:   ui.RGBA(255, 255, 255, 0.125),
+			scrim:         ui.RGBA(0, 0, 0, 0.34),
 		}
 	}
 	g := glasswork.Light()
-	g.Density = 0.32
-	g.Floor = 0.15
-	g.Blur = 3.2
+	g.Density = 0.24
+	g.Floor = 0.10
+	g.Blur = 1.8
 	inks := glasswork.KindLight.Inks()
 	return appleTokens{
 		dark:          false,
@@ -1085,10 +1085,10 @@ func (e *EditorState) tokens() appleTokens {
 		ctaKeyBorder:  ui.RGBA(255, 255, 255, 0.22),
 		hoverFill:     ui.RGBA(20, 19, 16, 0.055),
 		hairline:      ui.RGBA(20, 19, 16, 0.09),
-		cardBg:        ui.Hex("#FAF9F5"),
-		groupBg:       ui.RGBA(255, 255, 255, 0.58),
-		groupBorder:   ui.RGBA(20, 19, 16, 0.075),
-		scrim:         ui.RGBA(18, 17, 15, 0.14),
+		cardBg:        ui.Hex("#FFFFFF"),
+		groupBg:       ui.RGBA(255, 255, 255, 0.50),
+		groupBorder:   ui.RGBA(255, 255, 255, 0.72),
+		scrim:         ui.RGBA(18, 20, 26, 0.10),
 	}
 }
 

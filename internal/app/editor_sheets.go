@@ -880,12 +880,16 @@ func (e *EditorState) renderLiquidSwitchRowTip(c *ui.Context, tk appleTokens, ke
 			t := clamp32(prog, 0, 1)
 			trackCol := trackOff.MixOklab(trackOn, t)
 			pt.Fill(r, trackCol, r.H/2)
-			pt.Stroke(r, ui.RGBA(0, 0, 0, 0.08*(1-t)), r.H/2, 1)
-			const pad = float32(2.5)
+			strokeCol := ui.RGBA(0, 0, 0, 0.08*(1-t))
+			if tk.dark {
+				strokeCol = ui.RGBA(255, 255, 255, 0.10*(1-t))
+			}
+			pt.Stroke(r, strokeCol, r.H/2, 1)
+			const pad = float32(2)
 			knob := r.H - pad*2
 			kx := r.X + pad + (r.W-knob-pad*2)*t
 			kr := ui.Rect{X: kx, Y: r.Y + pad, W: knob, H: knob}
-			pt.Shadow(kr, knob/2, 0, 1.5, 4, 0, ui.RGBA(0, 0, 0, 0.22))
+			pt.Shadow(kr, knob/2, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.20))
 			pt.Fill(kr, ui.Hex("#FFFFFF"), knob/2)
 		})
 	})
