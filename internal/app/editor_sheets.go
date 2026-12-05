@@ -80,7 +80,16 @@ func (e *EditorState) CloseSettings() {
 	e.settingsErr = ""
 }
 
+func (e *EditorState) ensureHotkeyRecHandles() {
+	if len(e.hotkeyRecHandles) < len(hotkeyOrder) {
+		grown := make([]ui.Handle, len(hotkeyOrder))
+		copy(grown, e.hotkeyRecHandles)
+		e.hotkeyRecHandles = grown
+	}
+}
+
 func (e *EditorState) startRecordingHotkey(c *ui.Context, idx int, action HotkeyAction) {
+	e.ensureHotkeyRecHandles()
 	e.recordingHotkey = action
 	e.settingsErr = ""
 	e.app.PauseGlobalShortcuts()
@@ -147,6 +156,8 @@ func (e *EditorState) renderHelpSheet(c *ui.Context, tk appleTokens) {
 							settingsInsetDivider(c, tk)
 							appleHelpRow(c, tk, FormatHotkeyDisplay(e.app.Hotkey(HotkeyLong)), "滚动长截图")
 							settingsInsetDivider(c, tk)
+							appleHelpRow(c, tk, FormatHotkeyDisplay(e.app.Hotkey(HotkeyOCR)), "文字识别（框选直达）")
+							settingsInsetDivider(c, tk)
 							appleHelpRow(c, tk, FormatHotkeyDisplay(e.app.Hotkey(HotkeyFull)), "全屏截图")
 							settingsInsetDivider(c, tk)
 							appleHelpRow(c, tk, FormatHotkeyDisplay(e.app.Hotkey(HotkeyDelay)), "延时 3 秒截图")
@@ -172,6 +183,8 @@ func (e *EditorState) renderHelpSheet(c *ui.Context, tk appleTokens) {
 							appleHelpRow(c, tk, "X / B / S", "马赛克 / 模糊 / 聚光灯")
 							settingsInsetDivider(c, tk)
 							appleHelpRow(c, tk, "Shift+X / Alt+单击", "智能打码 / 整行打码")
+							settingsInsetDivider(c, tk)
+							appleHelpRow(c, tk, "Shift+O", "原地提取文字 (OCR)")
 							settingsInsetDivider(c, tk)
 							appleHelpRow(c, tk, "T / N / M / C", "文字 / 序号 / 测距 / 裁剪")
 							settingsInsetDivider(c, tk)
@@ -210,6 +223,7 @@ func settingsInsetDivider(c *ui.Context, tk appleTokens) {
 
 func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 	e.syncSettingsSelectChoices()
+	e.ensureHotkeyRecHandles()
 	ui.Overlay(c, func() {
 		scrimAnim := glasswork.AnimColorFade
 		scrim := ui.Box(c.Key("settings-scrim")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(tk.scrim).Center().

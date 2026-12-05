@@ -20,6 +20,7 @@ type HotkeyAction string
 const (
 	HotkeyArea  HotkeyAction = "area"
 	HotkeyLong  HotkeyAction = "long"
+	HotkeyOCR   HotkeyAction = "ocr"
 	HotkeyFull  HotkeyAction = "full"
 	HotkeyDelay HotkeyAction = "delay"
 	HotkeyPin   HotkeyAction = "pin"
@@ -29,6 +30,7 @@ const (
 const (
 	DefaultHotkeyArea  = "Ctrl+Shift+A"
 	DefaultHotkeyLong  = "Ctrl+Shift+L"
+	DefaultHotkeyOCR   = "Ctrl+Shift+O"
 	DefaultHotkeyFull  = "Ctrl+Shift+S"
 	DefaultHotkeyDelay = "Ctrl+Shift+D"
 	DefaultHotkeyPin   = "Ctrl+Shift+P"
@@ -90,6 +92,7 @@ type hotkeyMeta struct {
 var hotkeyOrder = []hotkeyMeta{
 	{HotkeyArea, "区域截图", DefaultHotkeyArea},
 	{HotkeyLong, "滚动长截图", DefaultHotkeyLong},
+	{HotkeyOCR, "文字识别", DefaultHotkeyOCR},
 	{HotkeyFull, "全屏截图", DefaultHotkeyFull},
 	{HotkeyDelay, "延时 3 秒截图", DefaultHotkeyDelay},
 	{HotkeyPin, "贴图剪贴板", DefaultHotkeyPin},
@@ -98,20 +101,21 @@ var hotkeyOrder = []hotkeyMeta{
 // persistedSettings uses pointer fields so an explicitly cleared ("") shortcut
 // is preserved across restarts rather than overwritten by defaults.
 type persistedSettings struct {
-	ThemeMode   *string `json:"theme_mode,omitempty"`
-	DarkMode    *bool   `json:"dark_mode,omitempty"` // legacy boolean fallback
-	HotkeyArea  *string `json:"hotkey_area,omitempty"`
-	HotkeyLong  *string `json:"hotkey_long,omitempty"`
-	HotkeyFull  *string `json:"hotkey_full,omitempty"`
-	HotkeyDelay *string `json:"hotkey_delay,omitempty"`
-	HotkeyPin   *string `json:"hotkey_pin,omitempty"`
-	SaveDir        *string `json:"save_dir,omitempty"`
+	ThemeMode          *string `json:"theme_mode,omitempty"`
+	DarkMode           *bool   `json:"dark_mode,omitempty"` // legacy boolean fallback
+	HotkeyArea         *string `json:"hotkey_area,omitempty"`
+	HotkeyLong         *string `json:"hotkey_long,omitempty"`
+	HotkeyOCR          *string `json:"hotkey_ocr,omitempty"`
+	HotkeyFull         *string `json:"hotkey_full,omitempty"`
+	HotkeyDelay        *string `json:"hotkey_delay,omitempty"`
+	HotkeyPin          *string `json:"hotkey_pin,omitempty"`
+	SaveDir            *string `json:"save_dir,omitempty"`
 	SaveFormat         *string `json:"save_format,omitempty"`
 	QuickSave          *bool   `json:"quick_save,omitempty"`
 	PersistHistory     *bool   `json:"persist_history,omitempty"`
 	WindowCaptureStyle *string `json:"window_capture_style,omitempty"`
 	OCREngine          *string `json:"ocr_engine,omitempty"`
-	RedactKeywords *string `json:"redact_keywords,omitempty"`
+	RedactKeywords     *string `json:"redact_keywords,omitempty"`
 }
 
 // SetSettingsPath overrides where settings.json is stored (used by tests and startup).
@@ -178,6 +182,21 @@ func (a *App) LoadSettings() error {
 	if ps.HotkeyPin != nil {
 		a.hotkeyPin = strings.TrimSpace(*ps.HotkeyPin)
 	}
+	if ps.HotkeyOCR != nil {
+		a.hotkeyOCR = strings.TrimSpace(*ps.HotkeyOCR)
+	} else if a.hotkeyOCR != "" {
+		// Upgrading from an older settings.json without hotkey_ocr: never hijack an
+		// accelerator the user already assigned to another action.
+		for _, m := range hotkeyOrder {
+			if m.Action == HotkeyOCR {
+				continue
+			}
+			if other := a.hotkeyLocked(m.Action); other != "" && strings.EqualFold(other, a.hotkeyOCR) {
+				a.hotkeyOCR = ""
+				break
+			}
+		}
+	}
 	if ps.SaveDir != nil {
 		a.saveDir = strings.TrimSpace(*ps.SaveDir)
 	}
@@ -211,6 +230,7 @@ func (a *App) SaveSettings() error {
 	dark := a.darkMode
 	hkArea := a.hotkeyArea
 	hkLong := a.hotkeyLong
+	hkOCR := a.hotkeyOCR
 	hkFull := a.hotkeyFull
 	hkDelay := a.hotkeyDelay
 	hkPin := a.hotkeyPin
@@ -232,11 +252,12 @@ func (a *App) SaveSettings() error {
 	ps := persistedSettings{
 		ThemeMode:      &themeMode,
 		DarkMode:       &dark,
-		HotkeyArea:     &hkArea,
-		HotkeyLong:     &hkLong,
-		HotkeyFull:     &hkFull,
-		HotkeyDelay:    &hkDelay,
-		HotkeyPin:      &hkPin,
+		HotkeyArea:         &hkArea,
+		HotkeyLong:         &hkLong,
+		HotkeyOCR:          &hkOCR,
+		HotkeyFull:         &hkFull,
+		HotkeyDelay:        &hkDelay,
+		HotkeyPin:          &hkPin,
 		SaveDir:        &saveDir,
 		SaveFormat:     &saveFmt,
 		QuickSave:          &quickSave,
@@ -588,6 +609,8 @@ func (a *App) hotkeyLocked(action HotkeyAction) string {
 		return a.hotkeyArea
 	case HotkeyLong:
 		return a.hotkeyLong
+	case HotkeyOCR:
+		return a.hotkeyOCR
 	case HotkeyFull:
 		return a.hotkeyFull
 	case HotkeyDelay:
@@ -605,6 +628,8 @@ func (a *App) setHotkeyLocked(action HotkeyAction, acc string) {
 		a.hotkeyArea = acc
 	case HotkeyLong:
 		a.hotkeyLong = acc
+	case HotkeyOCR:
+		a.hotkeyOCR = acc
 	case HotkeyFull:
 		a.hotkeyFull = acc
 	case HotkeyDelay:
@@ -620,6 +645,8 @@ func (a *App) hotkeyHandler(action HotkeyAction) func() {
 		return func() { a.StartAreaCapture(false) }
 	case HotkeyLong:
 		return func() { a.StartLongCapture(false) }
+	case HotkeyOCR:
+		return func() { a.StartOCRCapture(false) }
 	case HotkeyFull:
 		return func() { a.CaptureFullscreen(false) }
 	case HotkeyDelay:
@@ -674,15 +701,13 @@ func (a *App) reregisterAllGlobalShortcuts() []string {
 	mygo.GlobalShortcut.UnregisterAll()
 
 	a.mu.Lock()
-	pairs := []struct {
+	type hkPair struct {
 		action HotkeyAction
 		acc    string
-	}{
-		{HotkeyArea, a.hotkeyArea},
-		{HotkeyLong, a.hotkeyLong},
-		{HotkeyFull, a.hotkeyFull},
-		{HotkeyDelay, a.hotkeyDelay},
-		{HotkeyPin, a.hotkeyPin},
+	}
+	pairs := make([]hkPair, 0, len(hotkeyOrder))
+	for _, m := range hotkeyOrder {
+		pairs = append(pairs, hkPair{action: m.Action, acc: a.hotkeyLocked(m.Action)})
 	}
 	a.mu.Unlock()
 
@@ -759,14 +784,12 @@ func (a *App) SetHotkey(action HotkeyAction, acc string) error {
 	return nil
 }
 
-// ResetDefaultHotkeys restores all 5 global shortcuts to their default bindings.
+// ResetDefaultHotkeys restores all global shortcuts to their default bindings.
 func (a *App) ResetDefaultHotkeys() error {
 	a.mu.Lock()
-	a.hotkeyArea = DefaultHotkeyArea
-	a.hotkeyLong = DefaultHotkeyLong
-	a.hotkeyFull = DefaultHotkeyFull
-	a.hotkeyDelay = DefaultHotkeyDelay
-	a.hotkeyPin = DefaultHotkeyPin
+	for _, m := range hotkeyOrder {
+		a.setHotkeyLocked(m.Action, m.Default)
+	}
 	a.hotkeysPaused = false
 	a.mu.Unlock()
 

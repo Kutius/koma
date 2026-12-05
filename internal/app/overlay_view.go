@@ -926,8 +926,11 @@ func (p *overlayPane) view(c *ui.Context) {
 							p.selX0, p.selY0, p.selX1, p.selY1 = target.x0, target.y0, target.x1, target.y1
 							p.hasSelection = true
 							p.applyWindowCaptureStyleForSelection(target)
-							if p.session.longMode {
+							switch p.session.captureMode {
+							case captureModeLong:
 								p.commitLongCapture(viewW, viewH)
+							case captureModeOCR:
+								p.toggleLiveOCR(viewW, viewH)
 							}
 							return true
 						}
@@ -936,8 +939,11 @@ func (p *overlayPane) view(c *ui.Context) {
 					}
 					p.selX0, p.selY0, p.selX1, p.selY1 = x0, y0, x1, y1
 					p.hasSelection = true
-					if p.session.longMode {
+					switch p.session.captureMode {
+					case captureModeLong:
 						p.commitLongCapture(viewW, viewH)
+					case captureModeOCR:
+						p.toggleLiveOCR(viewW, viewH)
 					}
 				} else if mode != dragNone {
 					p.selX0, p.selY0, p.selX1, p.selY1 = p.normSel()
@@ -1191,8 +1197,11 @@ func (p *overlayPane) view(c *ui.Context) {
 					}
 					badge = fmt.Sprintf("%s  ·  %d × %d", winSnapTitle, pxW, pxH)
 				}
-				if p.session.longMode {
+				switch p.session.captureMode {
+				case captureModeLong:
 					badge = "长截图 · " + badge
+				case captureModeOCR:
+					badge = "文字识别 · " + badge
 				}
 				if p.redactNotice != "" && time.Now().Before(p.redactUntil) {
 					badge = badge + "  ·  " + p.redactNotice
@@ -1200,7 +1209,7 @@ func (p *overlayPane) view(c *ui.Context) {
 				var spanBuf [2]ui.Span
 				spanBuf[0] = ui.Span{Text: badge, Size: 12, Weight: 600, Color: ui.Hex("#FFFFFF")}
 				spans := spanBuf[:1]
-				if !p.hasSelection && hasSnapTarget && !p.session.longMode {
+				if !p.hasSelection && hasSnapTarget && p.session.captureMode != captureModeLong {
 					if p.snapPolicy == snapPolicyElement && len(p.snapStack) > 1 {
 						spans = append(spans, ui.Span{
 							Text:  fmt.Sprintf("  ·  %d/%d", p.snapLevel+1, len(p.snapStack)),

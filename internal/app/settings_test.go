@@ -336,3 +336,123 @@ func TestThemeModeSystemPersistenceAndLegacyMigration(t *testing.T) {
 		t.Fatalf("legacy dark_mode=true migrated to mode=%q dark=%v, want dark/true", c.ThemeMode(), c.IsDarkMode())
 	}
 }
+
+func TestHotkeyOCRPersistenceMigrationAndUI(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Default OCR hotkey round-trips, enforces conflicts, clears cleanly, and resets.
+	cfgPath := filepath.Join(dir, "ocr_hotkeys.json")
+	a := New()
+	a.SetSettingsPath(cfgPath)
+	if got := a.Hotkey(HotkeyOCR); got != DefaultHotkeyOCR {
+		t.Fatalf("default HotkeyOCR = %q, want %q", got, DefaultHotkeyOCR)
+	}
+	if err := a.SetHotkey(HotkeyOCR, "Alt+Shift+O"); err != nil {
+		t.Fatalf("SetHotkey(HotkeyOCR, Alt+Shift+O) failed: %v", err)
+	}
+	if err := a.SetHotkey(HotkeyArea, "Alt+Shift+O"); err == nil {
+		t.Fatalf("expected conflict error when assigning duplicate Alt+Shift+O to HotkeyArea")
+	}
+
+	b := New()
+	b.SetSettingsPath(cfgPath)
+	if err := b.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings failed: %v", err)
+	}
+	if got := b.Hotkey(HotkeyOCR); got != "Alt+Shift+O" {
+		t.Fatalf("reloaded HotkeyOCR = %q, want Alt+Shift+O", got)
+	}
+
+	if err := b.SetHotkey(HotkeyOCR, ""); err != nil {
+		t.Fatalf("SetHotkey(HotkeyOCR, empty) failed: %v", err)
+	}
+	c := New()
+	c.SetSettingsPath(cfgPath)
+	if err := c.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings(cleared) failed: %v", err)
+	}
+	if got := c.Hotkey(HotkeyOCR); got != "" {
+		t.Fatalf("reloaded cleared HotkeyOCR = %q, want empty", got)
+	}
+	if err := c.ResetDefaultHotkeys(); err != nil {
+		t.Fatalf("ResetDefaultHotkeys failed: %v", err)
+	}
+	if got := c.Hotkey(HotkeyOCR); got != DefaultHotkeyOCR {
+		t.Fatalf("reset HotkeyOCR = %q, want %q", got, DefaultHotkeyOCR)
+	}
+
+	// 2. Legacy settings.json migration: if user already bound Ctrl+Shift+O to another action,
+	// missing hotkey_ocr must NOT collide with their existing shortcut.
+	conflictCfg := filepath.Join(dir, "legacy_conflict.json")
+	if err := os.WriteFile(conflictCfg, []byte(`{"hotkey_area": "Ctrl+Shift+O"}`), 0o644); err != nil {
+		t.Fatalf("write legacy conflict config: %v", err)
+	}
+	d := New()
+	d.SetSettingsPath(conflictCfg)
+	if err := d.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings(legacy conflict): %v", err)
+	}
+	if d.Hotkey(HotkeyArea) != "Ctrl+Shift+O" || d.Hotkey(HotkeyOCR) != "" {
+		t.Fatalf("legacy conflict migration failed: area=%q ocr=%q", d.Hotkey(HotkeyArea), d.Hotkey(HotkeyOCR))
+	}
+
+	// 3. Legacy settings.json without conflict keeps DefaultHotkeyOCR ready out of the box.
+	cleanCfg := filepath.Join(dir, "legacy_clean.json")
+	if err := os.WriteFile(cleanCfg, []byte(`{"hotkey_area": "Alt+Shift+S", "hotkey_long": ""}`), 0o644); err != nil {
+		t.Fatalf("write legacy clean config: %v", err)
+	}
+	e := New()
+	e.SetSettingsPath(cleanCfg)
+	if err := e.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings(legacy clean): %v", err)
+	}
+	if e.Hotkey(HotkeyArea) != "Alt+Shift+S" || e.Hotkey(HotkeyLong) != "" || e.Hotkey(HotkeyOCR) != DefaultHotkeyOCR {
+		t.Fatalf("legacy clean migration failed: area=%q long=%q ocr=%q", e.Hotkey(HotkeyArea), e.Hotkey(HotkeyLong), e.Hotkey(HotkeyOCR))
+	}
+
+	// 4. Headless UI test: record and clear HotkeyOCR directly in the Settings sheet.
+	ed := NewEditorState(e)
+	ed.OpenSettings()
+	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
+	})
+	if err := tt.Click("修改文字识别快捷键"); err != nil {
+		t.Fatalf("click 修改文字识别快捷键 failed: %v", err)
+	}
+	if ed.RecordingHotkey() != HotkeyOCR {
+		t.Fatalf("expected RecordingHotkey() == HotkeyOCR, got %q", ed.RecordingHotkey())
+	}
+	tt.Key(ui.Alt|ui.Shift, ui.KeyO)
+	if got := e.Hotkey(HotkeyOCR); got != "Alt+Shift+O" {
+		t.Fatalf("after recording Alt+Shift+O, HotkeyOCR = %q, want Alt+Shift+O", got)
+	}
+	if err := tt.Click("取消文字识别快捷键"); err != nil {
+		t.Fatalf("click 取消文字识别快捷键 failed: %v", err)
+	}
+	if got := e.Hotkey(HotkeyOCR); got != "" {
+		t.Fatalf("after clearing, HotkeyOCR = %q, want empty", got)
+	}
+}
+
+func TestOCRCaptureModeAutoStartsLiveOCR(t *testing.T) {
+	a := New()
+	a.SetOCRDataDir(t.TempDir())
+	img := GenerateSampleCanvas()
+	ov := NewTestOCROverlayView(a, img)
+	tt := ui.NewTesterWith(ov.View, 860, 520, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
+	})
+
+	if ov.HasSelection() || ov.LiveOCRActive() {
+		t.Fatalf("expected fresh OCR capture overlay to start unselected and idle")
+	}
+	tt.Press(120, 80)
+	tt.Move(460, 260)
+	tt.Release(460, 260)
+	if !ov.HasSelection() {
+		t.Fatalf("expected drag in OCR capture mode to create selection")
+	}
+	if !ov.LiveOCRActive() {
+		t.Fatalf("expected releasing drag in OCR capture mode to start Live Text OCR automatically")
+	}
+}

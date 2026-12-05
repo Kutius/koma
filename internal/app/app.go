@@ -116,6 +116,7 @@ type App struct {
 	// Global hotkey accelerators ("" means disabled)
 	hotkeyArea  string
 	hotkeyLong  string
+	hotkeyOCR   string
 	hotkeyFull  string
 	hotkeyDelay string
 	hotkeyPin   string
@@ -133,6 +134,7 @@ func New() *App {
 		ocrEngine:          ocr.EngineSystem,
 		hotkeyArea:       DefaultHotkeyArea,
 		hotkeyLong:       DefaultHotkeyLong,
+		hotkeyOCR:        DefaultHotkeyOCR,
 		hotkeyFull:       DefaultHotkeyFull,
 		hotkeyDelay:      DefaultHotkeyDelay,
 		hotkeyPin:        DefaultHotkeyPin,
@@ -240,6 +242,11 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 			Label:       "长截图",
 			Accelerator: a.Hotkey(HotkeyLong),
 			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartLongCapture(true) },
+		},
+		{
+			Label:       "文字识别",
+			Accelerator: a.Hotkey(HotkeyOCR),
+			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartOCRCapture(true) },
 		},
 		{
 			Label:       "全屏截图",

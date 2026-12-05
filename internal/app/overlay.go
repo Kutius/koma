@@ -18,13 +18,21 @@ import (
 	"koma/internal/winapi"
 )
 
+type overlayCaptureMode uint8
+
+const (
+	captureModeArea overlayCaptureMode = iota
+	captureModeLong
+	captureModeOCR
+)
+
 type overlaySession struct {
-	app       *App
-	panes     []*overlayPane
-	windows   []winapi.WindowInfo
-	longMode  bool
-	hoverPane *overlayPane
-	prober    *winapi.ElementProber
+	app         *App
+	panes       []*overlayPane
+	windows     []winapi.WindowInfo
+	captureMode overlayCaptureMode
+	hoverPane   *overlayPane
+	prober      *winapi.ElementProber
 
 	elemMu         sync.Mutex
 	elemShallow    map[uintptr][]winapi.SnapRect
@@ -426,16 +434,22 @@ func (p *overlayPane) clearRedactCache() {
 // StartAreaCapture freezes all monitors instantaneously, detects desktop windows
 // via DWM, and launches Glasswork Liquid Glass QQ-style capture overlays.
 func (a *App) StartAreaCapture(hideEditorFirst bool) {
-	a.startAreaCaptureMode(hideEditorFirst, false)
+	a.startAreaCaptureMode(hideEditorFirst, captureModeArea)
 }
 
 // StartLongCapture opens the capture overlay in direct long-screenshot mode:
 // once a window or region is selected, it transitions straight into live scrolling capture.
 func (a *App) StartLongCapture(hideEditorFirst bool) {
-	a.startAreaCaptureMode(hideEditorFirst, true)
+	a.startAreaCaptureMode(hideEditorFirst, captureModeLong)
 }
 
-func (a *App) startAreaCaptureMode(hideEditorFirst bool, longMode bool) {
+// StartOCRCapture opens the capture overlay in direct OCR mode:
+// once a window, element, or region is selected, it immediately launches in-place Live Text OCR.
+func (a *App) StartOCRCapture(hideEditorFirst bool) {
+	a.startAreaCaptureMode(hideEditorFirst, captureModeOCR)
+}
+
+func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode) {
 	a.mu.Lock()
 	if a.activeOverlay != nil || a.activeScroll != nil {
 		a.mu.Unlock()
@@ -463,9 +477,9 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, longMode bool) {
 		displays := mygo.Screen.Displays()
 
 		session := &overlaySession{
-			app:      a,
-			windows:  winList,
-			longMode: longMode,
+			app:         a,
+			windows:     winList,
+			captureMode: mode,
 		}
 		a.mu.Lock()
 		a.activeOverlay = session
@@ -733,6 +747,24 @@ func NewTestOverlayView(a *App, img *image.RGBA, activeTool canvas.Tool) *TestOv
 		},
 	}
 	p.effectDirty = true
+	return &TestOverlayHandle{pane: p, View: p.view}
+}
+
+// NewTestOCROverlayView builds a headless-testable overlay view in direct OCR
+// capture mode (no initial selection) so tests can verify drag-to-OCR behavior.
+func NewTestOCROverlayView(a *App, img *image.RGBA) *TestOverlayHandle {
+	session := &overlaySession{app: a, captureMode: captureModeOCR}
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	disp := mygo.Display{
+		Bounds:      mygo.Rectangle{Width: w, Height: h},
+		ScaleFactor: 1,
+		Primary:     true,
+	}
+	cap := winapi.MonitorCapture{
+		Monitor: winapi.Monitor{Bounds: image.Rect(0, 0, w, h), DPI: 96, Scale: 1, Primary: true},
+		Image:   img,
+	}
+	p := newOverlayPane(session, disp, cap, nil)
 	return &TestOverlayHandle{pane: p, View: p.view}
 }
 

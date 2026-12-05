@@ -133,7 +133,7 @@ type EditorState struct {
 	redactKeywordsInput    string
 	recordingHotkey        HotkeyAction
 	settingsErr            string
-	hotkeyRecHandles       [5]ui.Handle
+	hotkeyRecHandles       []ui.Handle
 	toastMsg               string
 	toastUntil             time.Time
 	brandBmp               *ui.Bitmap
@@ -157,9 +157,10 @@ func NewEditorState(a *App) *EditorState {
 		selectedIdx: -1,
 		textEditIdx: -1,
 		zoom:        1.0,
-		lastMeasX:   -1,
-		lastMeasY:   -1,
-		brandBmp:    brandBmp,
+		lastMeasX:        -1,
+		lastMeasY:        -1,
+		hotkeyRecHandles: make([]ui.Handle, len(hotkeyOrder)),
+		brandBmp:         brandBmp,
 	}
 }
 

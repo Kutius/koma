@@ -316,6 +316,9 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 				if appleDockPillBtn(c, tk, icons.LongCapture, "长截图") {
 					e.app.StartLongCapture(true)
 				}
+				if appleDockPillBtn(c, tk, icons.OCR, "文字识别") {
+					e.app.StartOCRCapture(true)
+				}
 				if appleDockPillBtn(c, tk, icons.CaptureScreen, "全屏") {
 					e.app.CaptureFullscreen(true)
 				}
