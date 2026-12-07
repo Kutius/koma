@@ -137,6 +137,25 @@ func (a *App) initSettingsPath() {
 	}
 }
 
+func (ps *persistedSettings) hotkeyField(action HotkeyAction) **string {
+	switch action {
+	case HotkeyArea:
+		return &ps.HotkeyArea
+	case HotkeyLong:
+		return &ps.HotkeyLong
+	case HotkeyOCR:
+		return &ps.HotkeyOCR
+	case HotkeyFull:
+		return &ps.HotkeyFull
+	case HotkeyDelay:
+		return &ps.HotkeyDelay
+	case HotkeyPin:
+		return &ps.HotkeyPin
+	default:
+		return nil
+	}
+}
+
 // LoadSettings reads persisted preferences from settingsPath if present.
 func (a *App) LoadSettings() error {
 	a.mu.Lock()
@@ -156,6 +175,7 @@ func (a *App) LoadSettings() error {
 	if err := json.Unmarshal(raw, &ps); err != nil {
 		return err
 	}
+
 	a.mu.Lock()
 	if ps.ThemeMode != nil {
 		a.themeMode = normalizeThemeMode(*ps.ThemeMode)
@@ -167,32 +187,17 @@ func (a *App) LoadSettings() error {
 		}
 	}
 	a.darkMode = a.resolveDarkLocked()
-	if ps.HotkeyArea != nil {
-		a.hotkeyArea = strings.TrimSpace(*ps.HotkeyArea)
+	for _, m := range hotkeyOrder {
+		if fp := ps.hotkeyField(m.Action); fp != nil && *fp != nil {
+			a.hotkeys[m.Action] = strings.TrimSpace(**fp)
+		}
 	}
-	if ps.HotkeyLong != nil {
-		a.hotkeyLong = strings.TrimSpace(*ps.HotkeyLong)
-	}
-	if ps.HotkeyFull != nil {
-		a.hotkeyFull = strings.TrimSpace(*ps.HotkeyFull)
-	}
-	if ps.HotkeyDelay != nil {
-		a.hotkeyDelay = strings.TrimSpace(*ps.HotkeyDelay)
-	}
-	if ps.HotkeyPin != nil {
-		a.hotkeyPin = strings.TrimSpace(*ps.HotkeyPin)
-	}
-	if ps.HotkeyOCR != nil {
-		a.hotkeyOCR = strings.TrimSpace(*ps.HotkeyOCR)
-	} else if a.hotkeyOCR != "" {
+	if ps.HotkeyOCR == nil && a.hotkeys[HotkeyOCR] != "" {
 		// Upgrading from an older settings.json without hotkey_ocr: never hijack an
 		// accelerator the user already assigned to another action.
 		for _, m := range hotkeyOrder {
-			if m.Action == HotkeyOCR {
-				continue
-			}
-			if other := a.hotkeyLocked(m.Action); other != "" && strings.EqualFold(other, a.hotkeyOCR) {
-				a.hotkeyOCR = ""
+			if m.Action != HotkeyOCR && strings.EqualFold(a.hotkeys[m.Action], a.hotkeys[HotkeyOCR]) {
+				a.hotkeys[HotkeyOCR] = ""
 				break
 			}
 		}
@@ -228,12 +233,6 @@ func (a *App) SaveSettings() error {
 	path := a.settingsPath
 	themeMode := string(normalizeThemeMode(string(a.themeMode)))
 	dark := a.darkMode
-	hkArea := a.hotkeyArea
-	hkLong := a.hotkeyLong
-	hkOCR := a.hotkeyOCR
-	hkFull := a.hotkeyFull
-	hkDelay := a.hotkeyDelay
-	hkPin := a.hotkeyPin
 	saveDir := a.saveDir
 	saveFmt := normalizeSaveFormat(a.saveFormat)
 	quickSave := a.quickSave
@@ -241,6 +240,21 @@ func (a *App) SaveSettings() error {
 	winCapStyle := string(normalizeWindowCaptureStyle(string(a.windowCaptureStyle)))
 	ocrEng := string(ocr.NormalizeEngine(string(a.ocrEngine)))
 	redactKw := a.redactKeywords
+	ps := persistedSettings{
+		ThemeMode:          &themeMode,
+		DarkMode:           &dark,
+		SaveDir:            &saveDir,
+		SaveFormat:         &saveFmt,
+		QuickSave:          &quickSave,
+		PersistHistory:     &persistHistory,
+		WindowCaptureStyle: &winCapStyle,
+		OCREngine:          &ocrEng,
+		RedactKeywords:     &redactKw,
+	}
+	for _, m := range hotkeyOrder {
+		val := a.hotkeys[m.Action]
+		*ps.hotkeyField(m.Action) = &val
+	}
 	a.mu.Unlock()
 
 	if path == "" {
@@ -248,23 +262,6 @@ func (a *App) SaveSettings() error {
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
-	}
-	ps := persistedSettings{
-		ThemeMode:      &themeMode,
-		DarkMode:       &dark,
-		HotkeyArea:         &hkArea,
-		HotkeyLong:         &hkLong,
-		HotkeyOCR:          &hkOCR,
-		HotkeyFull:         &hkFull,
-		HotkeyDelay:        &hkDelay,
-		HotkeyPin:          &hkPin,
-		SaveDir:        &saveDir,
-		SaveFormat:     &saveFmt,
-		QuickSave:          &quickSave,
-		PersistHistory:     &persistHistory,
-		WindowCaptureStyle: &winCapStyle,
-		OCREngine:          &ocrEng,
-		RedactKeywords: &redactKw,
 	}
 	data, err := json.MarshalIndent(ps, "", "  ")
 	if err != nil {
@@ -557,12 +554,7 @@ func (a *App) ChooseSaveDir() {
 		}
 		a.SetSaveDir(paths[0])
 		a.NotifyToast("保存目录已更新为 " + filepath.Base(paths[0]))
-		a.mu.Lock()
-		w := a.editorWin
-		a.mu.Unlock()
-		if w != nil {
-			w.Update(func() {})
-		}
+		a.invalidateEditor()
 	}()
 }
 
@@ -600,43 +592,7 @@ func (a *App) SetQuickSave(on bool) {
 func (a *App) Hotkey(action HotkeyAction) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.hotkeyLocked(action)
-}
-
-func (a *App) hotkeyLocked(action HotkeyAction) string {
-	switch action {
-	case HotkeyArea:
-		return a.hotkeyArea
-	case HotkeyLong:
-		return a.hotkeyLong
-	case HotkeyOCR:
-		return a.hotkeyOCR
-	case HotkeyFull:
-		return a.hotkeyFull
-	case HotkeyDelay:
-		return a.hotkeyDelay
-	case HotkeyPin:
-		return a.hotkeyPin
-	default:
-		return ""
-	}
-}
-
-func (a *App) setHotkeyLocked(action HotkeyAction, acc string) {
-	switch action {
-	case HotkeyArea:
-		a.hotkeyArea = acc
-	case HotkeyLong:
-		a.hotkeyLong = acc
-	case HotkeyOCR:
-		a.hotkeyOCR = acc
-	case HotkeyFull:
-		a.hotkeyFull = acc
-	case HotkeyDelay:
-		a.hotkeyDelay = acc
-	case HotkeyPin:
-		a.hotkeyPin = acc
-	}
+	return a.hotkeys[action]
 }
 
 func (a *App) hotkeyHandler(action HotkeyAction) func() {
@@ -652,7 +608,7 @@ func (a *App) hotkeyHandler(action HotkeyAction) func() {
 	case HotkeyDelay:
 		return func() { a.StartDelayedCapture(3) }
 	case HotkeyPin:
-		return func() { a.PinFromClipboard() }
+		return a.PinFromClipboard
 	default:
 		return func() {}
 	}
@@ -688,10 +644,9 @@ func (a *App) ResumeGlobalShortcuts() {
 	wasPaused := a.hotkeysPaused
 	a.hotkeysPaused = false
 	a.mu.Unlock()
-	if !wasPaused {
-		return
+	if wasPaused {
+		a.reregisterAllGlobalShortcuts()
 	}
-	a.reregisterAllGlobalShortcuts()
 }
 
 func (a *App) reregisterAllGlobalShortcuts() []string {
@@ -707,7 +662,7 @@ func (a *App) reregisterAllGlobalShortcuts() []string {
 	}
 	pairs := make([]hkPair, 0, len(hotkeyOrder))
 	for _, m := range hotkeyOrder {
-		pairs = append(pairs, hkPair{action: m.Action, acc: a.hotkeyLocked(m.Action)})
+		pairs = append(pairs, hkPair{action: m.Action, acc: a.hotkeys[m.Action]})
 	}
 	a.mu.Unlock()
 
@@ -731,21 +686,16 @@ func (a *App) SetHotkey(action HotkeyAction, acc string) error {
 	a.mu.Lock()
 	if acc != "" {
 		for _, m := range hotkeyOrder {
-			if m.Action == action {
-				continue
-			}
-			other := a.hotkeyLocked(m.Action)
-			if other != "" && strings.EqualFold(other, acc) {
+			if m.Action != action && strings.EqualFold(a.hotkeys[m.Action], acc) {
 				a.mu.Unlock()
 				return fmt.Errorf("快捷键 %s 已被「%s」使用", FormatHotkeyDisplay(acc), m.Label)
 			}
 		}
 	}
-	oldAcc := a.hotkeyLocked(action)
+	oldAcc := a.hotkeys[action]
 	wasPaused := a.hotkeysPaused
 	a.mu.Unlock()
 
-	// If identical to current binding, simply resume shortcuts if paused.
 	if strings.EqualFold(oldAcc, acc) {
 		if wasPaused {
 			a.ResumeGlobalShortcuts()
@@ -754,11 +704,9 @@ func (a *App) SetHotkey(action HotkeyAction, acc string) error {
 	}
 
 	if mygo.App.IsReady() {
-		// Unregister all before testing the new binding so rebinding works atomically.
 		mygo.GlobalShortcut.UnregisterAll()
 		if acc != "" {
 			if err := mygo.GlobalShortcut.Register(acc, a.hotkeyHandler(action)); err != nil {
-				// Roll back and restore previous shortcuts.
 				a.mu.Lock()
 				a.hotkeysPaused = false
 				a.mu.Unlock()
@@ -766,19 +714,16 @@ func (a *App) SetHotkey(action HotkeyAction, acc string) error {
 				return fmt.Errorf("无法注册 %s（可能已被其他程序占用）", FormatHotkeyDisplay(acc))
 			}
 		}
-		a.mu.Lock()
-		a.setHotkeyLocked(action, acc)
-		a.hotkeysPaused = false
-		a.mu.Unlock()
-		// Register the remaining shortcuts alongside the newly verified one.
-		a.reregisterAllGlobalShortcuts()
-	} else {
-		a.mu.Lock()
-		a.setHotkeyLocked(action, acc)
-		a.hotkeysPaused = false
-		a.mu.Unlock()
 	}
 
+	a.mu.Lock()
+	a.hotkeys[action] = acc
+	a.hotkeysPaused = false
+	a.mu.Unlock()
+
+	if mygo.App.IsReady() {
+		a.reregisterAllGlobalShortcuts()
+	}
 	_ = a.SaveSettings()
 	a.refreshTrayMenu()
 	return nil
@@ -788,7 +733,7 @@ func (a *App) SetHotkey(action HotkeyAction, acc string) error {
 func (a *App) ResetDefaultHotkeys() error {
 	a.mu.Lock()
 	for _, m := range hotkeyOrder {
-		a.setHotkeyLocked(m.Action, m.Default)
+		a.hotkeys[m.Action] = m.Default
 	}
 	a.hotkeysPaused = false
 	a.mu.Unlock()
@@ -912,42 +857,32 @@ func ParseHotkeyInput(ev ui.InputEvent) (acc string, clear, cancel, ignored bool
 	return strings.Join(parts, "+"), false, false, false, ""
 }
 
+var specialCodeNames = map[ui.KeyCode]string{
+	ui.CodePrintScreen: "PrintScreen",
+	ui.CodeF13: "F13", ui.CodeF14: "F14", ui.CodeF15: "F15", ui.CodeF16: "F16",
+	ui.CodeF17: "F17", ui.CodeF18: "F18", ui.CodeF19: "F19", ui.CodeF20: "F20",
+	ui.CodeF21: "F21", ui.CodeF22: "F22", ui.CodeF23: "F23", ui.CodeF24: "F24",
+}
+
+var specialKeyNames = map[ui.Key]string{
+	ui.KeySpace: "Space", ui.KeyTab: "Tab", ui.KeyEnter: "Enter",
+	ui.KeyInsert: "Insert", ui.KeyDelete: "Delete", ui.KeyBackspace: "Backspace",
+	ui.KeyHome: "Home", ui.KeyEnd: "End", ui.KeyPageUp: "PageUp", ui.KeyPageDown: "PageDown",
+	ui.KeyUp: "Up", ui.KeyDown: "Down", ui.KeyLeft: "Left", ui.KeyRight: "Right",
+	ui.KeyMinus: "-", ui.KeyEqual: "=", ui.KeyComma: ",", ui.KeyPeriod: ".",
+	ui.KeySlash: "/", ui.KeySemicolon: ";", ui.KeyQuote: "'",
+	ui.KeyBracketLeft: "[", ui.KeyBracketRight: "]", ui.KeyBackslash: "\\", ui.KeyBackquote: "`",
+}
+
 func hotkeyNameFromEvent(ev ui.InputEvent) (name string, allowSolo bool) {
-	// Check special physical codes first (PrintScreen, F13-F24).
-	switch ev.Code {
-	case ui.CodePrintScreen:
-		return "PrintScreen", true
-	case ui.CodeF13:
-		return "F13", true
-	case ui.CodeF14:
-		return "F14", true
-	case ui.CodeF15:
-		return "F15", true
-	case ui.CodeF16:
-		return "F16", true
-	case ui.CodeF17:
-		return "F17", true
-	case ui.CodeF18:
-		return "F18", true
-	case ui.CodeF19:
-		return "F19", true
-	case ui.CodeF20:
-		return "F20", true
-	case ui.CodeF21:
-		return "F21", true
-	case ui.CodeF22:
-		return "F22", true
-	case ui.CodeF23:
-		return "F23", true
-	case ui.CodeF24:
-		return "F24", true
+	if s, ok := specialCodeNames[ev.Code]; ok {
+		return s, true
 	}
 
 	k := ev.Key
 	if k == ui.KeyUnknown {
 		k = ev.PhysicalKey
 	}
-
 	if k >= ui.KeyA && k <= ui.KeyZ {
 		return string(rune('A' + (k - ui.KeyA))), false
 	}
@@ -957,58 +892,5 @@ func hotkeyNameFromEvent(ev ui.InputEvent) (name string, allowSolo bool) {
 	if k >= ui.KeyF1 && k <= ui.KeyF12 {
 		return fmt.Sprintf("F%d", int(k-ui.KeyF1)+1), true
 	}
-
-	switch k {
-	case ui.KeySpace:
-		return "Space", false
-	case ui.KeyTab:
-		return "Tab", false
-	case ui.KeyEnter:
-		return "Enter", false
-	case ui.KeyInsert:
-		return "Insert", false
-	case ui.KeyDelete:
-		return "Delete", false
-	case ui.KeyBackspace:
-		return "Backspace", false
-	case ui.KeyHome:
-		return "Home", false
-	case ui.KeyEnd:
-		return "End", false
-	case ui.KeyPageUp:
-		return "PageUp", false
-	case ui.KeyPageDown:
-		return "PageDown", false
-	case ui.KeyUp:
-		return "Up", false
-	case ui.KeyDown:
-		return "Down", false
-	case ui.KeyLeft:
-		return "Left", false
-	case ui.KeyRight:
-		return "Right", false
-	case ui.KeyMinus:
-		return "-", false
-	case ui.KeyEqual:
-		return "=", false
-	case ui.KeyComma:
-		return ",", false
-	case ui.KeyPeriod:
-		return ".", false
-	case ui.KeySlash:
-		return "/", false
-	case ui.KeySemicolon:
-		return ";", false
-	case ui.KeyQuote:
-		return "'", false
-	case ui.KeyBracketLeft:
-		return "[", false
-	case ui.KeyBracketRight:
-		return "]", false
-	case ui.KeyBackslash:
-		return "\\", false
-	case ui.KeyBackquote:
-		return "`", false
-	}
-	return "", false
+	return specialKeyNames[k], false
 }

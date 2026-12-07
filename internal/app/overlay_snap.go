@@ -23,6 +23,15 @@ const (
 	snapPolicyElement                   // Element-level mode: probe UIA on demand, hold chosen container while inside it
 )
 
+func (s *overlaySession) initElemMapsLocked() {
+	if s.elemShallow == nil {
+		s.elemShallow = make(map[uintptr][]winapi.SnapRect)
+		s.elemShallowGo = make(map[uintptr]bool)
+		s.elemPoint = make(map[uintptr][]winapi.SnapRect)
+		s.elemPointPt = make(map[uintptr]image.Point)
+	}
+}
+
 // SetWindowElementsForTest injects deterministic element rectangles for a
 // window handle so headless UI tests can verify element-level snapping and
 // parent/child hierarchy stepping without relying on live desktop windows.
@@ -31,15 +40,8 @@ func (s *overlaySession) SetWindowElementsForTest(hwnd uintptr, elems []winapi.S
 		return
 	}
 	s.elemMu.Lock()
-	if s.elemShallow == nil {
-		s.elemShallow = make(map[uintptr][]winapi.SnapRect)
-	}
-	if s.elemShallowGo == nil {
-		s.elemShallowGo = make(map[uintptr]bool)
-	}
-	copied := make([]winapi.SnapRect, len(elems))
-	copy(copied, elems)
-	s.elemShallow[hwnd] = copied
+	s.initElemMapsLocked()
+	s.elemShallow[hwnd] = append([]winapi.SnapRect(nil), elems...)
 	s.elemShallowGo[hwnd] = true
 	s.elemVersion++
 	s.elemMu.Unlock()
@@ -112,18 +114,7 @@ func (s *overlaySession) requestWindowElements(p *overlayPane, lw localWinRect, 
 	var pointSeq uint64
 
 	s.elemMu.Lock()
-	if s.elemShallow == nil {
-		s.elemShallow = make(map[uintptr][]winapi.SnapRect)
-	}
-	if s.elemShallowGo == nil {
-		s.elemShallowGo = make(map[uintptr]bool)
-	}
-	if s.elemPoint == nil {
-		s.elemPoint = make(map[uintptr][]winapi.SnapRect)
-	}
-	if s.elemPointPt == nil {
-		s.elemPointPt = make(map[uintptr]image.Point)
-	}
+	s.initElemMapsLocked()
 	if !s.elemShallowGo[hwnd] {
 		s.elemShallowGo[hwnd] = true
 		needShallow = true
@@ -199,15 +190,31 @@ func (s *overlaySession) runPointProbe(prober *winapi.ElementProber, p *overlayP
 	}
 }
 
-func (p *overlayPane) screenTarget(viewW, viewH float32) localSnapTarget {
+func (t localSnapTarget) rect() ui.Rect {
+	return ui.Rect{X: t.x0, Y: t.y0, W: t.x1 - t.x0, H: t.y1 - t.y0}
+}
+
+func (lw localWinRect) toSnapTarget() localSnapTarget {
 	return localSnapTarget{
-		title:    "全屏",
-		x0:       0,
-		y0:       0,
-		x1:       viewW,
-		y1:       viewH,
-		isScreen: true,
+		title:        lw.title,
+		x0:           lw.x0,
+		y0:           lw.y0,
+		x1:           lw.x1,
+		y1:           lw.y1,
+		isWindow:     true,
+		cornerRadius: lw.cornerRadius,
+		maximized:    lw.maximized,
 	}
+}
+
+func (p *overlayPane) virtualCursorPt(mx, my, viewW, viewH float32) image.Point {
+	monB := p.capture.Monitor.Bounds
+	px, py := p.dipToPx(mx, my, viewW, viewH)
+	return image.Pt(monB.Min.X+px, monB.Min.Y+py)
+}
+
+func (p *overlayPane) screenTarget(viewW, viewH float32) localSnapTarget {
+	return localSnapTarget{title: "全屏", x1: viewW, y1: viewH, isScreen: true}
 }
 
 func pointInSnapRect(x, y float32, r ui.Rect) bool {
@@ -219,8 +226,7 @@ func (p *overlayPane) buildFullSnapStack(lw localWinRect, mx, my, viewW, viewH f
 
 	if includeElements && p.capture.Image != nil && viewW > 0 && viewH > 0 {
 		monB := p.capture.Monitor.Bounds
-		px, py := p.dipToPx(mx, my, viewW, viewH)
-		vpt := image.Pt(monB.Min.X+px, monB.Min.Y+py)
+		vpt := p.virtualCursorPt(mx, my, viewW, viewH)
 
 		winInfo := winapi.WindowInfo{
 			Handle:       lw.handle,
@@ -230,12 +236,7 @@ func (p *overlayPane) buildFullSnapStack(lw localWinRect, mx, my, viewW, viewH f
 			Maximized:    lw.maximized,
 		}
 		if winInfo.Bounds.Empty() {
-			winInfo.Bounds = image.Rect(
-				monB.Min.X+lw.pxRect.Min.X,
-				monB.Min.Y+lw.pxRect.Min.Y,
-				monB.Min.X+lw.pxRect.Max.X,
-				monB.Min.Y+lw.pxRect.Max.Y,
-			)
+			winInfo.Bounds = lw.pxRect.Add(monB.Min)
 		}
 
 		var shElems, ptElems []winapi.SnapRect
@@ -243,10 +244,8 @@ func (p *overlayPane) buildFullSnapStack(lw localWinRect, mx, my, viewW, viewH f
 			shElems, ptElems = p.session.windowElementSlices(lw.handle)
 		}
 		rawStack := winapi.BuildSnapStackSlices(winInfo, shElems, ptElems, vpt)
-		iw := float32(max(1, p.capture.Image.Bounds().Dx()))
-		ih := float32(max(1, p.capture.Image.Bounds().Dy()))
-		pxToDipX := viewW / iw
-		pxToDipY := viewH / ih
+		pxToDipX := viewW / float32(max(1, p.capture.Image.Bounds().Dx()))
+		pxToDipY := viewH / float32(max(1, p.capture.Image.Bounds().Dy()))
 
 		stack = make([]localSnapTarget, 0, len(rawStack)+1)
 		for _, t := range rawStack {
@@ -268,16 +267,7 @@ func (p *overlayPane) buildFullSnapStack(lw localWinRect, mx, my, viewW, viewH f
 	}
 
 	if len(stack) == 0 {
-		stack = append(stack, localSnapTarget{
-			title:        lw.title,
-			x0:           lw.x0,
-			y0:           lw.y0,
-			x1:           lw.x1,
-			y1:           lw.y1,
-			isWindow:     true,
-			cornerRadius: lw.cornerRadius,
-			maximized:    lw.maximized,
-		})
+		stack = append(stack, lw.toSnapTarget())
 	}
 	return stack
 }
@@ -353,9 +343,7 @@ func (p *overlayPane) refreshSnapStack(mx, my, viewW, viewH float32) {
 
 	// Trigger lazy on-demand UIA element discovery only while in Element mode.
 	if p.session != nil && lw.handle != 0 && p.capture.Image != nil && viewW > 0 && viewH > 0 {
-		monB := p.capture.Monitor.Bounds
-		px, py := p.dipToPx(mx, my, viewW, viewH)
-		p.session.requestWindowElements(p, lw, image.Pt(monB.Min.X+px, monB.Min.Y+py), false)
+		p.session.requestWindowElements(p, lw, p.virtualCursorPt(mx, my, viewW, viewH), false)
 	}
 
 	stack := p.buildFullSnapStack(lw, mx, my, viewW, viewH, true)
@@ -373,12 +361,10 @@ func (p *overlayPane) refreshSnapStack(mx, my, viewW, viewH float32) {
 
 	if p.snapWantInner && winLevel > 0 {
 		// User drilled in from Window -> select the immediate child container (winLevel - 1) and pin it.
-		idx := winLevel - 1
-		p.snapLevel = idx
+		p.snapLevel = winLevel - 1
 		p.snapWantInner = false
-		t := stack[idx]
 		p.snapPinned = true
-		p.snapPinnedRect = ui.Rect{X: t.x0, Y: t.y0, W: t.x1 - t.x0, H: t.y1 - t.y0}
+		p.snapPinnedRect = stack[p.snapLevel].rect()
 		return
 	}
 
@@ -434,9 +420,7 @@ func (p *overlayPane) stepSnapHierarchy(delta int, wrap bool, viewW, viewH float
 	// Lazily initialize and query UIA elements on demand when drilling inward.
 	if p.session != nil && lw.handle != 0 && p.capture.Image != nil && viewW > 0 && viewH > 0 {
 		if !p.session.hasCachedElements(lw.handle) {
-			monB := p.capture.Monitor.Bounds
-			px, py := p.dipToPx(p.mouseX, p.mouseY, viewW, viewH)
-			p.session.requestWindowElements(p, lw, image.Pt(monB.Min.X+px, monB.Min.Y+py), true)
+			p.session.requestWindowElements(p, lw, p.virtualCursorPt(p.mouseX, p.mouseY, viewW, viewH), true)
 		}
 	}
 
@@ -497,12 +481,7 @@ func (p *overlayPane) stepSnapHierarchy(delta int, wrap bool, viewW, viewH float
 	} else {
 		p.snapPolicy = snapPolicyElement
 		p.snapPinned = true
-		p.snapPinnedRect = ui.Rect{
-			X: chosen.x0,
-			Y: chosen.y0,
-			W: chosen.x1 - chosen.x0,
-			H: chosen.y1 - chosen.y0,
-		}
+		p.snapPinnedRect = chosen.rect()
 	}
 	return true
 }
@@ -512,26 +491,10 @@ func (p *overlayPane) activeSnapTarget() (localSnapTarget, bool) {
 		return localSnapTarget{}, false
 	}
 	if len(p.snapStack) > 0 {
-		idx := p.snapLevel
-		if idx < 0 {
-			idx = 0
-		} else if idx >= len(p.snapStack) {
-			idx = len(p.snapStack) - 1
-		}
-		return p.snapStack[idx], true
+		return p.snapStack[clampIntBetween(p.snapLevel, 0, len(p.snapStack)-1)], true
 	}
 	if p.hoveredWinIdx >= 0 && p.hoveredWinIdx < len(p.localWins) {
-		lw := p.localWins[p.hoveredWinIdx]
-		return localSnapTarget{
-			title:        lw.title,
-			x0:           lw.x0,
-			y0:           lw.y0,
-			x1:           lw.x1,
-			y1:           lw.y1,
-			isWindow:     true,
-			cornerRadius: lw.cornerRadius,
-			maximized:    lw.maximized,
-		}, true
+		return p.localWins[p.hoveredWinIdx].toSnapTarget(), true
 	}
 	return localSnapTarget{}, false
 }
@@ -549,20 +512,9 @@ func (p *overlayPane) applyWindowCaptureStyleForSelection(target localSnapTarget
 	if p.session != nil && p.session.app != nil {
 		style = p.session.app.WindowCaptureStyle()
 	}
-	switch style {
-	case WindowCaptureRounded:
-		p.cleanWindow = true
-		p.cleanWindowAuto = true
-		p.cleanWindowShadow = false
-	case WindowCaptureShadow:
-		p.cleanWindow = true
-		p.cleanWindowAuto = true
-		p.cleanWindowShadow = true
-	default:
-		p.cleanWindow = false
-		p.cleanWindowAuto = true
-		p.cleanWindowShadow = false
-	}
+	p.cleanWindowAuto = true
+	p.cleanWindow = style != WindowCaptureRect
+	p.cleanWindowShadow = style == WindowCaptureShadow
 }
 
 // cycleCleanWindowMode cycles the active selection through:

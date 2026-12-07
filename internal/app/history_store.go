@@ -276,29 +276,51 @@ func (a *App) LoadPersistedHistory() error {
 	return nil
 }
 
+func (a *App) findHistoryIndexLocked(id int) int {
+	for i := range a.history {
+		if a.history[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (a *App) storeHistoryThumbLocked(id int, bmp *ui.Bitmap, clearLoading bool) *ui.Bitmap {
+	idx := a.findHistoryIndexLocked(id)
+	if idx < 0 {
+		return bmp
+	}
+	h := &a.history[idx]
+	if clearLoading {
+		h.thumbLoading = false
+	}
+	if bmp == nil {
+		h.thumbFailed = true
+		return nil
+	}
+	if h.Thumb == nil {
+		h.Thumb = bmp
+	}
+	return h.Thumb
+}
+
 // RequestHistoryThumb schedules non-blocking, concurrency-bounded background
 // decoding of a lazily restored history thumbnail and notifies Studio when ready.
 // Undecodable entries are marked failed once so View() never loops on corrupt PNGs.
 func (a *App) RequestHistoryThumb(id int) {
 	a.mu.Lock()
 	var pngBytes []byte
-	found := false
-	for i := range a.history {
-		if a.history[i].ID == id {
-			if a.history[i].Thumb != nil || a.history[i].thumbFailed || a.history[i].thumbLoading || len(a.history[i].PNG) == 0 {
-				a.mu.Unlock()
-				return
-			}
-			a.history[i].thumbLoading = true
-			pngBytes = a.history[i].PNG
-			found = true
-			break
+	if idx := a.findHistoryIndexLocked(id); idx >= 0 {
+		h := &a.history[idx]
+		if h.Thumb == nil && !h.thumbFailed && !h.thumbLoading && len(h.PNG) > 0 {
+			h.thumbLoading = true
+			pngBytes = h.PNG
 		}
 	}
 	sem := a.thumbSem
 	a.mu.Unlock()
 
-	if !found {
+	if len(pngBytes) == 0 {
 		return
 	}
 
@@ -310,19 +332,7 @@ func (a *App) RequestHistoryThumb(id int) {
 		bmp := buildHistoryThumbBitmap(pngBytes)
 
 		a.mu.Lock()
-		for i := range a.history {
-			if a.history[i].ID == id {
-				a.history[i].thumbLoading = false
-				if bmp != nil {
-					if a.history[i].Thumb == nil {
-						a.history[i].Thumb = bmp
-					}
-				} else {
-					a.history[i].thumbFailed = true
-				}
-				break
-			}
-		}
+		a.storeHistoryThumbLocked(id, bmp, true)
 		w := a.editorWin
 		a.mu.Unlock()
 
@@ -338,19 +348,15 @@ func (a *App) RequestHistoryThumb(id int) {
 func (a *App) EnsureHistoryThumb(id int) *ui.Bitmap {
 	a.mu.Lock()
 	var pngBytes []byte
-	for _, h := range a.history {
-		if h.ID == id {
-			if h.Thumb != nil {
-				bmp := h.Thumb
-				a.mu.Unlock()
-				return bmp
-			}
-			if h.thumbFailed || len(h.PNG) == 0 {
-				a.mu.Unlock()
-				return nil
-			}
+	if idx := a.findHistoryIndexLocked(id); idx >= 0 {
+		h := &a.history[idx]
+		if h.Thumb != nil {
+			bmp := h.Thumb
+			a.mu.Unlock()
+			return bmp
+		}
+		if !h.thumbFailed && len(h.PNG) > 0 {
 			pngBytes = h.PNG
-			break
 		}
 	}
 	a.mu.Unlock()
@@ -361,22 +367,9 @@ func (a *App) EnsureHistoryThumb(id int) *ui.Bitmap {
 	bmp := buildHistoryThumbBitmap(pngBytes)
 
 	a.mu.Lock()
-	for i := range a.history {
-		if a.history[i].ID == id {
-			if bmp != nil {
-				if a.history[i].Thumb == nil {
-					a.history[i].Thumb = bmp
-				} else {
-					bmp = a.history[i].Thumb
-				}
-			} else {
-				a.history[i].thumbFailed = true
-			}
-			break
-		}
-	}
+	res := a.storeHistoryThumbLocked(id, bmp, false)
 	a.mu.Unlock()
-	return bmp
+	return res
 }
 
 func buildHistoryThumbBitmap(pngBytes []byte) *ui.Bitmap {
@@ -502,24 +495,23 @@ func (a *App) purgePersistedHistoryLocked(dir string, isOverride bool) {
 }
 
 func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".koma-tmp-*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".koma-tmp-*")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
 	_ = f.Chmod(0o600)
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr != nil || closeErr != nil {
 		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
+		if writeErr != nil {
+			return writeErr
+		}
+		return closeErr
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		// Windows os.Rename may fail if target already exists on older FS paths; replace cleanly.
+		// Windows os.Rename may fail if target already exists; replace cleanly.
 		_ = os.Remove(path)
 		if err2 := os.Rename(tmp, path); err2 != nil {
 			_ = os.Remove(tmp)

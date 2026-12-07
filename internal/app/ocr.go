@@ -67,6 +67,30 @@ func (a *App) RecognizeOCRWithEngine(img *image.RGBA, eng ocr.Engine) (winapi.OC
 	return res, ocr.EngineSystem, err
 }
 
+func makeRedactAnnotation(
+	rc, clipBounds image.Rectangle,
+	padX, padY int,
+	kind canvas.Tool,
+	style canvas.MosaicStyle,
+	blockSize, id int,
+) (canvas.Annotation, bool) {
+	if kind != canvas.ToolBlur {
+		kind = canvas.ToolPixelate
+	}
+	rc = image.Rect(rc.Min.X-padX, rc.Min.Y-padY, rc.Max.X+padX, rc.Max.Y+padY).Intersect(clipBounds)
+	if rc.Dx() < 4 || rc.Dy() < 4 {
+		return canvas.Annotation{}, false
+	}
+	return canvas.Annotation{
+		ID:          id,
+		Kind:        kind,
+		Start:       canvas.PointF{X: float32(rc.Min.X), Y: float32(rc.Min.Y)},
+		End:         canvas.PointF{X: float32(rc.Max.X), Y: float32(rc.Max.Y)},
+		BlockSize:   blockSize,
+		MosaicStyle: style,
+	}, true
+}
+
 // buildRedactionAnnotations detects sensitive regions inside words and converts
 // them into standard, non-destructive Mosaic or Blur annotations shifted by (offsetX, offsetY).
 // When srcImg is non-nil, each box is ink-tightened to crisp glyph bounds with clean padding.
@@ -81,40 +105,27 @@ func buildRedactionAnnotations(
 	blockSize int,
 	nextID *int,
 ) []canvas.Annotation {
-	if kind != canvas.ToolBlur {
-		kind = canvas.ToolPixelate
-	}
 	findings := redact.Detect(words, imgBounds, customKeywords)
 	if len(findings) == 0 {
 		return nil
 	}
 	anns := make([]canvas.Annotation, 0, len(findings))
 	for _, f := range findings {
-		rc := image.Rect(
-			f.Rect.Min.X+offsetX,
-			f.Rect.Min.Y+offsetY,
-			f.Rect.Max.X+offsetX,
-			f.Rect.Max.Y+offsetY,
-		)
+		rc := f.Rect.Add(image.Pt(offsetX, offsetY))
+		clip := rc
+		padX, padY := 0, 0
 		if srcImg != nil {
-			tight := redact.TightenRectToInk(srcImg, rc)
-			h := max(1, tight.Dy())
-			padX := max(3, h/6)
-			padY := max(2, h/8)
-			rc = image.Rect(tight.Min.X-padX, tight.Min.Y-padY, tight.Max.X+padX, tight.Max.Y+padY).Intersect(srcImg.Bounds())
-			if rc.Dx() < 4 || rc.Dy() < 4 {
-				continue
-			}
+			rc = redact.TightenRectToInk(srcImg, rc)
+			h := max(1, rc.Dy())
+			padX, padY = max(3, h/6), max(2, h/8)
+			clip = srcImg.Bounds()
+		}
+		ann, ok := makeRedactAnnotation(rc, clip, padX, padY, kind, style, blockSize, *nextID+1)
+		if !ok {
+			continue
 		}
 		*nextID++
-		anns = append(anns, canvas.Annotation{
-			ID:          *nextID,
-			Kind:        kind,
-			Start:       canvas.PointF{X: float32(rc.Min.X), Y: float32(rc.Min.Y)},
-			End:         canvas.PointF{X: float32(rc.Max.X), Y: float32(rc.Max.Y)},
-			BlockSize:   blockSize,
-			MosaicStyle: style,
-		})
+		anns = append(anns, ann)
 	}
 	return anns
 }
@@ -129,29 +140,8 @@ func makeWordRedactionAnnotation(
 	blockSize int,
 	id int,
 ) (canvas.Annotation, bool) {
-	if kind != canvas.ToolBlur {
-		kind = canvas.ToolPixelate
-	}
 	h := max(1, word.Rect.Dy())
-	padX := max(4, h/5)
-	padY := max(2, h/8)
-	rc := image.Rect(
-		word.Rect.Min.X-padX,
-		word.Rect.Min.Y-padY,
-		word.Rect.Max.X+padX,
-		word.Rect.Max.Y+padY,
-	).Intersect(clipBounds)
-	if rc.Dx() < 4 || rc.Dy() < 4 {
-		return canvas.Annotation{}, false
-	}
-	return canvas.Annotation{
-		ID:          id,
-		Kind:        kind,
-		Start:       canvas.PointF{X: float32(rc.Min.X), Y: float32(rc.Min.Y)},
-		End:         canvas.PointF{X: float32(rc.Max.X), Y: float32(rc.Max.Y)},
-		BlockSize:   blockSize,
-		MosaicStyle: style,
-	}, true
+	return makeRedactAnnotation(word.Rect, clipBounds, max(4, h/5), max(2, h/8), kind, style, blockSize, id)
 }
 
 // hitRedactionAnnotation finds the top-most mosaic or blur annotation containing
@@ -202,17 +192,202 @@ func drawWordRedactHint(pt *ui.Painter, r ui.Rect, wholeLine bool) {
 	if r.W < 2 || r.H < 2 {
 		return
 	}
-	rad := min(float32(8), min(r.W, r.H)*0.26)
-	if rad < 3 {
-		rad = 3
-	}
+	rad := max(float32(3), min(float32(8), min(r.W, r.H)*0.26))
+	fill, stroke, w := ui.Hex("#2667F5").Alpha(0.16), ui.Hex("#5B95FF").Alpha(0.84), float32(1.25)
 	if wholeLine {
-		pt.Fill(r, ui.Hex("#5B95FF").Alpha(0.18), rad)
-		pt.StrokeDashed(r, ui.Hex("#8CB4FF").Alpha(0.92), rad, 1.4)
+		fill, stroke, w = ui.Hex("#5B95FF").Alpha(0.18), ui.Hex("#8CB4FF").Alpha(0.92), 1.4
+	}
+	pt.Fill(r, fill, rad)
+	pt.StrokeDashed(r, stroke, rad, w)
+}
+
+type pendingRedactJob struct {
+	gen       int
+	selRect   image.Rectangle
+	res       winapi.OCRResult
+	eng       ocr.Engine
+	words     []winapi.OCRWord
+	kind      canvas.Tool
+	style     canvas.MosaicStyle
+	blockSize int
+	errMsg    string
+}
+
+// smartRedactState coordinates offline OCR token caching and async sensitive-info
+// redaction shared by both Companion Studio and the capture overlay.
+type smartRedactState struct {
+	redactMu      sync.Mutex
+	redactBusy    bool
+	redactGen     int
+	pendingRedact *pendingRedactJob
+	ocrWords      []winapi.OCRWord
+	ocrLines      []winapi.OCRWord
+	ocrSelRect    image.Rectangle
+}
+
+func (s *smartRedactState) clearSmartRedact() {
+	s.redactMu.Lock()
+	s.redactGen++
+	s.redactBusy = false
+	s.pendingRedact = nil
+	s.redactMu.Unlock()
+	s.ocrWords = nil
+	s.ocrLines = nil
+	s.ocrSelRect = image.Rectangle{}
+}
+
+func (s *smartRedactState) isRedactBusy() bool {
+	s.redactMu.Lock()
+	defer s.redactMu.Unlock()
+	return s.redactBusy
+}
+
+func (s *smartRedactState) cacheSmartRedactWords(srcImg *image.RGBA, words []winapi.OCRWord, selRect image.Rectangle) {
+	if srcImg == nil || len(words) == 0 {
 		return
 	}
-	pt.Fill(r, ui.Hex("#2667F5").Alpha(0.16), rad)
-	pt.StrokeDashed(r, ui.Hex("#5B95FF").Alpha(0.84), rad, 1.25)
+	shifted := words
+	if selRect.Min != (image.Point{}) {
+		shifted = make([]winapi.OCRWord, len(words))
+		for i, w := range words {
+			shifted[i] = winapi.OCRWord{Text: w.Text, Rect: w.Rect.Add(selRect.Min)}
+		}
+	}
+	s.ocrWords, s.ocrLines = redact.BuildInteractiveTokens(shifted, srcImg)
+	s.ocrSelRect = selRect
+}
+
+func (s *smartRedactState) applyWords(
+	appRef *App,
+	srcImg *image.RGBA,
+	words []winapi.OCRWord,
+	bounds image.Rectangle,
+	offX, offY int,
+	kind canvas.Tool,
+	style canvas.MosaicStyle,
+	blockSize int,
+	annot *annotSession,
+) int {
+	if srcImg == nil {
+		return 0
+	}
+	var customKWs []string
+	if appRef != nil {
+		customKWs = redact.ParseKeywords(appRef.RedactKeywords())
+	}
+	candidates := buildRedactionAnnotations(words, bounds, srcImg, offX, offY, customKWs, kind, style, blockSize, &annot.nextAnnID)
+	added := filterNonOverlappingRedactions(annot.annotations, candidates)
+	if len(added) == 0 {
+		return 0
+	}
+	annot.pushUndo()
+	annot.annotations = append(annot.annotations, added...)
+	annot.selectedIdx = -1
+	annot.markDirty()
+	return len(added)
+}
+
+func (s *smartRedactState) applyAndCache(
+	appRef *App,
+	srcImg *image.RGBA,
+	words []winapi.OCRWord,
+	selRect image.Rectangle,
+	kind canvas.Tool,
+	style canvas.MosaicStyle,
+	blockSize int,
+	annot *annotSession,
+) int {
+	if srcImg == nil {
+		return 0
+	}
+	s.cacheSmartRedactWords(srcImg, words, selRect)
+	localBounds := image.Rect(0, 0, selRect.Dx(), selRect.Dy())
+	return s.applyWords(appRef, srcImg, words, localBounds, selRect.Min.X, selRect.Min.Y, kind, style, blockSize, annot)
+}
+
+func (s *smartRedactState) drainSmartRedact(
+	appRef *App,
+	srcImg *image.RGBA,
+	annot *annotSession,
+	live *liveTextState,
+	emptyNotice string,
+	foundFmt string,
+) (string, bool) {
+	s.redactMu.Lock()
+	out := s.pendingRedact
+	gen := s.redactGen
+	s.pendingRedact = nil
+	s.redactMu.Unlock()
+	if out == nil || out.gen != gen {
+		return "", false
+	}
+	if out.errMsg != "" {
+		return out.errMsg, true
+	}
+	if srcImg != nil {
+		live.CacheResult(out.res, out.eng, out.selRect)
+	}
+	if n := s.applyAndCache(appRef, srcImg, out.words, out.selRect, out.kind, out.style, out.blockSize, annot); n > 0 {
+		return fmt.Sprintf(foundFmt, n), true
+	}
+	return emptyNotice, true
+}
+
+func (s *smartRedactState) startSmartRedact(
+	appRef *App,
+	srcImg *image.RGBA,
+	selRect image.Rectangle,
+	kind canvas.Tool,
+	style canvas.MosaicStyle,
+	blockSize int,
+	annot *annotSession,
+	foundFmt, emptyCachedNotice string,
+	notify func(),
+) (string, bool) {
+	if srcImg == nil || selRect.Dx() < 8 || selRect.Dy() < 8 {
+		return "", false
+	}
+	if len(s.ocrWords) > 0 && s.ocrSelRect == selRect {
+		if n := s.applyWords(appRef, srcImg, s.ocrWords, srcImg.Bounds(), 0, 0, kind, style, blockSize, annot); n > 0 {
+			return fmt.Sprintf(foundFmt, n), true
+		}
+		return emptyCachedNotice, true
+	}
+
+	s.redactMu.Lock()
+	if s.redactBusy {
+		s.redactMu.Unlock()
+		return "", false
+	}
+	s.redactBusy = true
+	s.redactGen++
+	gen := s.redactGen
+	s.redactMu.Unlock()
+
+	target := srcImg
+	if selRect != srcImg.Bounds() {
+		target = winapi.CropRGBA(srcImg, selRect)
+	}
+	go func() {
+		out := pendingRedactJob{gen: gen, selRect: selRect, kind: kind, style: style, blockSize: blockSize}
+		if appRef == nil {
+			out.errMsg = "离线识别不可用"
+		} else if res, usedEng, err := appRef.RecognizeOCR(target); err != nil {
+			out.errMsg = "识别失败：" + err.Error()
+		} else {
+			out.res, out.eng, out.words = res, usedEng, res.Words
+		}
+		s.redactMu.Lock()
+		if s.redactGen == gen {
+			s.redactBusy = false
+			s.pendingRedact = &out
+		}
+		s.redactMu.Unlock()
+		if notify != nil {
+			notify()
+		}
+	}()
+	return "", false
 }
 
 // RecognizeTextFromImage runs offline OCR (PP-OCRv6 when selected & installed,
@@ -271,25 +446,7 @@ func (o *ocrResultWindow) runRecognition(img *image.RGBA, eng ocr.Engine) {
 	}
 
 	go func() {
-		var (
-			res winapi.OCRResult
-			err error
-		)
-		used := eng
-		if eng == ocr.EnginePPOCRv6 {
-			o.app.ppocr.SetDir(o.app.OCRDataDir())
-			res, err = o.app.ppocr.Recognize(img)
-			if err != nil {
-				// Graceful fallback to Windows native OCR if PP-OCRv6 fails to load/infer.
-				if sysRes, sysErr := winapi.RecognizeText(img); sysErr == nil {
-					res = sysRes
-					err = nil
-					used = ocr.EngineSystem
-				}
-			}
-		} else {
-			res, err = winapi.RecognizeText(img)
-		}
+		res, used, err := o.app.RecognizeOCRWithEngine(img, eng)
 
 		o.mu.Lock()
 		o.engine = used
@@ -391,7 +548,7 @@ func (o *ocrResultWindow) Close() {
 	}
 }
 
-func (o *ocrResultWindow) copyAllAndClose() {
+func (o *ocrResultWindow) copyText(closeAfter bool) {
 	o.mu.Lock()
 	txt := o.text
 	o.mu.Unlock()
@@ -400,7 +557,9 @@ func (o *ocrResultWindow) copyAllAndClose() {
 	}
 	mygo.Clipboard.WriteText(txt)
 	o.app.NotifyToast(fmt.Sprintf("已复制 %d 字到剪贴板", len([]rune(txt))))
-	o.Close()
+	if closeAfter {
+		o.Close()
+	}
 }
 
 func (o *ocrResultWindow) view(c *ui.Context) {
@@ -416,7 +575,7 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 		return
 	}
 	if c.Shortcut(ui.Ctrl, ui.KeyEnter) {
-		o.copyAllAndClose()
+		o.copyText(true)
 		return
 	}
 
@@ -450,8 +609,6 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 	}
 	c.Root().Background(cardBg)
 	inks := kind.Inks()
-	ctaBg := inks.CTABg
-	ctaFg := inks.CTAFg
 
 	// Make the whole card surface a native DragWindow handle so dragging from the
 	// top margin, header, side padding, or footer moves the popup smoothly.
@@ -571,25 +728,11 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 					ui.Text(c, "复制").FontSize(12.5).FontWeight(600).TextColor(textPrimary).SingleLine()
 				})
 				if copyOnly.Clicked() {
-					o.mu.Lock()
-					txt := o.text
-					o.mu.Unlock()
-					mygo.Clipboard.WriteText(txt)
-					o.app.NotifyToast(fmt.Sprintf("已复制 %d 字到剪贴板", len([]rune(txt))))
+					o.copyText(false)
 				}
 
-				copyClose := ui.Row(c.Key("ocr-copy-close")).
-					Height(34).Padding(0, 16, 0, 13).Gap(6).Radius(17).
-					AlignItems(ui.Center).Role(ui.RoleButton).Label("复制并关闭").
-					Material(glasswork.Tinted(ctaBg)).
-					Cursor(ui.CursorPointer).Tooltip("复制全部文本并关闭 (Ctrl+Enter)")
-				glasswork.ApplyLiquidButton(copyClose, glasswork.PrimaryButtonOpts())
-				copyClose.Children(func() {
-					ui.Icon(c, icons.Check.Active).Size(15.5, 15.5).TextColor(ctaFg).Shrink(0)
-					ui.Text(c, "复制并关闭").FontSize(12.5).FontWeight(600).TextColor(ctaFg).SingleLine().Shrink(0)
-				})
-				if copyClose.Clicked() {
-					o.copyAllAndClose()
+				if glassCTABtn(c, "ocr-copy-close", "复制并关闭", "复制并关闭", "复制全部文本并关闭 (Ctrl+Enter)", icons.Check.Active, 34, 15.5, 12.5, 16, 13, 6, 0, inks, false) {
+					o.copyText(true)
 				}
 			}
 		})

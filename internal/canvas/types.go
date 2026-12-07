@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -29,74 +30,38 @@ const (
 	ToolCrop
 )
 
+var toolMeta = [...]struct {
+	name     string
+	shortcut string
+}{
+	ToolSelect:      {"选择", "V"},
+	ToolArrow:       {"箭头", "A"},
+	ToolLine:        {"直线", "L"},
+	ToolRect:        {"矩形", "R"},
+	ToolEllipse:     {"椭圆", "O"},
+	ToolPen:         {"画笔", "P"},
+	ToolHighlighter: {"荧光笔", "H"},
+	ToolText:        {"文字", "T"},
+	ToolCounter:     {"序号", "N"},
+	ToolPixelate:    {"马赛克", "X"},
+	ToolBlur:        {"模糊", "B"},
+	ToolSpotlight:   {"聚光灯", "S"},
+	ToolMeasure:     {"测距", "M"},
+	ToolCrop:        {"裁剪", "C"},
+}
+
 func (t Tool) Name() string {
-	switch t {
-	case ToolSelect:
-		return "选择"
-	case ToolArrow:
-		return "箭头"
-	case ToolLine:
-		return "直线"
-	case ToolRect:
-		return "矩形"
-	case ToolEllipse:
-		return "椭圆"
-	case ToolPen:
-		return "画笔"
-	case ToolHighlighter:
-		return "荧光笔"
-	case ToolText:
-		return "文字"
-	case ToolCounter:
-		return "序号"
-	case ToolPixelate:
-		return "马赛克"
-	case ToolBlur:
-		return "模糊"
-	case ToolSpotlight:
-		return "聚光灯"
-	case ToolMeasure:
-		return "测距"
-	case ToolCrop:
-		return "裁剪"
-	default:
-		return "工具"
+	if int(t) >= 0 && int(t) < len(toolMeta) {
+		return toolMeta[t].name
 	}
+	return "工具"
 }
 
 func (t Tool) Shortcut() string {
-	switch t {
-	case ToolSelect:
-		return "V"
-	case ToolArrow:
-		return "A"
-	case ToolLine:
-		return "L"
-	case ToolRect:
-		return "R"
-	case ToolEllipse:
-		return "O"
-	case ToolPen:
-		return "P"
-	case ToolHighlighter:
-		return "H"
-	case ToolText:
-		return "T"
-	case ToolCounter:
-		return "N"
-	case ToolPixelate:
-		return "X"
-	case ToolBlur:
-		return "B"
-	case ToolSpotlight:
-		return "S"
-	case ToolMeasure:
-		return "M"
-	case ToolCrop:
-		return "C"
-	default:
-		return ""
+	if int(t) >= 0 && int(t) < len(toolMeta) {
+		return toolMeta[t].shortcut
 	}
+	return ""
 }
 
 // PointF is a 2D point in image pixel coordinates.
@@ -114,17 +79,18 @@ const (
 	MosaicRedact                     // 遮盖：不可逆净色磨砂脱敏胶囊
 )
 
+var mosaicStyleNames = [...]string{
+	MosaicCrystal: "晶格",
+	MosaicBlur:    "模糊",
+	MosaicPixel:   "像素",
+	MosaicRedact:  "遮盖",
+}
+
 func (s MosaicStyle) Name() string {
-	switch s {
-	case MosaicBlur:
-		return "模糊"
-	case MosaicPixel:
-		return "像素"
-	case MosaicRedact:
-		return "遮盖"
-	default:
-		return "晶格"
+	if int(s) >= 0 && int(s) < len(mosaicStyleNames) {
+		return mosaicStyleNames[s]
 	}
+	return "晶格"
 }
 
 // Annotation represents a single vector or raster-region annotation in image coordinates.
@@ -139,15 +105,14 @@ type Annotation struct {
 	Filled      bool        // Rect/Ellipse filled translucent; Text pill background
 	Rounded     bool        // Rect rounded corners
 	Text        string      // ToolText
-	FontSize    float32     // ToolText
+	FontSize    float32     // ToolText / ToolCounter radius
 	CounterNum  int         // ToolCounter
 	BlockSize   int         // ToolPixelate / ToolBlur intensity (px)
 	MosaicStyle MosaicStyle // ToolPixelate visual finish
-	// Measure spans (in image pixels)
-	MeasLeft   int
-	MeasRight  int
-	MeasTop    int
-	MeasBottom int
+	MeasLeft    int
+	MeasRight   int
+	MeasTop     int
+	MeasBottom  int
 }
 
 // Bounds returns the normalized bounding box of the annotation in image pixel coordinates.
@@ -160,18 +125,8 @@ func (a Annotation) Bounds() (minX, minY, maxX, maxY float32) {
 		minX, maxX = a.Points[0].X, a.Points[0].X
 		minY, maxY = a.Points[0].Y, a.Points[0].Y
 		for _, pt := range a.Points[1:] {
-			if pt.X < minX {
-				minX = pt.X
-			}
-			if pt.X > maxX {
-				maxX = pt.X
-			}
-			if pt.Y < minY {
-				minY = pt.Y
-			}
-			if pt.Y > maxY {
-				maxY = pt.Y
-			}
+			minX, maxX = min(minX, pt.X), max(maxX, pt.X)
+			minY, maxY = min(minY, pt.Y), max(maxY, pt.Y)
 		}
 		pad := a.StrokeWidth * 0.6
 		return minX - pad, minY - pad, maxX + pad, maxY + pad
@@ -181,14 +136,9 @@ func (a Annotation) Bounds() (minX, minY, maxX, maxY float32) {
 	case ToolText:
 		fs := ClampFontSize(a.FontSize)
 		lines := strings.Split(strings.ReplaceAll(a.Text, "\r\n", "\n"), "\n")
-		var maxW float32
+		maxW := fs * 1.6
 		for _, line := range lines {
-			if lw := estimateTextWidth(line, fs); lw > maxW {
-				maxW = lw
-			}
-		}
-		if maxW < fs*1.6 {
-			maxW = fs * 1.6
+			maxW = max(maxW, estimateTextWidth(line, fs))
 		}
 		lineH := fs * 1.36
 		padX := max(float32(8), fs*0.42)
@@ -198,15 +148,7 @@ func (a Annotation) Bounds() (minX, minY, maxX, maxY float32) {
 	case ToolMeasure:
 		return float32(a.MeasLeft), float32(a.MeasTop), float32(a.MeasRight), float32(a.MeasBottom)
 	default:
-		minX, maxX = a.Start.X, a.End.X
-		if minX > maxX {
-			minX, maxX = maxX, minX
-		}
-		minY, maxY = a.Start.Y, a.End.Y
-		if minY > maxY {
-			minY, maxY = maxY, minY
-		}
-		return minX, minY, maxX, maxY
+		return min(a.Start.X, a.End.X), min(a.Start.Y, a.End.Y), max(a.Start.X, a.End.X), max(a.Start.Y, a.End.Y)
 	}
 }
 
@@ -231,10 +173,7 @@ func (a *Annotation) Translate(dx, dy float32) {
 // Clone deep-copies an annotation.
 func (a Annotation) Clone() Annotation {
 	out := a
-	if len(a.Points) > 0 {
-		out.Points = make([]PointF, len(a.Points))
-		copy(out.Points, a.Points)
-	}
+	out.Points = slices.Clone(a.Points)
 	return out
 }
 
@@ -244,10 +183,8 @@ type PaletteSwatch struct {
 	Color ui.Color
 }
 
-// FontSizeSteps defines clean optical typographic stops for quick stepping (-/+ and [/]).
 var FontSizeSteps = []float32{12, 14, 16, 18, 20, 22, 26, 30, 36, 44, 54, 64, 72}
 
-// StrokeWidthSteps defines 5 balanced stroke widths from crisp 1.5px hairline to 12px bold callout.
 var StrokeWidthSteps = []struct {
 	Dot   float32
 	Width float32
@@ -260,7 +197,6 @@ var StrokeWidthSteps = []struct {
 	{12, 12, "特粗"},
 }
 
-// CounterSizeSteps defines 3 optical counter badge radii (stored in Annotation.FontSize).
 var CounterSizeSteps = []struct {
 	Radius float32
 	Label  string
@@ -275,70 +211,44 @@ const (
 	MaxFontSize float32 = 72
 )
 
-// ClampFontSize normalizes a text annotation font size to [MinFontSize, MaxFontSize].
 func ClampFontSize(fs float32) float32 {
 	if fs <= 0 {
 		return 22
 	}
-	if fs < MinFontSize {
-		return MinFontSize
-	}
-	if fs > MaxFontSize {
-		return MaxFontSize
-	}
-	return fs
+	return min(MaxFontSize, max(MinFontSize, fs))
 }
 
-// StepFontSize returns the next larger (delta > 0) or smaller (delta < 0) typographic stop.
-func StepFontSize(cur float32, delta int) float32 {
-	cur = ClampFontSize(cur)
+func stepFloatStop(stops []float32, cur, eps float32, delta int) float32 {
 	if delta > 0 {
-		for _, s := range FontSizeSteps {
-			if s > cur+0.5 {
+		for _, s := range stops {
+			if s > cur+eps {
 				return s
 			}
 		}
-		return FontSizeSteps[len(FontSizeSteps)-1]
+		return stops[len(stops)-1]
 	}
-	for i := len(FontSizeSteps) - 1; i >= 0; i-- {
-		if FontSizeSteps[i] < cur-0.5 {
-			return FontSizeSteps[i]
+	for i := len(stops) - 1; i >= 0; i-- {
+		if stops[i] < cur-eps {
+			return stops[i]
 		}
 	}
-	return FontSizeSteps[0]
+	return stops[0]
 }
 
-// StepStrokeWidth returns the next thicker (delta > 0) or thinner (delta < 0) stroke stop.
+func StepFontSize(cur float32, delta int) float32 {
+	return stepFloatStop(FontSizeSteps, ClampFontSize(cur), 0.5, delta)
+}
+
 func StepStrokeWidth(cur float32, delta int) float32 {
-	if delta > 0 {
-		for _, s := range StrokeWidthSteps {
-			if s.Width > cur+0.25 {
-				return s.Width
-			}
-		}
-		return StrokeWidthSteps[len(StrokeWidthSteps)-1].Width
-	}
-	for i := len(StrokeWidthSteps) - 1; i >= 0; i-- {
-		if StrokeWidthSteps[i].Width < cur-0.25 {
-			return StrokeWidthSteps[i].Width
-		}
-	}
-	return StrokeWidthSteps[0].Width
+	widths := []float32{1.5, 3, 5, 8, 12}
+	return stepFloatStop(widths, cur, 0.25, delta)
 }
 
-// CounterRadius returns the normalized pixel radius of a ToolCounter badge.
 func CounterRadius(a Annotation) float32 {
-	r := a.FontSize
-	if r <= 0 {
+	if a.FontSize <= 0 {
 		return 14
 	}
-	if r < 10 {
-		return 10
-	}
-	if r > 26 {
-		return 26
-	}
-	return r
+	return min(float32(26), max(float32(10), a.FontSize))
 }
 
 // RelativeLuminance returns WCAG 2.1 relative luminance in [0, 1] for an sRGB color.
@@ -356,21 +266,11 @@ func RelativeLuminance(c ui.Color) float64 {
 // ContrastRatio computes the WCAG 2.1 contrast ratio in [1, 21] between a and b.
 func ContrastRatio(a, b ui.Color) float64 {
 	la, lb := RelativeLuminance(a), RelativeLuminance(b)
-	if la < lb {
-		la, lb = lb, la
-	}
-	return (la + 0.05) / (lb + 0.05)
+	return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
 }
 
-// IsLightColor reports whether c is bright enough (WCAG relative luminance > 0.34,
-// covering Amber #FF9500, Yellow #FFCC00, Emerald #34C759, White #FFFFFF) that dark
-// ink is required for crisp legibility.
-func IsLightColor(c ui.Color) bool {
-	return RelativeLuminance(c) > 0.34
-}
+func IsLightColor(c ui.Color) bool { return RelativeLuminance(c) > 0.34 }
 
-// ContrastInk returns the highest-legibility foreground ink (#0F172A or #FFFFFF)
-// for text and badges rendered over fill color bg.
 func ContrastInk(bg ui.Color) ui.Color {
 	if IsLightColor(bg) {
 		return ui.Hex("#0F172A")
@@ -378,8 +278,6 @@ func ContrastInk(bg ui.Color) ui.Color {
 	return ui.Hex("#FFFFFF")
 }
 
-// TextHaloColor returns an adaptive optical outline color that keeps unfilled text
-// sharp across pure white, pure black, and busy screenshots without muddy shadows.
 func TextHaloColor(fg ui.Color) ui.Color {
 	if IsLightColor(fg) {
 		return ui.RGBA(15, 23, 42, 0.86)
@@ -387,8 +285,6 @@ func TextHaloColor(fg ui.Color) ui.Color {
 	return ui.RGBA(255, 255, 255, 0.88)
 }
 
-// PillBorderColor returns an adaptive hairline border color for filled badges/pills
-// so white pills stay defined on light screenshots and charcoal pills on dark screens.
 func PillBorderColor(bg ui.Color) ui.Color {
 	lum := RelativeLuminance(bg)
 	switch {
@@ -403,8 +299,6 @@ func PillBorderColor(bg ui.Color) ui.Color {
 	}
 }
 
-// InlineEditorBackdrop picks a translucent backdrop behind the inline text editor
-// that guarantees crisp readability while typing for both light and dark ink colors.
 func InlineEditorBackdrop(fg ui.Color) ui.Color {
 	if IsLightColor(fg) {
 		return ui.RGBA(15, 23, 42, 0.82)
@@ -425,7 +319,6 @@ var DefaultPalette = []PaletteSwatch{
 	{Name: "石墨", Color: ui.Hex("#1C1C1E")},
 }
 
-// ToRGBA converts a ui.Color to standard library color.RGBA.
 func ToRGBA(c ui.Color) color.RGBA {
 	return color.RGBA{R: c.R, G: c.G, B: c.B, A: c.A}
 }
@@ -437,7 +330,6 @@ type Snapshot struct {
 	NextCounter int
 }
 
-// CloneAnnotations returns a deep copy of a slice of annotations.
 func CloneAnnotations(in []Annotation) []Annotation {
 	if len(in) == 0 {
 		return nil

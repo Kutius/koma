@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"image"
 	"math"
 	"regexp"
@@ -24,12 +25,12 @@ const (
 	liveOCRScanPeriod     = 1450 * time.Millisecond
 )
 
-var (
-	reLiveURL   = regexp.MustCompile(`(?i)\bhttps?://[^\s"'` + "`" + `<>()\[\]{}，。；、]+`)
-	reLiveEmail = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,128}\.[A-Za-z]{2,12}\b`)
-	reLiveIPv4  = regexp.MustCompile(`\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b`)
-	reLivePhone = regexp.MustCompile(`(?:(?:\+?86[\s\-]?)?1[3-9]\d[\s\-]?\d{4}[\s\-]?\d{4})`)
-)
+var liveAtomicRegexes = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bhttps?://[^\s"'` + "`" + `<>()\[\]{}，。；、]+`),
+	regexp.MustCompile(`\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,128}\.[A-Za-z]{2,12}\b`),
+	regexp.MustCompile(`\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b`),
+	regexp.MustCompile(`(?:(?:\+?86[\s\-]?)?1[3-9]\d[\s\-]?\d{4}[\s\-]?\d{4})`),
+}
 
 // liveTextLine is one visual reading line reconstructed from OCRWord boxes while
 // preserving all punctuation, spaces, and exact characters for crisp copy fidelity.
@@ -49,19 +50,17 @@ type liveTextPos struct {
 }
 
 func cmpLivePos(a, b liveTextPos) int {
-	if a.Line != b.Line {
-		if a.Line < b.Line {
-			return -1
-		}
-		return 1
+	if c := cmp.Compare(a.Line, b.Line); c != 0 {
+		return c
 	}
-	if a.Rune != b.Rune {
-		if a.Rune < b.Rune {
-			return -1
-		}
-		return 1
+	return cmp.Compare(a.Rune, b.Rune)
+}
+
+func orderedRange(a, b liveTextPos) (liveTextRange, bool) {
+	if cmpLivePos(a, b) > 0 {
+		a, b = b, a
 	}
-	return 0
+	return liveTextRange{Start: a, End: b}, cmpLivePos(a, b) < 0
 }
 
 // liveTextRange represents a half-open [Start, End) reading-order selection range.
@@ -408,44 +407,51 @@ func (s *liveTextState) AllText() string {
 	return strings.Join(out, "\n")
 }
 
-// SelectedText returns the currently selected text in reading order (or "" if none).
-func (s *liveTextState) SelectedText() string {
+func (s *liveTextState) forEachSelectedLineSpan(fn func(rangeIdx, lineIdx, r0, r1 int, rg liveTextRange)) {
 	ranges := s.effectiveRanges()
 	if len(ranges) == 0 || len(s.Lines) == 0 {
-		return ""
+		return
 	}
-	var sb strings.Builder
-	prevEndLine := -1
 	for ri, rg := range ranges {
 		if cmpLivePos(rg.Start, rg.End) >= 0 {
 			continue
 		}
-		if ri > 0 && sb.Len() > 0 {
-			if rg.Start.Line > prevEndLine {
-				sb.WriteByte('\n')
-			} else {
-				sb.WriteByte(' ')
-			}
-		}
 		for li := rg.Start.Line; li <= rg.End.Line && li < len(s.Lines); li++ {
-			ln := s.Lines[li]
-			r0 := 0
-			r1 := len(ln.Runes)
+			n := len(s.Lines[li].Runes)
+			r0, r1 := 0, n
 			if li == rg.Start.Line {
-				r0 = winapi.ClampInt(rg.Start.Rune, 0, len(ln.Runes))
+				r0 = winapi.ClampInt(rg.Start.Rune, 0, n)
 			}
 			if li == rg.End.Line {
-				r1 = winapi.ClampInt(rg.End.Rune, 0, len(ln.Runes))
+				r1 = winapi.ClampInt(rg.End.Rune, 0, n)
 			}
-			if li > rg.Start.Line {
-				sb.WriteByte('\n')
-			}
-			if r1 > r0 {
-				sb.WriteString(string(ln.Runes[r0:r1]))
-			}
+			fn(ri, li, r0, r1, rg)
 		}
-		prevEndLine = rg.End.Line
 	}
+}
+
+// SelectedText returns the currently selected text in reading order (or "" if none).
+func (s *liveTextState) SelectedText() string {
+	var sb strings.Builder
+	prevRange, prevEndLine := -1, -1
+	s.forEachSelectedLineSpan(func(ri, li, r0, r1 int, rg liveTextRange) {
+		if ri != prevRange {
+			if prevRange >= 0 && sb.Len() > 0 {
+				if rg.Start.Line > prevEndLine {
+					sb.WriteByte('\n')
+				} else {
+					sb.WriteByte(' ')
+				}
+			}
+			prevRange = ri
+			prevEndLine = rg.End.Line
+		} else {
+			sb.WriteByte('\n')
+		}
+		if r1 > r0 {
+			sb.WriteString(string(s.Lines[li].Runes[r0:r1]))
+		}
+	})
 	return strings.TrimSpace(sb.String())
 }
 
@@ -475,31 +481,16 @@ func (s *liveTextState) SelectionBoundsPx() (image.Rectangle, bool) {
 }
 
 func (s *liveTextState) selectionPixelRects() []image.Rectangle {
-	ranges := s.effectiveRanges()
-	if len(ranges) == 0 || len(s.Lines) == 0 {
+	out := s.selRectsScratch[:0]
+	s.forEachSelectedLineSpan(func(_, li, r0, r1 int, _ liveTextRange) {
+		if rc, ok := s.Lines[li].spanRect(r0, r1); ok {
+			out = append(out, rc)
+		}
+	})
+	s.selRectsScratch = out
+	if len(out) == 0 {
 		return nil
 	}
-	out := s.selRectsScratch[:0]
-	for _, rg := range ranges {
-		if cmpLivePos(rg.Start, rg.End) >= 0 {
-			continue
-		}
-		for li := rg.Start.Line; li <= rg.End.Line && li < len(s.Lines); li++ {
-			ln := s.Lines[li]
-			r0 := 0
-			r1 := len(ln.Runes)
-			if li == rg.Start.Line {
-				r0 = winapi.ClampInt(rg.Start.Rune, 0, len(ln.Runes))
-			}
-			if li == rg.End.Line {
-				r1 = winapi.ClampInt(rg.End.Rune, 0, len(ln.Runes))
-			}
-			if rc, ok := ln.spanRect(r0, r1); ok {
-				out = append(out, rc)
-			}
-		}
-	}
-	s.selRectsScratch = out
 	return out
 }
 
@@ -678,12 +669,8 @@ func (s *liveTextState) PointerDown(px, py float32, clicks int, mods ui.Modifier
 					pos = liveTextPos{Line: li, Rune: sp[0]}
 				}
 			}
-			a, b := s.Anchor, pos
-			if cmpLivePos(a, b) > 0 {
-				a, b = b, a
-			}
-			if cmpLivePos(a, b) < 0 {
-				s.Ranges = []liveTextRange{{Start: a, End: b}}
+			if rg, ok := orderedRange(s.Anchor, pos); ok {
+				s.Ranges = []liveTextRange{rg}
 			}
 			s.Dragging = false
 			s.HasDragRng = false
@@ -719,16 +706,7 @@ func (s *liveTextState) PointerMove(px, py float32) bool {
 	if !ok {
 		return true
 	}
-	a, b := s.Anchor, cur
-	if cmpLivePos(a, b) > 0 {
-		a, b = b, a
-	}
-	if cmpLivePos(a, b) < 0 {
-		s.DragRange = liveTextRange{Start: a, End: b}
-		s.HasDragRng = true
-	} else {
-		s.HasDragRng = false
-	}
+	s.DragRange, s.HasDragRng = orderedRange(s.Anchor, cur)
 	return true
 }
 
@@ -972,57 +950,40 @@ func (s *liveTextState) drawScanningAura(pt *ui.Painter, regionDip ui.Rect, redu
 	}
 	pt.Fill(regionDip, sapphire.Alpha(veilAlpha), 0)
 
+	innerR := ui.Rect{
+		X: regionDip.X + 1.5,
+		Y: regionDip.Y + 1.5,
+		W: max(0, regionDip.W-3),
+		H: max(0, regionDip.H-3),
+	}
 	if reduceMotion {
-		pt.Stroke(ui.Rect{
-			X: regionDip.X + 1.5,
-			Y: regionDip.Y + 1.5,
-			W: max(0, regionDip.W-3),
-			H: max(0, regionDip.H-3),
-		}, sky.Alpha(0.32), 2, 1.5)
+		pt.Stroke(innerR, sky.Alpha(0.32), 2, 1.5)
 		return
 	}
 
 	if s.ScanStart.IsZero() {
 		s.ScanStart = time.Now()
 	}
-	elapsed := float64(time.Since(s.ScanStart))
-	cycle := elapsed / float64(liveOCRScanPeriod)
+	cycle := float64(time.Since(s.ScanStart)) / float64(liveOCRScanPeriod)
 	angle := cycle * 2.0 * math.Pi
 	breath := float32(0.5 + 0.5*math.Sin(angle))
 
 	// Two slow counter-drifting Oklab radial light blooms (Apple Intelligence / Live Text feel)
 	rad := max(regionDip.W, regionDip.H) * 0.64
-	c1x := float32(0.50 + 0.30*math.Cos(angle))
-	c1y := float32(0.48 + 0.26*math.Sin(angle*0.85))
-	c2x := float32(0.50 - 0.28*math.Cos(angle*0.75+1.1))
-	c2y := float32(0.52 - 0.24*math.Sin(angle*0.95+0.6))
-
-	bloom1 := float32(0.13)
-	bloom2 := float32(0.10)
+	bloom1, bloom2 := float32(0.13), float32(0.10)
 	if s.DarkBg {
-		bloom1 = 0.17
-		bloom2 = 0.13
+		bloom1, bloom2 = 0.17, 0.13
 	}
-	pt.FillRadialGradient(regionDip, ui.RadialGradient{
-		Center: ui.Point{X: c1x, Y: c1y},
-		Radius: rad,
-		Oklab:  true,
-		Stops: []ui.GradientStop{
-			{Color: sky.Alpha(bloom1), At: 0},
-			{Color: sapphire.Alpha(bloom1 * 0.45), At: 0.45},
-			{Color: ui.Transparent, At: 1},
-		},
-	}, 0)
-	pt.FillRadialGradient(regionDip, ui.RadialGradient{
-		Center: ui.Point{X: c2x, Y: c2y},
-		Radius: rad * 0.88,
-		Oklab:  true,
-		Stops: []ui.GradientStop{
-			{Color: iris.Alpha(bloom2), At: 0},
-			{Color: pearl.Alpha(bloom2 * 0.35), At: 0.42},
-			{Color: ui.Transparent, At: 1},
-		},
-	}, 0)
+	drawBloom := func(cx, cy, r float32, c0, c1 ui.Color, midAt float32) {
+		pt.FillRadialGradient(regionDip, ui.RadialGradient{
+			Center: ui.Point{X: cx, Y: cy},
+			Radius: r,
+			Oklab:  true,
+			Stops:  []ui.GradientStop{{Color: c0, At: 0}, {Color: c1, At: midAt}, {Color: ui.Transparent, At: 1}},
+		}, 0)
+	}
+	drawBloom(float32(0.50+0.30*math.Cos(angle)), float32(0.48+0.26*math.Sin(angle*0.85)), rad, sky.Alpha(bloom1), sapphire.Alpha(bloom1*0.45), 0.45)
+	drawBloom(float32(0.50-0.28*math.Cos(angle*0.75+1.1)), float32(0.52-0.24*math.Sin(angle*0.95+0.6)), rad*0.88, iris.Alpha(bloom2), pearl.Alpha(bloom2*0.35), 0.42)
 
 	// Broad, ultra-feathered diagonal pearlescent caustic sheen (zero hard edge)
 	sweepPhase := float32(math.Mod(cycle, 1.0))
@@ -1033,20 +994,16 @@ func (s *liveTextState) drawScanningAura(pt *ui.Painter, regionDip ui.Rect, redu
 	if s.DarkBg {
 		sheenPeak = 0.18
 	}
-	s0 := clamp32(center-halfW, 0, 1)
-	s1 := clamp32(center-halfW*0.38, 0, 1)
-	s2 := clamp32(center, 0, 1)
-	s3 := clamp32(center+halfW*0.38, 0, 1)
-	s4 := clamp32(center+halfW, 0, 1)
+	s0, s4 := clamp32(center-halfW, 0, 1), clamp32(center+halfW, 0, 1)
 	if s4 > s0+0.01 {
 		pt.FillGradient(regionDip, ui.LinearGradient{
 			Angle: 122,
 			Oklab: true,
 			Stops: []ui.GradientStop{
 				{Color: ui.Transparent, At: s0},
-				{Color: sky.Alpha(sheenPeak * 0.48), At: s1},
-				{Color: pearl.Alpha(sheenPeak), At: s2},
-				{Color: sky.Alpha(sheenPeak * 0.48), At: s3},
+				{Color: sky.Alpha(sheenPeak * 0.48), At: clamp32(center-halfW*0.38, 0, 1)},
+				{Color: pearl.Alpha(sheenPeak), At: clamp32(center, 0, 1)},
+				{Color: sky.Alpha(sheenPeak * 0.48), At: clamp32(center+halfW*0.38, 0, 1)},
 				{Color: ui.Transparent, At: s4},
 			},
 		}, 0)
@@ -1054,12 +1011,6 @@ func (s *liveTextState) drawScanningAura(pt *ui.Painter, regionDip ui.Rect, redu
 
 	// Calm breathing luminous inner halo around the active region
 	rimAlpha := 0.18 + 0.16*breath
-	innerR := ui.Rect{
-		X: regionDip.X + 1.5,
-		Y: regionDip.Y + 1.5,
-		W: max(0, regionDip.W-3),
-		H: max(0, regionDip.H-3),
-	}
 	pt.Stroke(innerR, sky.Alpha(rimAlpha*0.55), 3, 3.0)
 	pt.Stroke(innerR, pearl.Alpha(rimAlpha*0.85), 2, 1.0)
 
@@ -1168,17 +1119,10 @@ func segmentLiveWordSpans(line string, runes []rune, boxes []ocr.RuneBox, lineH 
 			raw = append(raw, [2]int{r0, r1})
 		}
 	}
-	for _, loc := range reLiveURL.FindAllStringIndex(line, -1) {
-		addBytes(loc[0], loc[1])
-	}
-	for _, loc := range reLiveEmail.FindAllStringIndex(line, -1) {
-		addBytes(loc[0], loc[1])
-	}
-	for _, loc := range reLiveIPv4.FindAllStringIndex(line, -1) {
-		addBytes(loc[0], loc[1])
-	}
-	for _, loc := range reLivePhone.FindAllStringIndex(line, -1) {
-		addBytes(loc[0], loc[1])
+	for _, re := range liveAtomicRegexes {
+		for _, loc := range re.FindAllStringIndex(line, -1) {
+			addBytes(loc[0], loc[1])
+		}
 	}
 	sort.Slice(raw, func(i, j int) bool {
 		if raw[i][0] != raw[j][0] {
@@ -1385,24 +1329,11 @@ func renderLiveOCRSubControls(
 	}
 
 	if cb.OnCopy != nil && live.HasText() {
-		copyLabel := "复制全部"
-		copyTip := "复制全部 (Ctrl+C)"
+		copyLabel, copyTip := "复制全部", "复制全部 (Ctrl+C)"
 		if hasSel {
-			copyLabel = "复制选中"
-			copyTip = "复制选中 (Ctrl+C)"
+			copyLabel, copyTip = "复制选中", "复制选中 (Ctrl+C)"
 		}
-		copyBtn := ui.Row(c.Key(cb.KeyPrefix+"-copy")).
-			Height(26).Padding(0, 11, 0, 9).Gap(5).Radius(13).
-			AlignItems(ui.Center).Shrink(0).
-			Role(ui.RoleButton).Label(copyLabel).
-			Material(glasswork.Tinted(inks.CTABg)).
-			Cursor(ui.CursorPointer).Tooltip(copyTip)
-		glasswork.ApplyLiquidButton(copyBtn, glasswork.PrimaryButtonOpts())
-		copyBtn.Children(func() {
-			ui.Icon(c, icons.Copy.Idle).Size(14, 14).TextColor(inks.CTAFg).Shrink(0)
-			ui.Text(c, copyLabel).FontSize(11.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine().Shrink(0)
-		})
-		if copyBtn.Clicked() {
+		if glassCTABtn(c, cb.KeyPrefix+"-copy", copyLabel, copyLabel, copyTip, icons.Copy.Idle, 26, 14, 11.5, 11, 9, 5, 0, inks, false) {
 			cb.OnCopy()
 		}
 	}
@@ -1469,18 +1400,7 @@ func renderLiveOCRQuickCopyPill(
 			}
 			copyTip = "复制「" + preview + "」"
 		}
-		copyBtn := ui.Row(c.Key(key+"-copy")).
-			Height(26).Padding(0, 10, 0, 8).Gap(4).Radius(13).
-			AlignItems(ui.Center).Shrink(0).
-			Role(ui.RoleButton).Label("复制文字").
-			Material(glasswork.Tinted(inks.CTABg)).
-			Cursor(ui.CursorPointer).Tooltip(copyTip)
-		glasswork.ApplyLiquidButton(copyBtn, glasswork.PrimaryButtonOpts())
-		copyBtn.Children(func() {
-			ui.Icon(c, icons.Copy.Idle).Size(13.5, 13.5).TextColor(inks.CTAFg).Shrink(0)
-			ui.Text(c, "复制").FontSize(11.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine().Shrink(0)
-		})
-		if copyBtn.Clicked() && onCopy != nil {
+		if glassCTABtn(c, key+"-copy", "复制", "复制文字", copyTip, icons.Copy.Idle, 26, 13.5, 11.5, 10, 8, 4, 0, inks, false) && onCopy != nil {
 			onCopy()
 		}
 

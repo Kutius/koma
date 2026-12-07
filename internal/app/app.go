@@ -114,31 +114,23 @@ type App struct {
 	checkUpdatesHook func()
 
 	// Global hotkey accelerators ("" means disabled)
-	hotkeyArea  string
-	hotkeyLong  string
-	hotkeyOCR   string
-	hotkeyFull  string
-	hotkeyDelay string
-	hotkeyPin   string
+	hotkeys map[HotkeyAction]string
 }
 
 // New creates and initializes a Koma application state.
 func New() *App {
+	hotkeys := make(map[HotkeyAction]string, len(hotkeyOrder))
+	for _, m := range hotkeyOrder {
+		hotkeys[m.Action] = m.Default
+	}
 	a := &App{
-		themeMode:        ThemeModeSystem,
-		systemDark:       false,
-		darkMode:         false,
-		autoCheckUpdates: true,
+		themeMode:          ThemeModeSystem,
+		autoCheckUpdates:   true,
 		saveFormat:         SaveFormatPNG,
 		windowCaptureStyle: WindowCaptureRounded,
 		ocrEngine:          ocr.EngineSystem,
-		hotkeyArea:       DefaultHotkeyArea,
-		hotkeyLong:       DefaultHotkeyLong,
-		hotkeyOCR:        DefaultHotkeyOCR,
-		hotkeyFull:       DefaultHotkeyFull,
-		hotkeyDelay:      DefaultHotkeyDelay,
-		hotkeyPin:        DefaultHotkeyPin,
-		thumbSem:         make(chan struct{}, 2),
+		hotkeys:            hotkeys,
+		thumbSem:           make(chan struct{}, 2),
 	}
 	a.ppocr = ocr.NewPPOCREngine("")
 	a.toastHUD = newGlobalToastHUD(a)
@@ -231,84 +223,44 @@ func (a *App) Run() error {
 	return mygo.App.Run()
 }
 
+func trayItem(label, acc string, fn func()) *mygo.MenuItem {
+	return &mygo.MenuItem{
+		Label:       label,
+		Accelerator: acc,
+		Click:       func(*mygo.MenuItem, *mygo.Window) { fn() },
+	}
+}
+
 func (a *App) buildTrayMenu() *mygo.Menu {
 	items := []*mygo.MenuItem{
-		{
-			Label:       "区域截图",
-			Accelerator: a.Hotkey(HotkeyArea),
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartAreaCapture(true) },
-		},
-		{
-			Label:       "长截图",
-			Accelerator: a.Hotkey(HotkeyLong),
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartLongCapture(true) },
-		},
-		{
-			Label:       "文字识别",
-			Accelerator: a.Hotkey(HotkeyOCR),
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartOCRCapture(true) },
-		},
-		{
-			Label:       "全屏截图",
-			Accelerator: a.Hotkey(HotkeyFull),
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.CaptureFullscreen(true) },
-		},
-		{
-			Label:       "延时截图 (3 秒)",
-			Accelerator: a.Hotkey(HotkeyDelay),
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartDelayedCapture(3) },
-		},
+		trayItem("区域截图", a.Hotkey(HotkeyArea), func() { a.StartAreaCapture(true) }),
+		trayItem("长截图", a.Hotkey(HotkeyLong), func() { a.StartLongCapture(true) }),
+		trayItem("文字识别", a.Hotkey(HotkeyOCR), func() { a.StartOCRCapture(true) }),
+		trayItem("全屏截图", a.Hotkey(HotkeyFull), func() { a.CaptureFullscreen(true) }),
+		trayItem("延时截图 (3 秒)", a.Hotkey(HotkeyDelay), func() { a.StartDelayedCapture(3) }),
 		mygo.Separator(),
-		{
-			Label:       "贴图剪贴板内容",
-			Accelerator: a.Hotkey(HotkeyPin),
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.PinFromClipboard() },
-		},
+		trayItem("贴图剪贴板内容", a.Hotkey(HotkeyPin), a.PinFromClipboard),
 	}
 
 	if a.HasPins() {
 		if a.HasClickThroughPins() {
-			items = append(items, &mygo.MenuItem{
-				Label: "恢复全部贴图穿透",
-				Click: func(*mygo.MenuItem, *mygo.Window) { a.RestoreAllPinsClickThrough() },
-			})
+			items = append(items, trayItem("恢复全部贴图穿透", "", a.RestoreAllPinsClickThrough))
 		}
 		if a.AllPinsHidden() {
-			items = append(items, &mygo.MenuItem{
-				Label: "显示全部贴图",
-				Click: func(*mygo.MenuItem, *mygo.Window) { a.SetAllPinsVisible(true) },
-			})
+			items = append(items, trayItem("显示全部贴图", "", func() { a.SetAllPinsVisible(true) }))
 		} else {
-			items = append(items, &mygo.MenuItem{
-				Label: "隐藏全部贴图",
-				Click: func(*mygo.MenuItem, *mygo.Window) { a.SetAllPinsVisible(false) },
-			})
+			items = append(items, trayItem("隐藏全部贴图", "", func() { a.SetAllPinsVisible(false) }))
 		}
-		items = append(items, &mygo.MenuItem{
-			Label: "关闭全部贴图",
-			Click: func(*mygo.MenuItem, *mygo.Window) { a.CloseAllPins() },
-		})
+		items = append(items, trayItem("关闭全部贴图", "", a.CloseAllPins))
 	}
 
 	items = append(items,
 		mygo.Separator(),
-		&mygo.MenuItem{
-			Label: "打开 Koma",
-			Click: func(*mygo.MenuItem, *mygo.Window) { a.ShowEditor() },
-		},
-		&mygo.MenuItem{
-			Label: "设置…",
-			Click: func(*mygo.MenuItem, *mygo.Window) { a.ShowSettings() },
-		},
-		&mygo.MenuItem{
-			Label: a.trayUpdateLabel(),
-			Click: func(*mygo.MenuItem, *mygo.Window) { a.CheckForUpdates() },
-		},
+		trayItem("打开 Koma", "", a.ShowEditor),
+		trayItem("设置…", "", a.ShowSettings),
+		trayItem(a.trayUpdateLabel(), "", a.CheckForUpdates),
 		mygo.Separator(),
-		&mygo.MenuItem{
-			Label: "退出 Koma",
-			Click: func(*mygo.MenuItem, *mygo.Window) { a.Quit() },
-		},
+		trayItem("退出 Koma", "", a.Quit),
 	)
 	return mygo.NewMenu(items)
 }
@@ -460,23 +412,29 @@ func (a *App) Quit() {
 	mygo.App.Quit()
 }
 
+func setWindowButtonsTheme(w *mygo.Window, dark bool) {
+	if w == nil {
+		return
+	}
+	if dark {
+		w.SetWindowButtonsTheme(mygo.ThemeDark)
+	} else {
+		w.SetWindowButtonsTheme(mygo.ThemeLight)
+	}
+}
+
 // SyncWindowTheme aligns Windows native caption buttons (min/max/close), menus,
 // and effective system theme state with Koma's appearance preference.
 func (a *App) SyncWindowTheme() {
-	a.mu.Lock()
-	mode := normalizeThemeMode(string(a.themeMode))
-	w := a.editorWin
-	a.mu.Unlock()
-
-	src := mygo.ThemeSystem
-	switch mode {
-	case ThemeModeLight:
-		src = mygo.ThemeLight
-	case ThemeModeDark:
-		src = mygo.ThemeDark
-	}
-
+	mode := a.ThemeMode()
 	if mygo.App.IsReady() {
+		src := mygo.ThemeSystem
+		switch mode {
+		case ThemeModeLight:
+			src = mygo.ThemeLight
+		case ThemeModeDark:
+			src = mygo.ThemeDark
+		}
 		mygo.Theme.SetSource(src)
 		if mode == ThemeModeSystem {
 			sysDark := mygo.Theme.IsDark()
@@ -488,27 +446,14 @@ func (a *App) SyncWindowTheme() {
 	}
 
 	a.mu.Lock()
-	dark := a.darkMode
-	if w == nil {
-		w = a.editorWin
-	}
+	dark, w := a.darkMode, a.editorWin
 	a.mu.Unlock()
-
-	btnTheme := mygo.ThemeLight
-	if dark {
-		btnTheme = mygo.ThemeDark
-	}
-	if w != nil {
-		w.SetWindowButtonsTheme(btnTheme)
-	}
+	setWindowButtonsTheme(w, dark)
 }
 
 // RefreshSystemTheme updates Koma's live appearance when the Windows OS theme changes.
 func (a *App) RefreshSystemTheme() {
-	a.mu.Lock()
-	mode := normalizeThemeMode(string(a.themeMode))
-	a.mu.Unlock()
-	if mode != ThemeModeSystem || !mygo.App.IsReady() {
+	if a.ThemeMode() != ThemeModeSystem || !mygo.App.IsReady() {
 		return
 	}
 	sysDark := mygo.Theme.IsDark()
@@ -516,17 +461,10 @@ func (a *App) RefreshSystemTheme() {
 	prev := a.darkMode
 	a.systemDark = sysDark
 	a.darkMode = a.resolveDarkLocked()
-	changed := a.darkMode != prev
-	w := a.editorWin
+	changed, w := a.darkMode != prev, a.editorWin
 	a.mu.Unlock()
 
-	btnTheme := mygo.ThemeLight
-	if sysDark {
-		btnTheme = mygo.ThemeDark
-	}
-	if w != nil {
-		w.SetWindowButtonsTheme(btnTheme)
-	}
+	setWindowButtonsTheme(w, sysDark)
 	if changed {
 		a.invalidateThemedWindows()
 	}
@@ -995,6 +933,36 @@ func (a *App) SaveImagePreferred(img *image.RGBA, pngBytes []byte, parent *mygo.
 	a.SaveImageWithDialogPNG(img, pngBytes, parent)
 }
 
+func uniqueSavePath(dir, suffix, ext string) string {
+	stamp := time.Now().Format("20060102_150405")
+	path := filepath.Join(dir, fmt.Sprintf("Koma_%s%s%s", stamp, suffix, ext))
+	for i := 1; i < 100; i++ {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			break
+		}
+		path = filepath.Join(dir, fmt.Sprintf("Koma_%s%s_%d%s", stamp, suffix, i, ext))
+	}
+	return path
+}
+
+func (a *App) defaultSavePath(suffix, ext string) string {
+	name := fmt.Sprintf("Koma_%s%s%s", time.Now().Format("20060102_150405"), suffix, ext)
+	if dir := a.EffectiveSaveDir(); dir != "" {
+		return filepath.Join(dir, name)
+	}
+	return name
+}
+
+func encodeImageBytes(img *image.RGBA, pngBytes []byte, asJPEG bool) ([]byte, error) {
+	if asJPEG {
+		return canvas.EncodeJPEG(img, 93)
+	}
+	if len(pngBytes) > 0 {
+		return pngBytes, nil
+	}
+	return canvas.EncodePNG(img)
+}
+
 // QuickSaveImage encodes and writes img directly into EffectiveSaveDir using the
 // configured SaveFormat without prompting for a dialog, returning the written path.
 func (a *App) QuickSaveImage(img *image.RGBA, pngBytes []byte) (string, error) {
@@ -1005,31 +973,13 @@ func (a *App) QuickSaveImage(img *image.RGBA, pngBytes []byte) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	format := a.SaveFormat()
+	isJPEG := a.SaveFormat() == SaveFormatJPEG
 	ext := ".png"
-	if format == SaveFormatJPEG {
+	if isJPEG {
 		ext = ".jpg"
 	}
-	stamp := time.Now().Format("20060102_150405")
-	savePath := filepath.Join(dir, fmt.Sprintf("Koma_%s%s", stamp, ext))
-	for i := 1; i < 100; i++ {
-		if _, err := os.Stat(savePath); os.IsNotExist(err) {
-			break
-		}
-		savePath = filepath.Join(dir, fmt.Sprintf("Koma_%s_%d%s", stamp, i, ext))
-	}
-
-	var (
-		encoded []byte
-		err     error
-	)
-	if format == SaveFormatJPEG {
-		encoded, err = canvas.EncodeJPEG(img, 93)
-	} else if len(pngBytes) > 0 {
-		encoded = pngBytes
-	} else {
-		encoded, err = canvas.EncodePNG(img)
-	}
+	savePath := uniqueSavePath(dir, "", ext)
+	encoded, err := encodeImageBytes(img, pngBytes, isJPEG)
 	if err != nil {
 		return "", err
 	}
@@ -1050,49 +1000,28 @@ func (a *App) SaveImageWithDialogPNG(img *image.RGBA, pngBytes []byte, parent *m
 	if img == nil {
 		return
 	}
-	format := a.SaveFormat()
+	pngFilter := mygo.FileFilter{Name: "PNG 图片", Extensions: []string{"png"}}
+	jpgFilter := mygo.FileFilter{Name: "JPEG 图片", Extensions: []string{"jpg", "jpeg"}}
 	ext := ".png"
-	filters := []mygo.FileFilter{
-		{Name: "PNG 图片", Extensions: []string{"png"}},
-		{Name: "JPEG 图片", Extensions: []string{"jpg", "jpeg"}},
-	}
-	if format == SaveFormatJPEG {
+	filters := []mygo.FileFilter{pngFilter, jpgFilter}
+	if a.SaveFormat() == SaveFormatJPEG {
 		ext = ".jpg"
-		filters = []mygo.FileFilter{
-			{Name: "JPEG 图片", Extensions: []string{"jpg", "jpeg"}},
-			{Name: "PNG 图片", Extensions: []string{"png"}},
-		}
-	}
-	defaultName := fmt.Sprintf("Koma_%s%s", time.Now().Format("20060102_150405"), ext)
-	if dir := a.EffectiveSaveDir(); dir != "" {
-		defaultName = filepath.Join(dir, defaultName)
+		filters = []mygo.FileFilter{jpgFilter, pngFilter}
 	}
 	savePath, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 		Parent:      parent,
 		Title:       "保存截图",
-		DefaultPath: defaultName,
+		DefaultPath: a.defaultSavePath("", ext),
 		Filters:     filters,
 	})
 	if err != nil || savePath == "" {
 		return
 	}
-
-	var encoded []byte
-	chosenExt := strings.ToLower(filepath.Ext(savePath))
-	if chosenExt == ".jpg" || chosenExt == ".jpeg" {
-		encoded, err = canvas.EncodeJPEG(img, 93)
-	} else {
-		if chosenExt == "" {
-			savePath += ext
-		}
-		if strings.HasSuffix(strings.ToLower(savePath), ".jpg") {
-			encoded, err = canvas.EncodeJPEG(img, 93)
-		} else if len(pngBytes) > 0 {
-			encoded = pngBytes
-		} else {
-			encoded, err = canvas.EncodePNG(img)
-		}
+	if filepath.Ext(savePath) == "" {
+		savePath += ext
 	}
+	chosenExt := strings.ToLower(filepath.Ext(savePath))
+	encoded, err := encodeImageBytes(img, pngBytes, chosenExt == ".jpg" || chosenExt == ".jpeg")
 	if err != nil {
 		a.NotifyToast("图片编码失败")
 		return
@@ -1114,14 +1043,7 @@ func (a *App) QuickSaveHDR(hdr *winapi.HDRFrame) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	stamp := time.Now().Format("20060102_150405")
-	savePath := filepath.Join(dir, fmt.Sprintf("Koma_%s_HDR.png", stamp))
-	for i := 1; i < 100; i++ {
-		if _, err := os.Stat(savePath); os.IsNotExist(err) {
-			break
-		}
-		savePath = filepath.Join(dir, fmt.Sprintf("Koma_%s_HDR_%d.png", stamp, i))
-	}
+	savePath := uniqueSavePath(dir, "_HDR", ".png")
 	encoded, err := winapi.EncodeHDRPNG(hdr, image.Rectangle{})
 	if err != nil {
 		return "", err
@@ -1147,15 +1069,10 @@ func (a *App) SaveHDRPreferred(hdr *winapi.HDRFrame, parent *mygo.Window) {
 		a.NotifyToast("已保存无损 HDR 原图 " + filepath.Base(path))
 		return
 	}
-
-	defaultName := fmt.Sprintf("Koma_%s_HDR.png", time.Now().Format("20060102_150405"))
-	if dir := a.EffectiveSaveDir(); dir != "" {
-		defaultName = filepath.Join(dir, defaultName)
-	}
 	savePath, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 		Parent:      parent,
 		Title:       "保存无损 HDR 原图",
-		DefaultPath: defaultName,
+		DefaultPath: a.defaultSavePath("_HDR", ".png"),
 		Filters: []mygo.FileFilter{
 			{Name: "HDR 无损图片 (16-bit PQ PNG)", Extensions: []string{"png"}},
 		},
