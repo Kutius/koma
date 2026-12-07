@@ -280,9 +280,13 @@ func sampleRectBorderRGB(img *image.RGBA, rc image.Rectangle) (int, int, int) {
 	w, h := b.Dx(), b.Dy()
 	var sr, sg, sb, cnt int
 	add := func(x, y int) {
-		x, y = min(max(x, 0), w-1), min(max(y, 0), h-1)
+		x = min(max(x, 0), w-1)
+		y = min(max(y, 0), h-1)
 		o := y*img.Stride + x*4
-		sr, sg, sb, cnt = sr+int(img.Pix[o]), sg+int(img.Pix[o+1]), sb+int(img.Pix[o+2]), cnt+1
+		sr += int(img.Pix[o])
+		sg += int(img.Pix[o+1])
+		sb += int(img.Pix[o+2])
+		cnt++
 	}
 	for x := rc.Min.X; x < rc.Max.X; x += max(1, rc.Dx()/12) {
 		add(x, rc.Min.Y-1)

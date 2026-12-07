@@ -75,15 +75,22 @@ func acceptIPv4(line string, a, b int) bool {
 
 // ParseKeywords splits a user-configured keyword string into deduplicated normalized terms.
 func ParseKeywords(raw string) []string {
-	parts := strings.FieldsFunc(raw, func(r rune) bool { return strings.ContainsRune(",，、;；\n\r", r) })
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return strings.ContainsRune(",，、;；\n\r", r)
+	})
 	seen := make(map[string]struct{}, len(parts))
 	out := make([]string, 0, len(parts))
 	for _, p := range parts {
-		if t := strings.TrimSpace(p); t != "" {
-			if k := strings.ToLower(t); func() bool { _, ok := seen[k]; seen[k] = struct{}{}; return !ok }() {
-				out = append(out, t)
-			}
+		t := strings.TrimSpace(p)
+		if t == "" {
+			continue
 		}
+		k := strings.ToLower(t)
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, t)
 	}
 	return out
 }
