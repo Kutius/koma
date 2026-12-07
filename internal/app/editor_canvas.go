@@ -32,6 +32,65 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 )
 
+func (e *EditorState) startMovingAnn(undoPushed, fromText, wasSel bool, ix, iy float32) {
+	e.movingAnn = true
+	e.moveAnnUndoPushed = undoPushed
+	e.moveAnnMoved = false
+	e.moveAnnFromTextTool = fromText
+	e.moveAnnWasSelected = wasSel
+	e.moveStartImgX, e.moveStartImgY = ix, iy
+	e.moveLastImgX, e.moveLastImgY = ix, iy
+}
+
+func snapConstrainedEndpoint(kind canvas.Tool, start canvas.PointF, ex, ey float32) (float32, float32) {
+	dx, dy := ex-start.X, ey-start.Y
+	switch kind {
+	case canvas.ToolRect, canvas.ToolEllipse:
+		side := float32(math.Max(math.Abs(float64(dx)), math.Abs(float64(dy))))
+		if dx < 0 {
+			ex = start.X - side
+		} else {
+			ex = start.X + side
+		}
+		if dy < 0 {
+			ey = start.Y - side
+		} else {
+			ey = start.Y + side
+		}
+	case canvas.ToolLine, canvas.ToolArrow:
+		ang := math.Atan2(float64(dy), float64(dx))
+		snapped := math.Round(ang/(math.Pi/4)) * (math.Pi / 4)
+		dist := math.Hypot(float64(dx), float64(dy))
+		ex = start.X + float32(math.Cos(snapped)*dist)
+		ey = start.Y + float32(math.Sin(snapped)*dist)
+	}
+	return ex, ey
+}
+
+func findRedactWordAt(words, lines []winapi.OCRWord, altLine bool, x, y float32) (winapi.OCRWord, bool, bool) {
+	if altLine && len(lines) > 0 {
+		if lineW, ok := redact.FindLineAt(lines, x, y); ok {
+			return lineW, true, true
+		}
+		return winapi.OCRWord{}, false, false
+	}
+	if len(words) > 0 {
+		if word, ok := redact.FindWordAt(words, x, y); ok {
+			return word, true, false
+		}
+	}
+	return winapi.OCRWord{}, false, false
+}
+
+func drawInlineTextGrip(pt *ui.Painter, r ui.Rect, dotCol ui.Color) {
+	cx, cy := r.X+r.W*0.5, r.Y+r.H*0.5
+	for _, dy := range []float32{-5, 0, 5} {
+		for _, dx := range []float32{-2.5, 2.5} {
+			pt.Fill(ui.Rect{X: cx + dx - 1.2, Y: cy + dy - 1.2, W: 2.4, H: 2.4}, dotCol, 1.2)
+		}
+	}
+}
+
 func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 	vp := ui.Box(c).Absolute().Fill().Background(tk.canvasBg)
 	altLineMode := c.Modifiers()&ui.Alt != 0
@@ -63,37 +122,23 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			cur = ui.CursorMove
 		}
 	case e.tool == canvas.ToolCounter:
-		cur = ui.CursorCrosshair
 		if e.hoverValid && len(e.annotations) > 0 && canvas.HitTestAnnotationKind(e.annotations, canvas.ToolCounter, float32(e.hoverImgX), float32(e.hoverImgY), 10/e.zoom) >= 0 {
 			cur = ui.CursorMove
 		}
 	case (e.tool == canvas.ToolPixelate || e.tool == canvas.ToolBlur) && !e.drawing && e.hoverValid:
-		if hit := hitRedactionAnnotation(e.annotations, float32(e.hoverImgX), float32(e.hoverImgY)); hit >= 0 {
+		hx, hy := float32(e.hoverImgX), float32(e.hoverImgY)
+		if hit := hitRedactionAnnotation(e.annotations, hx, hy); hit >= 0 {
 			hoverRemoveIdx = hit
 			cur = ui.CursorPointer
-		} else if altLineMode && len(e.ocrLines) > 0 {
-			if lineW, ok := redact.FindLineAt(e.ocrLines, float32(e.hoverImgX), float32(e.hoverImgY)); ok {
-				hoverWord = lineW
-				hasHoverWord = true
-				hoverWordIsLine = true
-				cur = ui.CursorPointer
-			}
-		} else if len(e.ocrWords) > 0 {
-			if word, ok := redact.FindWordAt(e.ocrWords, float32(e.hoverImgX), float32(e.hoverImgY)); ok {
-				hoverWord = word
-				hasHoverWord = true
-				cur = ui.CursorPointer
-			}
+		} else if w, ok, isLine := findRedactWordAt(e.ocrWords, e.ocrLines, altLineMode, hx, hy); ok {
+			hoverWord, hasHoverWord, hoverWordIsLine = w, true, isLine
+			cur = ui.CursorPointer
 		}
 	}
 	vp.Cursor(cur)
 
-	_, _, imgOffX, imgOffY := e.docDisplaySize()
 	viewToImg := func(vx, vy float32) (float32, float32) {
-		return (vx-e.panX)/e.zoom - float32(imgOffX), (vy-e.panY)/e.zoom - float32(imgOffY)
-	}
-	imgOriginOnView := func() (float32, float32) {
-		return e.panX + float32(imgOffX)*e.zoom, e.panY + float32(imgOffY)*e.zoom
+		return (vx - e.panX) / e.zoom, (vy - e.panY) / e.zoom
 	}
 
 	vp.HandleInput(func(ev ui.InputEvent) bool {
@@ -108,13 +153,10 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			return true
 
 		case ui.InputScroll:
-			dw, dh, _, _ := e.docDisplaySize()
+			dw, dh := e.docSize()
 			tallScroll := ev.Mods&ui.Ctrl == 0 && !ev.Precise && dh > dw*2 && float32(dh)*e.zoom > e.lastViewH-160
 			if tallScroll {
-				e.panY -= ev.DY
-				minPanY := e.lastViewH - 140 - float32(dh)*e.zoom
-				maxPanY := float32(92)
-				e.panY = clamp32(e.panY, minPanY, maxPanY)
+				e.panY = clamp32(e.panY-ev.DY, e.lastViewH-140-float32(dh)*e.zoom, 92)
 			} else if ev.Mods&ui.Ctrl != 0 || !ev.Precise {
 				if ev.DY < 0 {
 					e.zoomAround(ev.X, ev.Y, 1.15)
@@ -157,10 +199,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 
 			if e.textEditing {
 				e.commitTextEdit()
-				if e.tool != canvas.ToolText {
-					return true
-				}
-				if canvas.HitTestAnnotationKind(e.annotations, canvas.ToolText, ix, iy, 10/e.zoom) < 0 {
+				if e.tool != canvas.ToolText || canvas.HitTestAnnotationKind(e.annotations, canvas.ToolText, ix, iy, 10/e.zoom) < 0 {
 					return true
 				}
 			}
@@ -174,48 +213,29 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 						e.beginInlineTextEdit(hit)
 						return true
 					}
-					e.movingAnn = true
-					e.moveAnnUndoPushed = false
-					e.moveAnnMoved = false
-					e.moveAnnFromTextTool = false
-					e.moveAnnWasSelected = false
-					e.moveStartImgX, e.moveStartImgY = ix, iy
-					e.moveLastImgX, e.moveLastImgY = ix, iy
+					e.startMovingAnn(false, false, false, ix, iy)
 				}
 				return true
 
 			case canvas.ToolCounter:
 				if hit := canvas.HitTestAnnotationKind(e.annotations, canvas.ToolCounter, ix, iy, 10/e.zoom); hit >= 0 {
 					e.setSelectedAnnotation(hit)
-					e.movingAnn = true
-					e.moveAnnUndoPushed = false
-					e.moveAnnMoved = false
-					e.moveAnnFromTextTool = false
-					e.moveAnnWasSelected = false
-					e.moveStartImgX, e.moveStartImgY = ix, iy
-					e.moveLastImgX, e.moveLastImgY = ix, iy
+					e.startMovingAnn(false, false, false, ix, iy)
 					return true
 				}
 				e.pushUndo()
 				e.nextAnnID++
-				cx, cy := clamp32(ix, 0, bw), clamp32(iy, 0, bh)
 				e.annotations = append(e.annotations, canvas.Annotation{
 					ID:         e.nextAnnID,
 					Kind:       canvas.ToolCounter,
-					Start:      canvas.PointF{X: cx, Y: cy},
+					Start:      canvas.PointF{X: clamp32(ix, 0, bw), Y: clamp32(iy, 0, bh)},
 					Color:      e.activeColor(),
 					FontSize:   e.counterSize,
 					CounterNum: e.nextCounter,
 				})
 				e.nextCounter++
 				e.setSelectedAnnotation(len(e.annotations) - 1)
-				e.movingAnn = true
-				e.moveAnnUndoPushed = true
-				e.moveAnnMoved = false
-				e.moveAnnFromTextTool = false
-				e.moveAnnWasSelected = false
-				e.moveStartImgX, e.moveStartImgY = ix, iy
-				e.moveLastImgX, e.moveLastImgY = ix, iy
+				e.startMovingAnn(true, false, false, ix, iy)
 				return true
 
 			case canvas.ToolText:
@@ -224,14 +244,9 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 						e.beginInlineTextEdit(hit)
 						return true
 					}
-					e.moveAnnWasSelected = e.selectedIdx == hit
+					wasSel := e.selectedIdx == hit
 					e.setSelectedAnnotation(hit)
-					e.movingAnn = true
-					e.moveAnnUndoPushed = false
-					e.moveAnnMoved = false
-					e.moveAnnFromTextTool = true
-					e.moveStartImgX, e.moveStartImgY = ix, iy
-					e.moveLastImgX, e.moveLastImgY = ix, iy
+					e.startMovingAnn(false, true, wasSel, ix, iy)
 					return true
 				}
 				e.beginInlineTextNew(clamp32(ix, 0, bw), clamp32(iy, 0, bh))
@@ -239,8 +254,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 
 			case canvas.ToolMeasure:
 				px, py := int(math.Round(float64(ix))), int(math.Round(float64(iy)))
-				m := winapi.MeasureEdges(e.baseImg, px, py, e.measureSens)
-				if m.Valid {
+				if m := winapi.MeasureEdges(e.baseImg, px, py, e.measureSens); m.Valid {
 					e.pushUndo()
 					e.nextAnnID++
 					e.annotations = append(e.annotations, canvas.Annotation{
@@ -320,10 +334,9 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				e.hoverValid = false
 			}
 
-			if e.movingAnn && e.selectedIdx >= 0 && e.selectedIdx < len(e.annotations) {
+			if ann := e.selectedAnn(); e.movingAnn && ann != nil {
 				if !e.moveAnnMoved {
-					thresh := 3 / max(float32(0.15), e.zoom)
-					if float32(math.Hypot(float64(ix-e.moveStartImgX), float64(iy-e.moveStartImgY))) < thresh {
+					if float32(math.Hypot(float64(ix-e.moveStartImgX), float64(iy-e.moveStartImgY))) < 3/max(float32(0.15), e.zoom) {
 						return true
 					}
 					e.moveAnnMoved = true
@@ -334,7 +347,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 						e.pushUndo()
 						e.moveAnnUndoPushed = true
 					}
-					e.annotations[e.selectedIdx].Translate(dx, dy)
+					ann.Translate(dx, dy)
 					e.moveLastImgX, e.moveLastImgY = ix, iy
 				}
 				// Defer expensive CPU blur/pixelate re-bake until pointer-up so dragging stays 60-144fps!
@@ -342,35 +355,14 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			}
 
 			if e.cropDrag {
-				e.cropX1 = clamp32(ix, 0, bw)
-				e.cropY1 = clamp32(iy, 0, bh)
+				e.cropX1, e.cropY1 = clamp32(ix, 0, bw), clamp32(iy, 0, bh)
 				return true
 			}
 
 			if e.drawing {
 				ex, ey := clamp32(ix, 0, bw), clamp32(iy, 0, bh)
 				if ev.Mods&ui.Shift != 0 {
-					dx, dy := ex-e.draftAnn.Start.X, ey-e.draftAnn.Start.Y
-					switch e.draftAnn.Kind {
-					case canvas.ToolRect, canvas.ToolEllipse:
-						side := float32(math.Max(math.Abs(float64(dx)), math.Abs(float64(dy))))
-						if dx < 0 {
-							ex = e.draftAnn.Start.X - side
-						} else {
-							ex = e.draftAnn.Start.X + side
-						}
-						if dy < 0 {
-							ey = e.draftAnn.Start.Y - side
-						} else {
-							ey = e.draftAnn.Start.Y + side
-						}
-					case canvas.ToolLine, canvas.ToolArrow:
-						ang := math.Atan2(float64(dy), float64(dx))
-						snapped := math.Round(ang/(math.Pi/4)) * (math.Pi / 4)
-						dist := math.Hypot(float64(dx), float64(dy))
-						ex = e.draftAnn.Start.X + float32(math.Cos(snapped)*dist)
-						ey = e.draftAnn.Start.Y + float32(math.Sin(snapped)*dist)
-					}
+					ex, ey = snapConstrainedEndpoint(e.draftAnn.Kind, e.draftAnn.Start, ex, ey)
 				}
 				e.draftAnn.End = canvas.PointF{X: ex, Y: ey}
 				if e.draftAnn.Kind == canvas.ToolPen || e.draftAnn.Kind == canvas.ToolHighlighter {
@@ -395,20 +387,17 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				return true
 			}
 			if e.movingAnn {
-				moved := e.moveAnnMoved
-				fromText := e.moveAnnFromTextTool
-				wasSel := e.moveAnnWasSelected
-				idx := e.selectedIdx
+				moved, fromText, wasSel, idx := e.moveAnnMoved, e.moveAnnFromTextTool, e.moveAnnWasSelected, e.selectedIdx
 				e.movingAnn = false
 				e.moveAnnMoved = false
 				e.moveAnnUndoPushed = false
 				e.moveAnnFromTextTool = false
 				e.moveAnnWasSelected = false
-				if idx >= 0 && idx < len(e.annotations) {
-					if k := e.annotations[idx].Kind; k == canvas.ToolPixelate || k == canvas.ToolBlur || k == canvas.ToolSpotlight {
+				if ann := e.selectedAnn(); ann != nil {
+					if ann.Kind == canvas.ToolPixelate || ann.Kind == canvas.ToolBlur || ann.Kind == canvas.ToolSpotlight {
 						e.rasterDirty = true
 					}
-					if !ev.Canceled && !moved && fromText && wasSel && e.annotations[idx].Kind == canvas.ToolText {
+					if !ev.Canceled && !moved && fromText && wasSel && ann.Kind == canvas.ToolText {
 						e.beginInlineTextEdit(idx)
 					}
 				}
@@ -440,33 +429,16 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 					}
 				} else if isRedactTool {
 					// One-click toggle: clicking an existing mosaic/blur block removes it;
-					// otherwise clicking a recognized OCR word tightly redacts that token.
-					if hit := hitRedactionAnnotation(e.annotations, e.draftAnn.Start.X, e.draftAnn.Start.Y); hit >= 0 {
-						e.pushUndo()
-						e.annotations = append(e.annotations[:hit], e.annotations[hit+1:]...)
-						if e.selectedIdx == hit {
-							e.selectedIdx = -1
-						} else if e.selectedIdx > hit {
-							e.selectedIdx--
-						}
-						e.rasterDirty = true
-					} else if (ev.Mods&ui.Alt != 0) && len(e.ocrLines) > 0 {
-						if lineW, ok := redact.FindLineAt(e.ocrLines, e.draftAnn.Start.X, e.draftAnn.Start.Y); ok {
-							e.nextAnnID++
-							if ann, valid := makeWordRedactionAnnotation(lineW, e.baseImg.Bounds(), e.draftAnn.Kind, e.mosaicStyle, int(math.Round(e.blockSize)), e.nextAnnID); valid {
-								e.pushUndo()
-								e.annotations = append(e.annotations, ann)
-								e.rasterDirty = true
-							}
-						}
-					} else if len(e.ocrWords) > 0 {
-						if word, ok := redact.FindWordAt(e.ocrWords, e.draftAnn.Start.X, e.draftAnn.Start.Y); ok {
-							e.nextAnnID++
-							if ann, valid := makeWordRedactionAnnotation(word, e.baseImg.Bounds(), e.draftAnn.Kind, e.mosaicStyle, int(math.Round(e.blockSize)), e.nextAnnID); valid {
-								e.pushUndo()
-								e.annotations = append(e.annotations, ann)
-								e.rasterDirty = true
-							}
+					// otherwise clicking a recognized OCR word (or Alt+line) tightly redacts it.
+					sx, sy := e.draftAnn.Start.X, e.draftAnn.Start.Y
+					if hit := hitRedactionAnnotation(e.annotations, sx, sy); hit >= 0 {
+						e.deleteAnnotationAt(hit)
+					} else if word, ok, _ := findRedactWordAt(e.ocrWords, e.ocrLines, ev.Mods&ui.Alt != 0, sx, sy); ok {
+						e.nextAnnID++
+						if ann, valid := makeWordRedactionAnnotation(word, e.baseImg.Bounds(), e.draftAnn.Kind, e.mosaicStyle, int(math.Round(e.blockSize)), e.nextAnnID); valid {
+							e.pushUndo()
+							e.annotations = append(e.annotations, ann)
+							e.rasterDirty = true
 						}
 					}
 				}
@@ -486,13 +458,9 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			drawStudioCanvasBackdrop(pt, r, tk.dark)
 			drawSubtleDotGrid(pt, r, tk.dotColor)
 
-			dw, dh, _, _ := e.docDisplaySize()
-			docRect := ui.Rect{
-				X: r.X + e.panX,
-				Y: r.Y + e.panY,
-				W: float32(dw) * e.zoom,
-				H: float32(dh) * e.zoom,
-			}
+			dw, dh := e.docSize()
+			ox, oy := r.X+e.panX, r.Y+e.panY
+			docRect := ui.Rect{X: ox, Y: oy, W: float32(dw) * e.zoom, H: float32(dh) * e.zoom}
 
 			// Multi-layered gallery print elevation shadow (deep ambient + crisp contact)
 			if tk.dark {
@@ -514,10 +482,6 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				pt.Stroke(docRect, frameStroke, 9, 1)
 			}
 
-			ox, oy := imgOriginOnView()
-			ox += r.X
-			oy += r.Y
-
 			for i, a := range e.annotations {
 				if e.textEditing && i == e.textEditIdx {
 					continue
@@ -530,21 +494,17 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			if !e.liveOCR.Active && !e.drawing && (e.tool == canvas.ToolPixelate || e.tool == canvas.ToolBlur) && e.hoverValid {
 				if hoverRemoveIdx >= 0 && hoverRemoveIdx < len(e.annotations) {
 					minX, minY, maxX, maxY := e.annotations[hoverRemoveIdx].Bounds()
-					hr := ui.Rect{
-						X: ox + minX*e.zoom,
-						Y: oy + minY*e.zoom,
-						W: (maxX - minX) * e.zoom,
-						H: (maxY - minY) * e.zoom,
-					}
-					drawRedactionRemoveHint(pt, hr)
+					drawRedactionRemoveHint(pt, ui.Rect{
+						X: ox + minX*e.zoom, Y: oy + minY*e.zoom,
+						W: (maxX - minX) * e.zoom, H: (maxY - minY) * e.zoom,
+					})
 				} else if hasHoverWord {
-					wr := ui.Rect{
+					drawWordRedactHint(pt, ui.Rect{
 						X: ox + float32(hoverWord.Rect.Min.X-3)*e.zoom,
 						Y: oy + float32(hoverWord.Rect.Min.Y-2)*e.zoom,
 						W: float32(hoverWord.Rect.Dx()+6) * e.zoom,
 						H: float32(hoverWord.Rect.Dy()+4) * e.zoom,
-					}
-					drawWordRedactHint(pt, wr, hoverWordIsLine)
+					}, hoverWordIsLine)
 				}
 			}
 
@@ -556,7 +516,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 
 			if !e.liveOCR.Active && e.tool == canvas.ToolMeasure && e.hoverValid && e.liveMeasure.Valid {
 				m := e.liveMeasure
-				preview := canvas.Annotation{
+				canvas.DrawAnnotationLive(pt, canvas.Annotation{
 					Kind:       canvas.ToolMeasure,
 					Start:      canvas.PointF{X: float32(m.OriginX), Y: float32(m.OriginY)},
 					Color:      e.activeColor(),
@@ -564,28 +524,17 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 					MeasRight:  m.Right,
 					MeasTop:    m.Top,
 					MeasBottom: m.Bottom,
-				}
-				canvas.DrawAnnotationLive(pt, preview, ox, oy, e.zoom, false, true)
+				}, ox, oy, e.zoom, false, true)
 			}
 
 			if !e.liveOCR.Active && e.tool == canvas.ToolCrop && e.hasCrop {
-				bw := float32(e.baseImg.Bounds().Dx())
-				bh := float32(e.baseImg.Bounds().Dy())
-				x0, x1 := e.cropX0, e.cropX1
-				if x0 > x1 {
-					x0, x1 = x1, x0
-				}
-				y0, y1 := e.cropY0, e.cropY1
-				if y0 > y1 {
-					y0, y1 = y1, y0
-				}
-				imgR := ui.Rect{X: ox, Y: oy, W: bw * e.zoom, H: bh * e.zoom}
+				x0, y0, x1, y1 := normRectF(e.cropX0, e.cropY0, e.cropX1, e.cropY1)
 				cr := ui.Rect{X: ox + x0*e.zoom, Y: oy + y0*e.zoom, W: (x1 - x0) * e.zoom, H: (y1 - y0) * e.zoom}
 				veil := ui.RGBA(0, 0, 0, 0.48)
-				pt.Fill(ui.Rect{X: imgR.X, Y: imgR.Y, W: imgR.W, H: cr.Y - imgR.Y}, veil, 0)
-				pt.Fill(ui.Rect{X: imgR.X, Y: cr.Y + cr.H, W: imgR.W, H: imgR.Y + imgR.H - (cr.Y + cr.H)}, veil, 0)
-				pt.Fill(ui.Rect{X: imgR.X, Y: cr.Y, W: cr.X - imgR.X, H: cr.H}, veil, 0)
-				pt.Fill(ui.Rect{X: cr.X + cr.W, Y: cr.Y, W: imgR.X + imgR.W - (cr.X + cr.W), H: cr.H}, veil, 0)
+				pt.Fill(ui.Rect{X: docRect.X, Y: docRect.Y, W: docRect.W, H: cr.Y - docRect.Y}, veil, 0)
+				pt.Fill(ui.Rect{X: docRect.X, Y: cr.Y + cr.H, W: docRect.W, H: docRect.Y + docRect.H - (cr.Y + cr.H)}, veil, 0)
+				pt.Fill(ui.Rect{X: docRect.X, Y: cr.Y, W: cr.X - docRect.X, H: cr.H}, veil, 0)
+				pt.Fill(ui.Rect{X: cr.X + cr.W, Y: cr.Y, W: docRect.X + docRect.W - (cr.X + cr.W), H: cr.H}, veil, 0)
 				pt.Stroke(cr, tk.accent, 0, 2)
 			}
 		})
@@ -597,18 +546,10 @@ func (e *EditorState) renderStudioInlineTextEditor(c *ui.Context, tk appleTokens
 		return
 	}
 	viewW, viewH := c.Size()
-	bw := float32(e.baseImg.Bounds().Dx())
-	bh := float32(e.baseImg.Bounds().Dy())
-	_, _, imgOffX, imgOffY := e.docDisplaySize()
-	ox := e.panX + float32(imgOffX)*e.zoom
-	oy := e.panY + float32(imgOffY)*e.zoom
-
-	dipX := ox + e.textEditImg.X*e.zoom
-	dipY := oy + e.textEditImg.Y*e.zoom
-	fs := canvas.ClampFontSize(float32(e.fontSize)) * e.zoom
-	if fs < 12 {
-		fs = 12
-	}
+	bw, bh := float32(e.baseImg.Bounds().Dx()), float32(e.baseImg.Bounds().Dy())
+	dipX := e.panX + e.textEditImg.X*e.zoom
+	dipY := e.panY + e.textEditImg.Y*e.zoom
+	fs := max(float32(12), canvas.ClampFontSize(float32(e.fontSize))*e.zoom)
 
 	boxW := clamp32(fs*10.5, 210, 420)
 	const gripW float32 = 16
@@ -638,22 +579,17 @@ func (e *EditorState) renderStudioInlineTextEditor(c *ui.Context, tk appleTokens
 				return false
 			}
 			e.textEditDragging = true
-			e.textEditDragStartX = left + ev.X
-			e.textEditDragStartY = top + ev.Y
+			e.textEditDragStartX, e.textEditDragStartY = left+ev.X, top+ev.Y
 			e.textEditDragOrigImg = e.textEditImg
 			return true
 		case ui.InputPointerMove:
 			if !e.textEditDragging {
 				return false
 			}
-			curX := left + ev.X
-			curY := top + ev.Y
 			invZ := 1 / max(float32(0.15), e.zoom)
-			dxImg := (curX - e.textEditDragStartX) * invZ
-			dyImg := (curY - e.textEditDragStartY) * invZ
 			e.textEditImg = canvas.PointF{
-				X: clamp32(e.textEditDragOrigImg.X+dxImg, 0, max(0, bw-24)),
-				Y: clamp32(e.textEditDragOrigImg.Y+dyImg, 0, max(0, bh-24)),
+				X: clamp32(e.textEditDragOrigImg.X+(left+ev.X-e.textEditDragStartX)*invZ, 0, max(0, bw-24)),
+				Y: clamp32(e.textEditDragOrigImg.Y+(top+ev.Y-e.textEditDragStartY)*invZ, 0, max(0, bh-24)),
 			}
 			return true
 		case ui.InputPointerUp:
@@ -669,13 +605,7 @@ func (e *EditorState) renderStudioInlineTextEditor(c *ui.Context, tk appleTokens
 	wrap.Children(func() {
 		dotCol := txtCol.Alpha(0.55)
 		ui.Box(c.Key("studio-inline-text-grip")).Size(gripW, 24).Shrink(0).PassThrough().Draw(func(pt *ui.Painter, r ui.Rect) {
-			cx := r.X + r.W*0.5
-			cy := r.Y + r.H*0.5
-			for _, dy := range []float32{-5, 0, 5} {
-				for _, dx := range []float32{-2.5, 2.5} {
-					pt.Fill(ui.Rect{X: cx + dx - 1.2, Y: cy + dy - 1.2, W: 2.4, H: 2.4}, dotCol, 1.2)
-				}
-			}
+			drawInlineTextGrip(pt, r, dotCol)
 		})
 
 		ta := ui.TextArea(c.Key("studio-inline-text"), &e.textEditVal).
