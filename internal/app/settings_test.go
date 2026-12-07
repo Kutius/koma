@@ -411,12 +411,15 @@ func TestHotkeyOCRPersistenceMigrationAndUI(t *testing.T) {
 		t.Fatalf("legacy clean migration failed: area=%q long=%q ocr=%q", e.Hotkey(HotkeyArea), e.Hotkey(HotkeyLong), e.Hotkey(HotkeyOCR))
 	}
 
-	// 4. Headless UI test: record and clear HotkeyOCR directly in the Settings sheet.
+	// 4. Headless UI test: open Shortcuts tab directly via F1, record and clear HotkeyOCR.
 	ed := NewEditorState(e)
-	ed.OpenSettings()
 	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
 	})
+	tt.Key(0, ui.KeyF1)
+	if !ed.SettingsOnShortcutsTab() {
+		t.Fatalf("expected F1 to open Settings directly on Shortcuts tab")
+	}
 	if err := tt.Click("修改文字识别快捷键"); err != nil {
 		t.Fatalf("click 修改文字识别快捷键 failed: %v", err)
 	}
@@ -516,14 +519,14 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 		t.Fatalf("expected default OCRAutoCopy() == false")
 	}
 
-	// Built-in tool & system conflicts must be rejected
-	for _, bad := range []string{"O", "C", "R", "Enter", "Ctrl+C", "Shift+X", "Ctrl+Shift+A", "Ctrl+Shift+O"} {
+	// Built-in tool, other local action, & global conflicts must be rejected
+	for _, bad := range []string{"O", "C", "R", "Enter", "Ctrl+C", "Shift+X", "Ctrl+T", "L", "E", "W", "Ctrl+Shift+A", "Ctrl+Shift+O"} {
 		if err := a.SetOCRShortcut(bad); err == nil {
 			t.Fatalf("expected SetOCRShortcut(%q) to reject conflicting shortcut", bad)
 		}
 	}
 
-	// Valid single key & modifier combos succeed and global hotkeys cannot hijack them
+	// Valid single key & modifier combos succeed across multiple local actions, and global hotkeys cannot hijack them
 	if err := a.SetOCRShortcut("Alt+Shift+F"); err != nil {
 		t.Fatalf("SetOCRShortcut(Alt+Shift+F) failed: %v", err)
 	}
@@ -533,9 +536,12 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 	if err := a.SetOCRShortcut("F"); err != nil {
 		t.Fatalf("SetOCRShortcut(F) failed: %v", err)
 	}
+	if err := a.SetLocalShortcut(LocalActionPin, "Q"); err != nil {
+		t.Fatalf("SetLocalShortcut(LocalActionPin, Q) failed: %v", err)
+	}
 	a.SetOCRAutoCopy(true)
 
-	// Reload verifies round-trip persistence
+	// Reload verifies sparse local_shortcuts round-trip persistence
 	b := New()
 	b.SetSettingsPath(cfgPath)
 	if err := b.LoadSettings(); err != nil {
@@ -543,6 +549,12 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 	}
 	if got := b.OCRShortcut(); got != "F" {
 		t.Fatalf("reloaded OCRShortcut() = %q, want F", got)
+	}
+	if got := b.LocalShortcut(LocalActionPin); got != "Q" {
+		t.Fatalf("reloaded LocalActionPin = %q, want Q", got)
+	}
+	if got := b.LocalShortcut(LocalActionEditStudio); got != DefaultLocalEditStudio {
+		t.Fatalf("reloaded unmodified LocalActionEditStudio = %q, want %q", got, DefaultLocalEditStudio)
 	}
 	if !b.OCRAutoCopy() {
 		t.Fatalf("expected reloaded OCRAutoCopy() == true")
@@ -561,7 +573,21 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 		t.Fatalf("reloaded cleared OCRShortcut() = %q, want empty", got)
 	}
 
-	// Legacy settings.json without shortcut_ocr / ocr_auto_copy keeps defaults
+	// Legacy settings.json with old shortcut_ocr migrates cleanly into local_shortcuts
+	legacyOCR := filepath.Join(dir, "legacy_shortcut_ocr.json")
+	if err := os.WriteFile(legacyOCR, []byte(`{"shortcut_ocr": "Alt+O"}`), 0o644); err != nil {
+		t.Fatalf("write legacy shortcut_ocr config: %v", err)
+	}
+	leg := New()
+	leg.SetSettingsPath(legacyOCR)
+	if err := leg.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings(legacy shortcut_ocr) failed: %v", err)
+	}
+	if got := leg.OCRShortcut(); got != "Alt+O" {
+		t.Fatalf("migrated legacy shortcut_ocr = %q, want Alt+O", got)
+	}
+
+	// Legacy settings.json without shortcut_ocr / local_shortcuts keeps defaults
 	legacyCfg := filepath.Join(dir, "legacy_no_local_ocr.json")
 	if err := os.WriteFile(legacyCfg, []byte(`{"hotkey_area": "Alt+Q"}`), 0o644); err != nil {
 		t.Fatalf("write legacy config: %v", err)
@@ -575,21 +601,35 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 		t.Fatalf("legacy migration got shortcut=%q autoCopy=%v, want %q / false", d.OCRShortcut(), d.OCRAutoCopy(), DefaultShortcutOCR)
 	}
 
-	// 3. Headless Settings & Help sheet UI test
+	// 3. Headless Settings 2-tab + F1 / ? shortcut jump UI test
 	ed := NewEditorState(d)
-	ed.OpenSettings()
 	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
 	})
-	if err := tt.Click("修改选区识字快捷键"); err != nil {
-		t.Fatalf("click 修改选区识字快捷键 failed: %v", err)
+	// Clicking bottom-right "?" button opens Settings directly on Shortcuts tab
+	if err := tt.Click("快捷键"); err != nil {
+		t.Fatalf("click bottom-right 快捷键 button failed: %v", err)
 	}
-	if !ed.RecordingLocalOCR() {
-		t.Fatalf("expected RecordingLocalOCR() == true after clicking recorder")
+	if !ed.SettingsOnShortcutsTab() {
+		t.Fatalf("expected clicking ? button to open Settings on Shortcuts tab")
+	}
+	if err := tt.Click("修改提取文字快捷键"); err != nil {
+		t.Fatalf("click 修改提取文字快捷键 failed: %v", err)
+	}
+	if ed.RecordingLocalAction() != LocalActionOCR {
+		t.Fatalf("expected RecordingLocalAction() == LocalActionOCR, got %q", ed.RecordingLocalAction())
 	}
 	tt.Key(0, ui.KeyF)
 	if got := d.OCRShortcut(); got != "F" {
 		t.Fatalf("after recording solo F, OCRShortcut() = %q, want F", got)
+	}
+
+	// Switch to 常规 tab and toggle 识别后自动复制
+	if err := tt.Click("常规"); err != nil {
+		t.Fatalf("click 常规 tab failed: %v", err)
+	}
+	if ed.SettingsOnShortcutsTab() {
+		t.Fatalf("expected Settings to be on General tab")
 	}
 	if err := tt.Click("识别后自动复制"); err != nil {
 		t.Fatalf("click 识别后自动复制 switch failed: %v", err)
@@ -598,22 +638,27 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 		t.Fatalf("expected OCRAutoCopy() == true after toggling switch")
 	}
 
-	// Close Settings and open Help sheet (F1) to verify dynamic shortcut display
-	tt.Key(0, ui.KeyEscape)
+	// F1 switches directly back to Shortcuts tab, clear & reset local defaults
 	tt.Key(0, ui.KeyF1)
-	if !tt.HasText("原地提取文字 (OCR)") || !tt.HasText("F") {
-		t.Fatalf("expected Help sheet to show custom OCR shortcut F, got texts: %q", tt.Texts())
+	if !ed.SettingsOnShortcutsTab() {
+		t.Fatalf("expected F1 to jump back to Shortcuts tab")
 	}
-
-	// Reopen Settings and clear local OCR shortcut via clear button
-	tt.Key(0, ui.KeyEscape)
-	ed.OpenSettings()
-	tt.Frame()
-	if err := tt.Click("取消选区识字快捷键"); err != nil {
-		t.Fatalf("click 取消选区识字快捷键 failed: %v", err)
+	if err := tt.Click("取消提取文字快捷键"); err != nil {
+		t.Fatalf("click 取消提取文字快捷键 failed: %v", err)
 	}
 	if got := d.OCRShortcut(); got != "" {
 		t.Fatalf("after clearing, OCRShortcut() = %q, want empty", got)
+	}
+	if err := tt.Click("恢复选区默认"); err != nil {
+		t.Fatalf("click 恢复选区默认 failed: %v", err)
+	}
+	if got := d.OCRShortcut(); got != DefaultLocalOCR {
+		t.Fatalf("after 恢复选区默认, OCRShortcut() = %q, want %q", got, DefaultLocalOCR)
+	}
+	// Second F1 toggles Settings closed
+	tt.Key(0, ui.KeyF1)
+	if ed.SettingsOpen() {
+		t.Fatalf("expected second F1 to close Settings sheet")
 	}
 }
 
@@ -650,5 +695,32 @@ func TestSettingsSwitchHoverClippedToRoundedGroupCard(t *testing.T) {
 	}
 	if cornerAfter != cornerBefore {
 		t.Fatalf("switch hover highlight bled outside rounded settingsGroupCard corner (%d,%d): before=%+v after=%+v", cornerX, cornerY, cornerBefore, cornerAfter)
+	}
+}
+
+func TestSettingsTabSwitchKeepsHeaderYStable(t *testing.T) {
+	a := New()
+	ed := NewEditorState(a)
+	ed.OpenSettings()
+	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
+	})
+
+	genTab, ok := tt.Find("常规")
+	if !ok {
+		t.Fatalf("expected 常规 tab in Settings header")
+	}
+	yGeneral := genTab.Y
+
+	if err := tt.Click("快捷键"); err != nil {
+		t.Fatalf("click 快捷键 tab failed: %v", err)
+	}
+	tt.Frame()
+	genTabAfter, ok := tt.Find("常规")
+	if !ok {
+		t.Fatalf("expected 常规 tab after switching to Shortcuts")
+	}
+	if diff := genTabAfter.Y - yGeneral; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("Settings tab header jumped vertically on tab switch: general Y=%.2f shortcuts Y=%.2f (delta=%.2f)", yGeneral, genTabAfter.Y, diff)
 	}
 }

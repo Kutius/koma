@@ -234,7 +234,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 				e.liveOCRSkipAutoCopy = c.Modifiers()&ui.Alt != 0
 				e.toggleLiveOCR()
 			}
-			if appleIconBtn(c, tk, icons.Pin, "贴图", "贴图到桌面 (Ctrl+T)", false) {
+			if appleIconBtn(c, tk, icons.Pin, "贴图", FormatHotkeyTooltip("贴图到桌面", e.app.LocalShortcut(LocalActionPin)), false) {
 				e.pinComposite()
 			}
 			if appleIconBtn(c, tk, icons.Save, "保存", "保存 (Ctrl+S)", false) {
@@ -523,12 +523,13 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 						return
 					}
 					subTheme := subBarTheme{
-						inks:        tk.inks,
-						textPrimary: tk.textPrimary,
-						textSec:     tk.textSecondary,
-						hoverFill:   tk.hoverFill,
-						hairline:    tk.hairline,
-						scopePrefix: "studio",
+						inks:           tk.inks,
+						textPrimary:    tk.textPrimary,
+						textSec:        tk.textSecondary,
+						hoverFill:      tk.hoverFill,
+						hairline:       tk.hairline,
+						scopePrefix:    "studio",
+						smartRedactAcc: e.app.LocalShortcut(LocalActionSmartRedact),
 						chip: func(c *ui.Context, label string, active bool, scope string) bool {
 							return appleSubChipScoped(c, tk, label, active, scope)
 						},
@@ -780,11 +781,12 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 	if availUpdate != "" {
 		settingsTip = fmt.Sprintf("设置 · 发现新版本 v%s (Ctrl+,)", availUpdate)
 	}
+	settingsGeneralActive := e.settingsOpen && e.settingsTab == settingsTabGeneral
 	settingsBtn := ui.Box(c.Key("settings-toggle-btn")).Size(24, 24).Center().Radius(12).
 		Role(ui.RoleButton).Label("设置").
 		Cursor(ui.CursorPointer).Tooltip(settingsTip)
 	sCol := tk.textSecondary
-	if e.settingsOpen {
+	if settingsGeneralActive {
 		settingsBtn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
 		sCol = tk.inks.Accent
 	} else if settingsBtn.Hovered() {
@@ -793,7 +795,7 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 	}
 	settingsBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
 	glasswork.ApplyLiquidButton(settingsBtn, glasswork.CompactButtonOpts())
-	sGlyph := icons.Settings.For(e.settingsOpen || settingsBtn.Hovered() || settingsBtn.Pressed())
+	sGlyph := icons.Settings.For(settingsGeneralActive || settingsBtn.Hovered() || settingsBtn.Pressed())
 	settingsBtn.Children(func() {
 		ui.Icon(c, sGlyph).Size(15, 15).TextColor(sCol).ContentTransition(glasswork.ContentIcon)
 		if availUpdate != "" && !e.settingsOpen {
@@ -802,14 +804,37 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 		}
 	})
 	if settingsBtn.Clicked() {
-		if e.settingsOpen {
+		if settingsGeneralActive {
 			e.CloseSettings()
 		} else {
-			e.OpenSettings()
+			e.OpenSettingsTab(settingsTabGeneral)
 		}
 	}
-	if appleMiniBtn(c, tk, icons.Help, "快捷键说明 (F1)") {
-		e.helpOpen = !e.helpOpen
+
+	shortcutsActive := e.settingsOpen && e.settingsTab == settingsTabShortcuts
+	helpBtn := ui.Box(c.Key("shortcuts-toggle-btn")).Size(24, 24).Center().Radius(12).
+		Role(ui.RoleButton).Label("快捷键").
+		Cursor(ui.CursorPointer).Tooltip("快捷键 (F1)")
+	hCol := tk.textSecondary
+	if shortcutsActive {
+		helpBtn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
+		hCol = tk.inks.Accent
+	} else if helpBtn.Hovered() {
+		helpBtn.Background(tk.hoverFill)
+		hCol = tk.textPrimary
+	}
+	helpBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+	glasswork.ApplyLiquidButton(helpBtn, glasswork.CompactButtonOpts())
+	hGlyph := icons.Help.For(shortcutsActive || helpBtn.Hovered() || helpBtn.Pressed())
+	helpBtn.Children(func() {
+		ui.Icon(c, hGlyph).Size(15, 15).TextColor(hCol).ContentTransition(glasswork.ContentIcon)
+	})
+	if helpBtn.Clicked() {
+		if shortcutsActive {
+			e.CloseSettings()
+		} else {
+			e.OpenSettingsTab(settingsTabShortcuts)
+		}
 	}
 }
 

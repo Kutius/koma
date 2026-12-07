@@ -70,8 +70,8 @@ type EditorState struct {
 	lastMeasY   int
 
 	historyOpen            bool
-	helpOpen               bool
 	settingsOpen           bool
+	settingsTab            settingsTab
 	openAtLoginToggle      bool
 	autoCheckUpdatesToggle bool
 	quickSaveToggle        bool
@@ -91,10 +91,10 @@ type EditorState struct {
 	ocrAutoCopyToggle       bool
 	redactKeywordsInput     string
 	recordingHotkey         HotkeyAction
-	recordingLocalOCR       bool
+	recordingLocalAction    LocalAction
 	settingsErr             string
 	hotkeyRecHandles        []ui.Handle
-	localOCRRecHandle       ui.Handle
+	localRecHandles         []ui.Handle
 	toastMsg                string
 	toastUntil             time.Time
 	brandBmp               *ui.Bitmap
@@ -111,6 +111,7 @@ func NewEditorState(a *App) *EditorState {
 		lastMeasX:        -1,
 		lastMeasY:        -1,
 		hotkeyRecHandles: make([]ui.Handle, len(hotkeyOrder)),
+		localRecHandles:  make([]ui.Handle, len(localActionOrder)),
 		brandBmp:         brandBmp,
 	}
 	e.annotSession = newAnnotSession(36, e.pushUndo, func() { e.rasterDirty = true })
@@ -765,9 +766,6 @@ func (e *EditorState) View(c *ui.Context) {
 		}
 	})
 
-	if e.helpOpen {
-		e.renderHelpSheet(c, tk)
-	}
 	if e.settingsOpen {
 		e.renderSettingsSheet(c, tk)
 	}
@@ -799,7 +797,7 @@ func (e *EditorState) View(c *ui.Context) {
 
 func (e *EditorState) handleShortcuts(c *ui.Context) {
 	// While recording a shortcut, let the focused recorder receive every keystroke.
-	if e.recordingHotkey != "" || e.recordingLocalOCR {
+	if e.recordingHotkey != "" || e.recordingLocalAction != "" {
 		return
 	}
 	// While a Settings Liquid Glass Select popup is open, let it handle Escape / Arrow / Enter keys
@@ -808,10 +806,18 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		return
 	}
 	if c.Shortcut(ui.Ctrl, ui.KeyComma) {
-		if e.settingsOpen {
+		if e.settingsOpen && e.settingsTab == settingsTabGeneral {
 			e.CloseSettings()
 		} else {
-			e.OpenSettings()
+			e.OpenSettingsTab(settingsTabGeneral)
+		}
+		return
+	}
+	if c.Shortcut(0, ui.KeyF1) {
+		if e.settingsOpen && e.settingsTab == settingsTabShortcuts {
+			e.CloseSettings()
+		} else {
+			e.OpenSettingsTab(settingsTabShortcuts)
 		}
 		return
 	}
@@ -826,10 +832,6 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		}
 		if e.settingsOpen {
 			e.CloseSettings()
-			return
-		}
-		if e.helpOpen {
-			e.helpOpen = false
 			return
 		}
 		if e.historyOpen {
@@ -847,12 +849,10 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		return
 	}
 
-	if e.baseImg != nil && e.app != nil && !c.FocusTakesText() {
-		if mods, key, ok := e.app.OCRShortcutBinding(); ok && c.Shortcut(mods, key) {
-			e.liveOCRSkipAutoCopy = false
-			e.toggleLiveOCR()
-			return
-		}
+	if e.baseImg != nil && !c.FocusTakesText() && e.app.MatchLocalShortcut(c, LocalActionOCR) {
+		e.liveOCRSkipAutoCopy = false
+		e.toggleLiveOCR()
+		return
 	}
 	if e.liveOCR.Active && !c.FocusTakesText() {
 		if c.Shortcut(ui.Ctrl, ui.KeyA) && !e.liveOCR.Loading {
@@ -880,7 +880,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		e.app.OpenImageFromDisk()
 		return
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyT) || c.Shortcut(ui.Ctrl, ui.KeyP) {
+	if !c.FocusTakesText() && (e.app.MatchLocalShortcut(c, LocalActionPin) || (e.app.LocalShortcut(LocalActionPin) == DefaultLocalPin && c.Shortcut(ui.Ctrl, ui.KeyP))) {
 		e.pinComposite()
 		return
 	}
@@ -898,10 +898,6 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 	}
 	if c.Shortcut(ui.Ctrl, ui.Key1) && e.baseImg != nil {
 		e.resetZoomActual()
-		return
-	}
-	if c.Shortcut(0, ui.KeyF1) {
-		e.helpOpen = !e.helpOpen
 		return
 	}
 
@@ -943,7 +939,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		e.stepActiveSize(e.tool, 1)
 		return
 	}
-	if c.Shortcut(ui.Shift, ui.KeyX) {
+	if e.app.MatchLocalShortcut(c, LocalActionSmartRedact) {
 		e.commitTextEdit()
 		e.triggerSmartRedact()
 		return

@@ -117,9 +117,9 @@ type App struct {
 	// Optional test hooks (nil in production)
 	clipboardWriteHook func(string)
 
-	// Global hotkey accelerators ("" means disabled) and in-app OCR shortcut
-	hotkeys     map[HotkeyAction]string
-	shortcutOCR string
+	// Global hotkey accelerators ("" means disabled) and in-app action shortcuts
+	hotkeys        map[HotkeyAction]string
+	localShortcuts map[LocalAction]string
 }
 
 // New creates and initializes a Koma application state.
@@ -128,6 +128,10 @@ func New() *App {
 	for _, m := range hotkeyOrder {
 		hotkeys[m.Action] = m.Default
 	}
+	localShortcuts := make(map[LocalAction]string, len(localActionOrder))
+	for _, m := range localActionOrder {
+		localShortcuts[m.Action] = m.Default
+	}
 	a := &App{
 		themeMode:          ThemeModeSystem,
 		autoCheckUpdates:   true,
@@ -135,7 +139,7 @@ func New() *App {
 		windowCaptureStyle: WindowCaptureRounded,
 		ocrEngine:          ocr.EngineSystem,
 		hotkeys:            hotkeys,
-		shortcutOCR:        DefaultShortcutOCR,
+		localShortcuts:     localShortcuts,
 		thumbSem:           make(chan struct{}, 2),
 	}
 	a.ppocr = ocr.NewPPOCREngine("")

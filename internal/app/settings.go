@@ -26,6 +26,18 @@ const (
 	HotkeyPin   HotkeyAction = "pin"
 )
 
+// LocalAction identifies one of Koma's configurable in-app shortcuts (overlay & Studio).
+type LocalAction string
+
+const (
+	LocalActionOCR         LocalAction = "ocr"
+	LocalActionPin         LocalAction = "pin"
+	LocalActionLongCapture LocalAction = "long_capture"
+	LocalActionEditStudio  LocalAction = "edit_studio"
+	LocalActionSmartRedact LocalAction = "smart_redact"
+	LocalActionWindowStyle LocalAction = "window_style"
+)
+
 // Default global shortcut accelerators.
 const (
 	DefaultHotkeyArea  = "Ctrl+Shift+A"
@@ -35,8 +47,15 @@ const (
 	DefaultHotkeyDelay = "Ctrl+Shift+D"
 	DefaultHotkeyPin   = "Ctrl+Shift+P"
 
-	// Default in-app shortcut for Live Text OCR in the capture overlay and Studio.
-	DefaultShortcutOCR = "Shift+C"
+	// Default in-app action shortcuts.
+	DefaultLocalOCR         = "Shift+C"
+	DefaultLocalPin         = "Ctrl+T"
+	DefaultLocalLongCapture = "L"
+	DefaultLocalEditStudio  = "E"
+	DefaultLocalSmartRedact = "Shift+X"
+	DefaultLocalWindowStyle = "W"
+
+	DefaultShortcutOCR = DefaultLocalOCR
 )
 
 // Supported export image formats for quick save and default save dialog filter.
@@ -101,6 +120,39 @@ var hotkeyOrder = []hotkeyMeta{
 	{HotkeyPin, "贴图剪贴板", DefaultHotkeyPin},
 }
 
+type localActionMeta struct {
+	Action  LocalAction
+	Label   string
+	Default string
+}
+
+var localActionOrder = []localActionMeta{
+	{LocalActionOCR, "提取文字", DefaultLocalOCR},
+	{LocalActionPin, "贴图到桌面", DefaultLocalPin},
+	{LocalActionLongCapture, "长截图", DefaultLocalLongCapture},
+	{LocalActionEditStudio, "转入工作台", DefaultLocalEditStudio},
+	{LocalActionSmartRedact, "智能打码", DefaultLocalSmartRedact},
+	{LocalActionWindowStyle, "窗口圆角样式", DefaultLocalWindowStyle},
+}
+
+func localActionLabel(action LocalAction) string {
+	for _, m := range localActionOrder {
+		if m.Action == action {
+			return m.Label
+		}
+	}
+	return string(action)
+}
+
+func localActionDefault(action LocalAction) string {
+	for _, m := range localActionOrder {
+		if m.Action == action {
+			return m.Default
+		}
+	}
+	return ""
+}
+
 // persistedSettings uses pointer fields so an explicitly cleared ("") shortcut
 // is preserved across restarts rather than overwritten by defaults.
 type persistedSettings struct {
@@ -116,11 +168,12 @@ type persistedSettings struct {
 	SaveFormat         *string `json:"save_format,omitempty"`
 	QuickSave          *bool   `json:"quick_save,omitempty"`
 	PersistHistory     *bool   `json:"persist_history,omitempty"`
-	WindowCaptureStyle *string `json:"window_capture_style,omitempty"`
-	OCREngine          *string `json:"ocr_engine,omitempty"`
-	OCRAutoCopy        *bool   `json:"ocr_auto_copy,omitempty"`
-	ShortcutOCR        *string `json:"shortcut_ocr,omitempty"`
-	RedactKeywords     *string `json:"redact_keywords,omitempty"`
+	WindowCaptureStyle *string           `json:"window_capture_style,omitempty"`
+	OCREngine          *string           `json:"ocr_engine,omitempty"`
+	OCRAutoCopy        *bool             `json:"ocr_auto_copy,omitempty"`
+	ShortcutOCR        *string           `json:"shortcut_ocr,omitempty"` // legacy single-field fallback
+	LocalShortcuts     map[string]string `json:"local_shortcuts,omitempty"`
+	RedactKeywords     *string           `json:"redact_keywords,omitempty"`
 }
 
 // SetSettingsPath overrides where settings.json is stored (used by tests and startup).
@@ -228,12 +281,20 @@ func (a *App) LoadSettings() error {
 	if ps.OCRAutoCopy != nil {
 		a.ocrAutoCopy = *ps.OCRAutoCopy
 	}
-	if ps.ShortcutOCR != nil {
-		raw := strings.TrimSpace(*ps.ShortcutOCR)
+	applyLocal := func(action LocalAction, raw string) {
+		raw = strings.TrimSpace(raw)
 		if raw == "" {
-			a.shortcutOCR = ""
+			a.localShortcuts[action] = ""
 		} else if _, _, canonical, ok := parseAcceleratorCanonical(raw); ok {
-			a.shortcutOCR = canonical
+			a.localShortcuts[action] = canonical
+		}
+	}
+	if ps.ShortcutOCR != nil {
+		applyLocal(LocalActionOCR, *ps.ShortcutOCR)
+	}
+	for _, m := range localActionOrder {
+		if raw, exists := ps.LocalShortcuts[string(m.Action)]; exists {
+			applyLocal(m.Action, raw)
 		}
 	}
 	if ps.RedactKeywords != nil {
@@ -256,8 +317,17 @@ func (a *App) SaveSettings() error {
 	winCapStyle := string(normalizeWindowCaptureStyle(string(a.windowCaptureStyle)))
 	ocrEng := string(ocr.NormalizeEngine(string(a.ocrEngine)))
 	ocrAutoCopy := a.ocrAutoCopy
-	shortcutOCR := a.shortcutOCR
 	redactKw := a.redactKeywords
+	var localOverrides map[string]string
+	for _, m := range localActionOrder {
+		val := a.localShortcuts[m.Action]
+		if !strings.EqualFold(val, m.Default) {
+			if localOverrides == nil {
+				localOverrides = make(map[string]string)
+			}
+			localOverrides[string(m.Action)] = val
+		}
+	}
 	ps := persistedSettings{
 		ThemeMode:          &themeMode,
 		DarkMode:           &dark,
@@ -268,7 +338,7 @@ func (a *App) SaveSettings() error {
 		WindowCaptureStyle: &winCapStyle,
 		OCREngine:          &ocrEng,
 		OCRAutoCopy:        &ocrAutoCopy,
-		ShortcutOCR:        &shortcutOCR,
+		LocalShortcuts:     localOverrides,
 		RedactKeywords:     &redactKw,
 	}
 	for _, m := range hotkeyOrder {
@@ -380,16 +450,19 @@ func (a *App) SetOCRAutoCopy(on bool) {
 	_ = a.SaveSettings()
 }
 
-// OCRShortcut returns the configured in-app OCR shortcut accelerator ("" if disabled).
-func (a *App) OCRShortcut() string {
+// LocalShortcut returns the configured in-app shortcut accelerator for action ("" if disabled).
+func (a *App) LocalShortcut(action LocalAction) string {
+	if a == nil {
+		return localActionDefault(action)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.shortcutOCR
+	return a.localShortcuts[action]
 }
 
-// OCRShortcutBinding returns the parsed modifier and key for the in-app OCR shortcut.
-func (a *App) OCRShortcutBinding() (ui.Modifiers, ui.Key, bool) {
-	acc := a.OCRShortcut()
+// LocalShortcutBinding returns the parsed modifier and key for an in-app action.
+func (a *App) LocalShortcutBinding(action LocalAction) (ui.Modifiers, ui.Key, bool) {
+	acc := a.LocalShortcut(action)
 	if acc == "" {
 		return 0, ui.KeyUnknown, false
 	}
@@ -397,16 +470,25 @@ func (a *App) OCRShortcutBinding() (ui.Modifiers, ui.Key, bool) {
 	return mods, key, ok
 }
 
-// SetOCRShortcut updates or clears (acc == "") the in-app OCR shortcut used in the
-// capture overlay and Studio, validating against built-in and global shortcut conflicts.
-func (a *App) SetOCRShortcut(acc string) error {
+// MatchLocalShortcut reports whether the configured shortcut for action fired on c.
+func (a *App) MatchLocalShortcut(c *ui.Context, action LocalAction) bool {
+	if a == nil {
+		return false
+	}
+	mods, key, ok := a.LocalShortcutBinding(action)
+	return ok && c.Shortcut(mods, key)
+}
+
+// SetLocalShortcut updates or clears (acc == "") one in-app action shortcut,
+// validating against fixed system/tool bindings, other local actions, and global hotkeys.
+func (a *App) SetLocalShortcut(action LocalAction, acc string) error {
 	acc = strings.TrimSpace(acc)
 
 	var canonical string
 	if acc != "" {
 		mods, key, canon, ok := parseAcceleratorCanonical(acc)
 		if !ok {
-			return fmt.Errorf("不支持将该按键设为选区识字快捷键")
+			return fmt.Errorf("不支持将该按键设为「%s」快捷键", localActionLabel(action))
 		}
 		if owner := localShortcutConflict(mods, key); owner != "" {
 			return fmt.Errorf("快捷键 %s 已被「%s」占用", FormatHotkeyDisplay(canon), owner)
@@ -416,17 +498,23 @@ func (a *App) SetOCRShortcut(acc string) error {
 
 	a.mu.Lock()
 	if canonical != "" {
+		for _, m := range localActionOrder {
+			if m.Action != action && strings.EqualFold(a.localShortcuts[m.Action], canonical) {
+				a.mu.Unlock()
+				return fmt.Errorf("快捷键 %s 已被「%s」使用", FormatHotkeyDisplay(canonical), m.Label)
+			}
+		}
 		for _, m := range hotkeyOrder {
 			if strings.EqualFold(a.hotkeys[m.Action], canonical) {
 				a.mu.Unlock()
-				if m.Action == HotkeyOCR {
+				if m.Action == HotkeyOCR && action == LocalActionOCR {
 					return fmt.Errorf("快捷键 %s 已设为全局「文字识别」，截屏时可直接按下触发", FormatHotkeyDisplay(canonical))
 				}
 				return fmt.Errorf("快捷键 %s 已被全局「%s」使用", FormatHotkeyDisplay(canonical), m.Label)
 			}
 		}
 	}
-	a.shortcutOCR = canonical
+	a.localShortcuts[action] = canonical
 	wasPaused := a.hotkeysPaused
 	a.mu.Unlock()
 
@@ -435,6 +523,51 @@ func (a *App) SetOCRShortcut(acc string) error {
 	}
 	_ = a.SaveSettings()
 	return nil
+}
+
+// ResetDefaultLocalShortcuts restores all configurable in-app action shortcuts to defaults.
+func (a *App) ResetDefaultLocalShortcuts() error {
+	a.mu.Lock()
+	var skipped []string
+	for _, m := range localActionOrder {
+		conflict := false
+		for _, gm := range hotkeyOrder {
+			if strings.EqualFold(a.hotkeys[gm.Action], m.Default) {
+				conflict = true
+				skipped = append(skipped, fmt.Sprintf("%s (%s)", m.Label, FormatHotkeyDisplay(m.Default)))
+				break
+			}
+		}
+		if !conflict {
+			a.localShortcuts[m.Action] = m.Default
+		}
+	}
+	wasPaused := a.hotkeysPaused
+	a.mu.Unlock()
+
+	if wasPaused {
+		a.ResumeGlobalShortcuts()
+	}
+	_ = a.SaveSettings()
+	if len(skipped) > 0 {
+		return fmt.Errorf("部分默认快捷键与全局热键冲突：%s", strings.Join(skipped, "、"))
+	}
+	return nil
+}
+
+// OCRShortcut returns the configured in-app OCR shortcut accelerator ("" if disabled).
+func (a *App) OCRShortcut() string {
+	return a.LocalShortcut(LocalActionOCR)
+}
+
+// OCRShortcutBinding returns the parsed modifier and key for the in-app OCR shortcut.
+func (a *App) OCRShortcutBinding() (ui.Modifiers, ui.Key, bool) {
+	return a.LocalShortcutBinding(LocalActionOCR)
+}
+
+// SetOCRShortcut updates or clears (acc == "") the in-app OCR shortcut.
+func (a *App) SetOCRShortcut(acc string) error {
+	return a.SetLocalShortcut(LocalActionOCR, acc)
 }
 
 // writeClipboardText writes text to the OS clipboard (or test hook when configured).
@@ -797,9 +930,11 @@ func (a *App) SetHotkey(action HotkeyAction, acc string) error {
 				return fmt.Errorf("快捷键 %s 已被「%s」使用", FormatHotkeyDisplay(acc), m.Label)
 			}
 		}
-		if a.shortcutOCR != "" && strings.EqualFold(a.shortcutOCR, acc) {
-			a.mu.Unlock()
-			return fmt.Errorf("快捷键 %s 已被「选区识字」使用", FormatHotkeyDisplay(acc))
+		for _, m := range localActionOrder {
+			if cur := a.localShortcuts[m.Action]; cur != "" && strings.EqualFold(cur, acc) {
+				a.mu.Unlock()
+				return fmt.Errorf("快捷键 %s 已被「%s」使用", FormatHotkeyDisplay(acc), m.Label)
+			}
 		}
 	}
 	oldAcc := a.hotkeys[action]
@@ -844,8 +979,10 @@ func (a *App) ResetDefaultHotkeys() error {
 	a.mu.Lock()
 	for _, m := range hotkeyOrder {
 		a.hotkeys[m.Action] = m.Default
-		if a.shortcutOCR != "" && strings.EqualFold(a.shortcutOCR, m.Default) {
-			a.shortcutOCR = DefaultShortcutOCR
+		for _, lm := range localActionOrder {
+			if cur := a.localShortcuts[lm.Action]; cur != "" && strings.EqualFold(cur, m.Default) {
+				a.localShortcuts[lm.Action] = lm.Default
+			}
 		}
 	}
 	a.hotkeysPaused = false
@@ -1117,12 +1254,6 @@ func localShortcutConflict(mods ui.Modifiers, key ui.Key) string {
 			return "序号工具"
 		case ui.KeyM:
 			return "测距工具"
-		case ui.KeyE:
-			return "工作台编辑"
-		case ui.KeyL:
-			return "长截图 / 直线工具"
-		case ui.KeyW:
-			return "窗口圆角样式"
 		case ui.KeyV:
 			return "选择工具"
 		case ui.KeyS:
@@ -1138,8 +1269,6 @@ func localShortcutConflict(mods ui.Modifiers, key ui.Key) string {
 			return "切换吸附层级"
 		case ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown:
 			return "大步微调"
-		case ui.KeyX:
-			return "智能打码"
 		case ui.KeyS:
 			return "保存 HDR 原图"
 		}
@@ -1162,8 +1291,6 @@ func localShortcutConflict(mods ui.Modifiers, key ui.Key) string {
 			return "重做"
 		case ui.KeyA:
 			return "全选文字"
-		case ui.KeyT, ui.KeyP:
-			return "贴图到桌面"
 		case ui.KeyO:
 			return "打开图片"
 		case ui.KeyComma:

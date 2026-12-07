@@ -105,7 +105,7 @@ func (p *overlayPane) renderCleanWindowCornerChip(c *ui.Context, viewW, viewH fl
 		AlignItems(ui.Center).
 		Role(ui.RoleButton).Label("切换窗口样式").
 		Cursor(ui.CursorPointer).
-		Tooltip("点击切换：圆角 / 圆角+投影 / 直角 (W)")
+		Tooltip(FormatHotkeyTooltip("点击切换：圆角 / 圆角+投影 / 直角", p.sessionApp().LocalShortcut(LocalActionWindowStyle)))
 	if chip.Hovered() {
 		chip.Border(1, glasswork.KindDark.Inks().Accent.Alpha(0.75))
 	}
@@ -183,27 +183,22 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 
 		glassSep(c, inks)
 
-		if glassToolBtn(c, inks, icons.LongCapture, "长截图", "滚动长截图 (L)", false, false) {
+		appRef := p.sessionApp()
+		if glassToolBtn(c, inks, icons.LongCapture, "长截图", FormatHotkeyTooltip("滚动长截图", appRef.LocalShortcut(LocalActionLongCapture)), false, false) {
 			p.commitLongCapture(viewW, viewH)
 		}
-		ocrShortcut := ""
-		ocrAutoCopy := false
-		if app := p.sessionApp(); app != nil {
-			ocrShortcut = app.OCRShortcut()
-			ocrAutoCopy = app.OCRAutoCopy()
-		}
-		ocrTip := FormatHotkeyTooltip("提取文字", ocrShortcut)
-		if ocrAutoCopy {
+		ocrTip := FormatHotkeyTooltip("提取文字", appRef.LocalShortcut(LocalActionOCR))
+		if appRef != nil && appRef.OCRAutoCopy() {
 			ocrTip += " · 识别后自动复制（Alt+点击原位选字）"
 		}
 		if glassToolBtn(c, inks, icons.OCR, "提取文字", ocrTip, p.liveOCR.Active, false) {
 			p.liveOCRSkipAutoCopy = c.Modifiers()&ui.Alt != 0
 			p.toggleLiveOCR(viewW, viewH)
 		}
-		if glassToolBtn(c, inks, icons.Pin, "贴图", "贴图到桌面 (Ctrl+T)", false, false) {
+		if glassToolBtn(c, inks, icons.Pin, "贴图", FormatHotkeyTooltip("贴图到桌面", appRef.LocalShortcut(LocalActionPin)), false, false) {
 			p.commitPin(viewW, viewH)
 		}
-		if glassToolBtn(c, inks, icons.EditStudio, "编辑", "在工作台继续编辑 (E)", false, false) {
+		if glassToolBtn(c, inks, icons.EditStudio, "编辑", FormatHotkeyTooltip("在工作台继续编辑", appRef.LocalShortcut(LocalActionEditStudio)), false, false) {
 			p.commitEdit(viewW, viewH)
 		}
 		if glassToolBtn(c, inks, icons.Save, "保存", "保存 (Ctrl+S)", false, false) {
@@ -287,12 +282,13 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 				return
 			}
 			subTheme := subBarTheme{
-				inks:        inks,
-				textPrimary: inks.Primary,
-				textSec:     inks.Secondary,
-				hoverFill:   inks.Hover,
-				hairline:    inks.Hairline,
-				scopePrefix: "qq",
+				inks:           inks,
+				textPrimary:    inks.Primary,
+				textSec:        inks.Secondary,
+				hoverFill:      inks.Hover,
+				hairline:       inks.Hairline,
+				scopePrefix:    "qq",
+				smartRedactAcc: p.sessionApp().LocalShortcut(LocalActionSmartRedact),
 				chip: func(c *ui.Context, label string, active bool, scope string) bool {
 					return glassChipScoped(c, inks, label, active, scope)
 				},

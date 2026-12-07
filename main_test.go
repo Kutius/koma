@@ -492,30 +492,20 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 	if !ok || toastRect.Y < 40 || toastRect.Y > 120 {
 		t.Fatalf("expected floating toast near top (Y~64), got ok=%v rect=%+v", ok, toastRect)
 	}
-	// Record Alt+Q for 区域截图
-	if err := ttSettings.Click("修改区域截图快捷键"); err != nil {
-		t.Fatalf("click 修改区域截图快捷键 failed: %v", err)
+	// Verify software update controls inside Settings -> General tab
+	updateChecks := 0
+	a.SetTestUpdateState("", func() { updateChecks++ })
+	if err := ttSettings.Click("检查更新"); err != nil {
+		t.Fatalf("click 检查更新 failed: %v", err)
 	}
-	if ed.RecordingHotkey() != app.HotkeyArea {
-		t.Fatalf("expected RecordingHotkey == HotkeyArea, got %q", ed.RecordingHotkey())
-	}
-	ttSettings.Key(ui.Alt, ui.KeyQ)
-	if got := a.Hotkey(app.HotkeyArea); got != "Alt+Q" {
-		t.Fatalf("after recording Alt+Q, HotkeyArea = %q, want Alt+Q", got)
-	}
-	// Cancel 全屏截图 hotkey via one-click clear button
-	if err := ttSettings.Click("取消全屏截图快捷键"); err != nil {
-		t.Fatalf("click 取消全屏截图快捷键 failed: %v", err)
-	}
-	if got := a.Hotkey(app.HotkeyFull); got != "" {
-		t.Fatalf("after canceling 全屏截图 hotkey, got %q, want empty", got)
+	if updateChecks != 1 {
+		t.Fatalf("expected CheckForUpdates count = 1, got %d", updateChecks)
 	}
 	if dumpDir != "" {
-		// Capture preview while the confirmation Toast is floating above Settings
+		// Capture General tab preview (Light & Dark) + Liquid Glass Select open states
 		ttSettings.Advance(450 * time.Millisecond)
 		savePreview(t, dumpDir, "v3_07_settings_light.png", ttSettings.Image())
 
-		// Dump Settings with Liquid Glass Select open (both mid-stretch neck & settled open) in Light & Dark modes
 		_ = ttSettings.Click("选择外观")
 		ttSettings.Advance(45 * time.Millisecond)
 		savePreview(t, dumpDir, "v3_07b_settings_select_stretch_light.png", ttSettings.Image())
@@ -535,22 +525,46 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 		a.SetDarkMode(false)
 	}
 
-	// Reset defaults restores all shortcuts
+	// Switch to Shortcuts tab and record Alt+Q for 区域截图 + clear 全屏截图
+	if err := ttSettings.Click("快捷键"); err != nil {
+		t.Fatalf("click 快捷键 tab failed: %v", err)
+	}
+	if !ed.SettingsOnShortcutsTab() {
+		t.Fatalf("expected Settings to switch to Shortcuts tab")
+	}
+	if err := ttSettings.Click("修改区域截图快捷键"); err != nil {
+		t.Fatalf("click 修改区域截图快捷键 failed: %v", err)
+	}
+	if ed.RecordingHotkey() != app.HotkeyArea {
+		t.Fatalf("expected RecordingHotkey == HotkeyArea, got %q", ed.RecordingHotkey())
+	}
+	ttSettings.Key(ui.Alt, ui.KeyQ)
+	if got := a.Hotkey(app.HotkeyArea); got != "Alt+Q" {
+		t.Fatalf("after recording Alt+Q, HotkeyArea = %q, want Alt+Q", got)
+	}
+	// Cancel 全屏截图 hotkey via one-click clear button
+	if err := ttSettings.Click("取消全屏截图快捷键"); err != nil {
+		t.Fatalf("click 取消全屏截图快捷键 failed: %v", err)
+	}
+	if got := a.Hotkey(app.HotkeyFull); got != "" {
+		t.Fatalf("after canceling 全屏截图 hotkey, got %q, want empty", got)
+	}
+	if dumpDir != "" {
+		ttSettings.Advance(450 * time.Millisecond)
+		savePreview(t, dumpDir, "v3_07d_settings_shortcuts_light.png", ttSettings.Image())
+
+		a.SetDarkMode(true)
+		ttShortcutsDark := ui.NewTester(ed.View, 1220, 780)
+		savePreview(t, dumpDir, "v3_08c_settings_shortcuts_dark.png", ttShortcutsDark.Image())
+		a.SetDarkMode(false)
+	}
+
+	// Reset defaults restores all global shortcuts
 	if err := ttSettings.Click("恢复默认"); err != nil {
 		t.Fatalf("click 恢复默认 failed: %v", err)
 	}
 	if a.Hotkey(app.HotkeyArea) != app.DefaultHotkeyArea || a.Hotkey(app.HotkeyFull) != app.DefaultHotkeyFull {
 		t.Fatalf("expected default hotkeys after 恢复默认, got area=%q full=%q", a.Hotkey(app.HotkeyArea), a.Hotkey(app.HotkeyFull))
-	}
-
-	// Verify software update controls inside Settings sheet
-	updateChecks := 0
-	a.SetTestUpdateState("", func() { updateChecks++ })
-	if err := ttSettings.Click("检查更新"); err != nil {
-		t.Fatalf("click 检查更新 failed: %v", err)
-	}
-	if updateChecks != 1 {
-		t.Fatalf("expected CheckForUpdates count = 1, got %d", updateChecks)
 	}
 	ed.CloseSettings()
 

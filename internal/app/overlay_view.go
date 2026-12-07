@@ -209,12 +209,11 @@ func (p *overlayPane) view(c *ui.Context) {
 			}
 		}
 	} else if p.hasSelection {
-		if app := p.sessionApp(); app != nil {
-			if mods, key, ok := app.OCRShortcutBinding(); ok && c.Shortcut(mods, key) && !c.FocusTakesText() {
-				p.liveOCRSkipAutoCopy = false
-				p.toggleLiveOCR(viewW, viewH)
-				return
-			}
+		app := p.sessionApp()
+		if !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionOCR) {
+			p.liveOCRSkipAutoCopy = false
+			p.toggleLiveOCR(viewW, viewH)
+			return
 		}
 		if p.liveOCR.Active && !c.FocusTakesText() {
 			if c.Shortcut(ui.Ctrl, ui.KeyA) && !p.liveOCR.Loading {
@@ -238,7 +237,7 @@ func (p *overlayPane) view(c *ui.Context) {
 			p.commitSave(viewW, viewH)
 			return
 		}
-		if (c.Shortcut(ui.Ctrl, ui.KeyT) || c.Shortcut(ui.Ctrl, ui.KeyP)) && !c.FocusTakesText() {
+		if !c.FocusTakesText() && (app.MatchLocalShortcut(c, LocalActionPin) || (app.LocalShortcut(LocalActionPin) == DefaultLocalPin && c.Shortcut(ui.Ctrl, ui.KeyP))) {
 			p.commitPin(viewW, viewH)
 			return
 		}
@@ -246,11 +245,11 @@ func (p *overlayPane) view(c *ui.Context) {
 			p.commitSaveHDR(viewW, viewH)
 			return
 		}
-		if c.Shortcut(0, ui.KeyE) && !c.FocusTakesText() {
+		if !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionEditStudio) {
 			p.commitEdit(viewW, viewH)
 			return
 		}
-		if c.Shortcut(0, ui.KeyL) && !c.FocusTakesText() {
+		if !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionLongCapture) {
 			p.commitLongCapture(viewW, viewH)
 			return
 		}
@@ -260,10 +259,10 @@ func (p *overlayPane) view(c *ui.Context) {
 		if (c.Shortcut(ui.Ctrl, ui.KeyY) || c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyZ)) && !c.FocusTakesText() {
 			p.redo()
 		}
-		if c.Shortcut(ui.Shift, ui.KeyX) && !c.FocusTakesText() {
+		if !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionSmartRedact) {
 			p.triggerSmartRedact(viewW, viewH)
 		}
-		if c.Shortcut(0, ui.KeyW) && !c.FocusTakesText() {
+		if !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionWindowStyle) {
 			p.cycleCleanWindowMode()
 		}
 		if !c.FocusTakesText() {

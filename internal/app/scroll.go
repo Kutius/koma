@@ -944,7 +944,7 @@ func (s *scrollSession) handleCommonShortcuts(c *ui.Context) bool {
 		s.finishCopy()
 		return true
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyT) || c.Shortcut(ui.Ctrl, ui.KeyP) {
+	if s.app.MatchLocalShortcut(c, LocalActionPin) || (s.app.LocalShortcut(LocalActionPin) == DefaultLocalPin && c.Shortcut(ui.Ctrl, ui.KeyP)) {
 		s.finishPin()
 		return true
 	}
@@ -1251,7 +1251,7 @@ func (s *scrollSession) renderControlBar(c *ui.Context, isAuto bool) {
 		if glassToolBtn(c, inks, icons.Pen, "编辑", "在工作台编辑长截图", false, false) {
 			s.finishEdit()
 		}
-		if glassToolBtn(c, inks, icons.Pin, "贴图", "贴图到桌面 (Ctrl+T)", false, false) {
+		if glassToolBtn(c, inks, icons.Pin, "贴图", FormatHotkeyTooltip("贴图到桌面", s.app.LocalShortcut(LocalActionPin)), false, false) {
 			s.finishPin()
 		}
 		if glassToolBtn(c, inks, icons.Save, "保存", "保存长截图", false, false) {

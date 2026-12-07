@@ -109,7 +109,7 @@ func TestScrollBarWindowHoverTooltipNoFlicker(t *testing.T) {
 			}{
 				{"重置", "重置长截图"},
 				{"编辑", "在工作台编辑长截图"},
-				{"贴图", "贴图到桌面 (Ctrl+T)"},
+				{"贴图", FormatHotkeyTooltip("贴图到桌面", DefaultLocalPin)},
 				{"完成", "完成并复制到剪贴板"},
 			}
 			for _, tgt := range targets {

@@ -657,11 +657,12 @@ type subBarTheme struct {
 	inks        glasswork.InkColors
 	textPrimary ui.Color
 	textSec     ui.Color
-	hoverFill   ui.Color
-	hairline    ui.Color
-	scopePrefix string
-	chip        func(c *ui.Context, label string, active bool, scope string) bool
-	sep         func(c *ui.Context)
+	hoverFill      ui.Color
+	hairline       ui.Color
+	scopePrefix    string
+	smartRedactAcc string
+	chip           func(c *ui.Context, label string, active bool, scope string) bool
+	sep            func(c *ui.Context)
 }
 
 func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
@@ -765,7 +766,7 @@ func (s *annotSession) renderMosaicControls(c *ui.Context, th subBarTheme, slide
 		Height(26).Padding(0, 10, 0, 8).Gap(5).Radius(13).
 		AlignItems(ui.Center).Shrink(0).
 		Role(ui.RoleButton).Label("智能打码").
-		Cursor(ui.CursorPointer).Tooltip("离线识别并打码敏感信息 (Shift+X)")
+		Cursor(ui.CursorPointer).Tooltip(FormatHotkeyTooltip("离线识别并打码敏感信息", th.smartRedactAcc))
 	sFg := th.inks.Accent
 	if busy {
 		smartBtn.Background(th.inks.AccentFill).Border(1, th.inks.AccentBorder).Opacity(0.75)
