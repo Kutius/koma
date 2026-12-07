@@ -30,14 +30,6 @@ func displayNearestPoint(displays []mygo.Display, p mygo.Point) mygo.Display {
 	if len(displays) == 0 {
 		return mygo.Display{}
 	}
-	for _, d := range displays {
-		b := displayBounds(d)
-		if b.Width > 0 && b.Height > 0 &&
-			p.X >= b.X && p.X < b.X+b.Width &&
-			p.Y >= b.Y && p.Y < b.Y+b.Height {
-			return d
-		}
-	}
 	best := displays[0]
 	bestDist := math.Inf(1)
 	found := false
@@ -57,10 +49,11 @@ func displayNearestPoint(displays []mygo.Display, p mygo.Point) mygo.Display {
 		} else if p.Y >= b.Y+b.Height {
 			dy = float64(p.Y - (b.Y + b.Height - 1))
 		}
+		if dx == 0 && dy == 0 {
+			return d
+		}
 		if dist := dx*dx + dy*dy; !found || dist < bestDist {
-			best = d
-			bestDist = dist
-			found = true
+			best, bestDist, found = d, dist, true
 		}
 	}
 	if found {
@@ -77,14 +70,7 @@ func displayNearestPoint(displays []mygo.Display, p mygo.Point) mygo.Display {
 // activeDisplay returns the display currently containing the mouse cursor,
 // falling back to the primary display if the screen subsystem is unavailable.
 func activeDisplay() mygo.Display {
-	if !mygo.App.IsReady() {
-		return mygo.Display{}
-	}
-	displays := mygo.Screen.Displays()
-	if len(displays) == 0 {
-		return mygo.Screen.PrimaryDisplay()
-	}
-	return displayNearestPoint(displays, mygo.Screen.CursorScreenPoint())
+	return displayForPoint(0, 0, false)
 }
 
 // displayForPoint returns the display matching explicit screen DIP coordinates
@@ -97,66 +83,59 @@ func displayForPoint(x, y int, hasPos bool) mygo.Display {
 	if len(displays) == 0 {
 		return mygo.Screen.PrimaryDisplay()
 	}
-	if hasPos {
-		return displayNearestPoint(displays, mygo.Point{X: x, Y: y})
+	pt := mygo.Point{X: x, Y: y}
+	if !hasPos {
+		pt = mygo.Screen.CursorScreenPoint()
 	}
-	return displayNearestPoint(displays, mygo.Screen.CursorScreenPoint())
+	return displayNearestPoint(displays, pt)
 }
 
 func clampIntBetween(v, lo, hi int) int {
 	if lo > hi {
 		return lo
 	}
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
+	return min(max(v, lo), hi)
+}
+
+func clampInWork(work mygo.Rectangle, x, y, winW, winH, marginX, marginY int) (int, int) {
+	maxX := work.X + max(0, work.Width-winW)
+	maxY := work.Y + max(0, work.Height-winH)
+	return clampIntBetween(x, work.X+marginX, maxX-marginX),
+		clampIntBetween(y, work.Y+marginY, maxY-marginY)
 }
 
 // toastHUDPosition places the bottom-center toast pill inside work, safely
 // handling negative secondary-monitor origins and narrow portrait screens.
-func toastHUDPosition(work mygo.Rectangle, winW, winH int) (x, y int) {
+func toastHUDPosition(work mygo.Rectangle, winW, winH int) (int, int) {
 	if work.Width <= 0 || work.Height <= 0 {
 		return 16, 24
 	}
-	maxX := work.X + max(0, work.Width-winW)
-	maxY := work.Y + max(0, work.Height-winH)
-	marginX := min(16, max(0, (work.Width-winW)/2))
-	marginY := min(16, max(0, (work.Height-winH)/2))
-	x = clampIntBetween(work.X+(work.Width-winW)/2, work.X+marginX, maxX-marginX)
-	y = clampIntBetween(work.Y+work.Height-winH-28, work.Y+marginY, maxY-marginY)
-	return x, y
+	mx := min(16, max(0, (work.Width-winW)/2))
+	my := min(16, max(0, (work.Height-winH)/2))
+	return clampInWork(work, work.X+(work.Width-winW)/2, work.Y+work.Height-winH-28, winW, winH, mx, my)
 }
 
 // delayHUDPosition places the delayed-capture countdown capsule in the
 // top-right corner of work on the active monitor.
-func delayHUDPosition(work mygo.Rectangle, winW, winH int) (x, y int) {
+func delayHUDPosition(work mygo.Rectangle, winW, winH int) (int, int) {
 	if work.Width <= 0 || work.Height <= 0 {
 		return 24, 24
 	}
 	maxX := work.X + max(0, work.Width-winW)
 	maxY := work.Y + max(0, work.Height-winH)
-	marginX := min(16, max(0, work.Width-winW))
-	marginY := min(16, max(0, work.Height-winH))
-	x = clampIntBetween(work.X+work.Width-winW-24, work.X+marginX, maxX)
-	y = clampIntBetween(work.Y+24, work.Y+marginY, maxY)
-	return x, y
+	mx := min(16, max(0, work.Width-winW))
+	my := min(16, max(0, work.Height-winH))
+	return clampIntBetween(work.X+work.Width-winW-24, work.X+mx, maxX),
+		clampIntBetween(work.Y+24, work.Y+my, maxY)
 }
 
 // centeredWindowPosition centers a floating window inside work on the target
 // display and clamps it so its top-left corner always stays reachable.
-func centeredWindowPosition(work mygo.Rectangle, winW, winH int) (x, y int) {
+func centeredWindowPosition(work mygo.Rectangle, winW, winH int) (int, int) {
 	if work.Width <= 0 || work.Height <= 0 {
 		return 24, 24
 	}
-	maxX := work.X + max(0, work.Width-winW)
-	maxY := work.Y + max(0, work.Height-winH)
-	x = clampIntBetween(work.X+(work.Width-winW)/2, work.X, maxX)
-	y = clampIntBetween(work.Y+(work.Height-winH)/2, work.Y, maxY)
-	return x, y
+	return clampInWork(work, work.X+(work.Width-winW)/2, work.Y+(work.Height-winH)/2, winW, winH, 0, 0)
 }
 
 type pinPlacement struct {

@@ -166,18 +166,21 @@ func ComputeQRPillLayout(x0, y0, x1, y1, viewW, viewH, pillW float32, leftBadgeR
 	return px, insideY
 }
 
+func (p *overlayPane) finishQRToast(msg string) {
+	if p.session != nil {
+		if p.session.app != nil {
+			p.session.app.NotifyToast(msg)
+		}
+		p.session.closeAll()
+	}
+}
+
 func (p *overlayPane) copyQRResult() {
 	if !p.qrFound || p.qrResult.Text == "" {
 		return
 	}
-	text := p.qrResult.Text
-	mygo.Clipboard.WriteText(text)
-	if p.session != nil && p.session.app != nil {
-		p.session.app.NotifyToast("已复制二维码内容")
-	}
-	if p.session != nil {
-		p.session.closeAll()
-	}
+	mygo.Clipboard.WriteText(p.qrResult.Text)
+	p.finishQRToast("已复制二维码内容")
 }
 
 func (p *overlayPane) openQRURL() {
@@ -187,15 +190,10 @@ func (p *overlayPane) openQRURL() {
 	u := p.qrResult.URL
 	if err := mygo.Shell.OpenExternal(u); err != nil {
 		mygo.Clipboard.WriteText(u)
-		if p.session != nil && p.session.app != nil {
-			p.session.app.NotifyToast("打开链接失败，已复制链接")
-		}
-	} else if p.session != nil && p.session.app != nil {
-		p.session.app.NotifyToast("已打开二维码链接")
+		p.finishQRToast("打开链接失败，已复制链接")
+		return
 	}
-	if p.session != nil {
-		p.session.closeAll()
-	}
+	p.finishQRToast("已打开二维码链接")
 }
 
 func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
@@ -258,20 +256,24 @@ func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
 
 		ui.Box(c).Size(1, 14).Background(inks.Hairline).Margin(0, 2, 0, 2).Shrink(0)
 
-		if p.qrResult.IsURL() {
-			openBtn := ui.Row(c.Key("qq-qr-open")).
+		ctaPill := func(key, label, tip, text string, ic *ui.SVG, onClick func()) {
+			btn := ui.Row(c.Key(key)).
 				Height(24).Padding(0, 9, 0, 8).Gap(4).AlignItems(ui.Center).
 				Radius(12).Material(glasswork.Tinted(inks.CTABg)).
-				Role(ui.RoleButton).Label("打开链接").
-				Cursor(ui.CursorPointer).Tooltip("在浏览器打开二维码链接").Shrink(0)
-			glasswork.ApplyLiquidButton(openBtn, glasswork.CompactButtonOpts())
-			openBtn.Children(func() {
-				ui.Icon(c, icons.ExternalLink.Active).Size(12.5, 12.5).TextColor(inks.CTAFg)
-				ui.Text(c, "打开").FontSize(11.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine()
+				Role(ui.RoleButton).Label(label).
+				Cursor(ui.CursorPointer).Tooltip(tip).Shrink(0)
+			glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
+			btn.Children(func() {
+				ui.Icon(c, ic).Size(12.5, 12.5).TextColor(inks.CTAFg)
+				ui.Text(c, text).FontSize(11.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine()
 			})
-			if openBtn.Clicked() {
-				p.openQRURL()
+			if btn.Clicked() {
+				onClick()
 			}
+		}
+
+		if p.qrResult.IsURL() {
+			ctaPill("qq-qr-open", "打开链接", "在浏览器打开二维码链接", "打开", icons.ExternalLink.Active, p.openQRURL)
 
 			copyBtn := ui.Box(c.Key("qq-qr-copy")).
 				Size(24, 24).Center().Radius(12).
@@ -291,19 +293,7 @@ func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
 				p.copyQRResult()
 			}
 		} else {
-			copyBtn := ui.Row(c.Key("qq-qr-copy")).
-				Height(24).Padding(0, 9, 0, 8).Gap(4).AlignItems(ui.Center).
-				Radius(12).Material(glasswork.Tinted(inks.CTABg)).
-				Role(ui.RoleButton).Label("复制二维码").
-				Cursor(ui.CursorPointer).Tooltip("复制二维码文本").Shrink(0)
-			glasswork.ApplyLiquidButton(copyBtn, glasswork.CompactButtonOpts())
-			copyBtn.Children(func() {
-				ui.Icon(c, icons.Copy.Active).Size(12.5, 12.5).TextColor(inks.CTAFg)
-				ui.Text(c, "复制").FontSize(11.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine()
-			})
-			if copyBtn.Clicked() {
-				p.copyQRResult()
-			}
+			ctaPill("qq-qr-copy", "复制二维码", "复制二维码文本", "复制", icons.Copy.Active, p.copyQRResult)
 		}
 	})
 

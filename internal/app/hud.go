@@ -12,20 +12,70 @@ import (
 	"koma/internal/icons"
 )
 
-// globalToastHUD manages a transient, non-activating, click-through Liquid Glass
-// toast window shown when Studio is closed to the tray so actions like color
-// picking, copying, quick-saving, and OCR always give crisp visual feedback.
-type globalToastHUD struct {
+type hudBase struct {
 	mu       sync.Mutex
 	app      *App
 	win      *mygo.Window
 	lastRect mygo.Rectangle
-	msg      string
-	timer    *time.Timer
+}
+
+func (b *hudBase) attach(nw *mygo.Window, rect mygo.Rectangle, onClosed func()) {
+	nw.SetContentProtection(true)
+	nw.OnClosed(func() {
+		b.mu.Lock()
+		if b.win == nw {
+			b.win = nil
+		}
+		if onClosed != nil {
+			onClosed()
+		}
+		b.mu.Unlock()
+		reclaimMemoryAsync()
+		b.app.scheduleTrayTrim()
+	})
+	b.mu.Lock()
+	b.win = nw
+	b.lastRect = rect
+	b.mu.Unlock()
+	nw.ShowInactive()
+}
+
+func (b *hudBase) closeWith(cleanup func()) {
+	b.mu.Lock()
+	w := b.win
+	b.win = nil
+	if cleanup != nil {
+		cleanup()
+	}
+	b.mu.Unlock()
+	if w != nil {
+		w.Close()
+	}
+}
+
+func (b *hudBase) Active() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.win != nil
+}
+
+// globalToastHUD manages a transient, non-activating, click-through Liquid Glass
+// toast window shown when Studio is closed to the tray.
+type globalToastHUD struct {
+	hudBase
+	msg   string
+	timer *time.Timer
 }
 
 func newGlobalToastHUD(a *App) *globalToastHUD {
-	return &globalToastHUD{app: a}
+	return &globalToastHUD{hudBase: hudBase{app: a}}
+}
+
+func (h *globalToastHUD) stopTimerLocked() {
+	if h.timer != nil {
+		h.timer.Stop()
+		h.timer = nil
+	}
 }
 
 func (h *globalToastHUD) Show(msg string) {
@@ -37,21 +87,14 @@ func (h *globalToastHUD) Show(msg string) {
 		winH    = 68
 		showDur = 2100 * time.Millisecond
 	)
-
-	work := displayWorkArea(activeDisplay())
-	x, y := toastHUDPosition(work, winW, winH)
+	x, y := toastHUDPosition(displayWorkArea(activeDisplay()), winW, winH)
 	targetRect := mygo.Rectangle{X: x, Y: y, Width: winW, Height: winH}
 
 	h.mu.Lock()
 	h.msg = msg
-	w := h.win
-	prevRect := h.lastRect
-	if h.timer != nil {
-		h.timer.Stop()
-	}
-	h.timer = time.AfterFunc(showDur, func() {
-		h.Close()
-	})
+	w, prevRect := h.win, h.lastRect
+	h.stopTimerLocked()
+	h.timer = time.AfterFunc(showDur, h.Close)
 	h.mu.Unlock()
 
 	if w != nil {
@@ -84,46 +127,11 @@ func (h *globalToastHUD) Show(msg string) {
 		Hidden:            true,
 		Content:           ui.View(h.view),
 	})
-	nw.SetContentProtection(true)
-	nw.OnClosed(func() {
-		h.mu.Lock()
-		if h.win == nw {
-			h.win = nil
-		}
-		if h.timer != nil {
-			h.timer.Stop()
-			h.timer = nil
-		}
-		h.mu.Unlock()
-		reclaimMemoryAsync()
-		h.app.scheduleTrayTrim()
-	})
-
-	h.mu.Lock()
-	h.win = nw
-	h.lastRect = targetRect
-	h.mu.Unlock()
-	nw.ShowInactive()
+	h.attach(nw, targetRect, h.stopTimerLocked)
 }
 
 func (h *globalToastHUD) Close() {
-	h.mu.Lock()
-	w := h.win
-	h.win = nil
-	if h.timer != nil {
-		h.timer.Stop()
-		h.timer = nil
-	}
-	h.mu.Unlock()
-	if w != nil {
-		w.Close()
-	}
-}
-
-func (h *globalToastHUD) Active() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.win != nil
+	h.closeWith(h.stopTimerLocked)
 }
 
 func (h *globalToastHUD) view(c *ui.Context) {
@@ -140,47 +148,40 @@ func (h *globalToastHUD) view(c *ui.Context) {
 	msg := h.msg
 	h.mu.Unlock()
 
-	surf := glasswork.Pill(glasswork.KindDark)
-	fg := ui.Hex("#F5F5F7")
+	kind, fg := glasswork.KindDark, ui.Hex("#F5F5F7")
 	if !dark {
-		surf = glasswork.Pill(glasswork.KindLight)
-		fg = ui.Hex("#1D1D1F")
+		kind, fg = glasswork.KindLight, ui.Hex("#1D1D1F")
 	}
 
 	ui.Box(c).Fill().Center().Padding(8).Children(func() {
-		pill := ui.Row(c.Key("global-toast-pill")).
+		ui.Row(c.Key("global-toast-pill")).
 			Height(40).Padding(0, 17, 0, 14).Gap(8).
-			Radius(20).Material(surf).AlignItems(ui.Center).
-			Transition(glasswork.ToolbarAppearTransition(8))
-		pill.Children(func() {
-			ui.Icon(c, icons.Check.Active).Size(15.5, 15.5).TextColor(ui.Hex("#34C759")).Shrink(0)
-			ui.Text(c, msg).FontSize(12.5).FontWeight(600).TextColor(fg).SingleLine()
-		})
+			Radius(20).Material(glasswork.Pill(kind)).AlignItems(ui.Center).
+			Transition(glasswork.ToolbarAppearTransition(8)).
+			Children(func() {
+				ui.Icon(c, icons.Check.Active).Size(15.5, 15.5).TextColor(ui.Hex("#34C759")).Shrink(0)
+				ui.Text(c, msg).FontSize(12.5).FontWeight(600).TextColor(fg).SingleLine()
+			})
 	})
 }
 
 // delayCountdownHUD displays a compact floating Liquid Glass countdown capsule
 // on screen during delayed capture even when Studio is closed in the tray.
 type delayCountdownHUD struct {
-	mu       sync.Mutex
-	app      *App
-	win      *mygo.Window
+	hudBase
 	seconds  int
 	onCancel func()
 }
 
 func newDelayCountdownHUD(a *App) *delayCountdownHUD {
-	return &delayCountdownHUD{app: a}
+	return &delayCountdownHUD{hudBase: hudBase{app: a}}
 }
 
 func (d *delayCountdownHUD) Show(seconds int, onCancel func()) {
 	if !mygo.App.IsReady() {
 		return
 	}
-	const (
-		winW = 196
-		winH = 66
-	)
+	const winW, winH = 196, 66
 	d.mu.Lock()
 	d.seconds = seconds
 	d.onCancel = onCancel
@@ -192,9 +193,7 @@ func (d *delayCountdownHUD) Show(seconds int, onCancel func()) {
 		return
 	}
 
-	work := displayWorkArea(activeDisplay())
-	x, y := delayHUDPosition(work, winW, winH)
-
+	x, y := delayHUDPosition(displayWorkArea(activeDisplay()), winW, winH)
 	nw := mygo.NewWindow(mygo.WindowOptions{
 		Title:         "Koma 延时截屏",
 		X:             x,
@@ -211,51 +210,28 @@ func (d *delayCountdownHUD) Show(seconds int, onCancel func()) {
 		Hidden:        true,
 		Content:       ui.View(d.view),
 	})
-	nw.SetContentProtection(true)
-	nw.OnClosed(func() {
-		d.mu.Lock()
-		if d.win == nw {
-			d.win = nil
-		}
-		d.mu.Unlock()
-		reclaimMemoryAsync()
-		d.app.scheduleTrayTrim()
-	})
-
-	d.mu.Lock()
-	d.win = nw
-	d.mu.Unlock()
-	nw.ShowInactive()
+	d.attach(nw, mygo.Rectangle{X: x, Y: y, Width: winW, Height: winH}, nil)
 }
 
 func (d *delayCountdownHUD) Close() {
-	d.mu.Lock()
-	w := d.win
-	d.win = nil
-	d.mu.Unlock()
-	if w != nil {
-		w.Close()
-	}
+	d.closeWith(nil)
 }
 
 func (d *delayCountdownHUD) view(c *ui.Context) {
 	c.SetTheme(ui.DarkTheme())
 	c.Root().Background(ui.Transparent)
 
+	d.mu.Lock()
+	sec := d.seconds
+	cancel := d.onCancel
+	d.mu.Unlock()
+
 	if c.Shortcut(0, ui.KeyEscape) {
-		d.mu.Lock()
-		cancel := d.onCancel
-		d.mu.Unlock()
 		if cancel != nil {
 			cancel()
 		}
 		return
 	}
-
-	d.mu.Lock()
-	sec := d.seconds
-	cancel := d.onCancel
-	d.mu.Unlock()
 
 	ui.Box(c).Fill().Center().Padding(8).Children(func() {
 		pill := ui.Row(c.Key("delay-hud-pill")).
