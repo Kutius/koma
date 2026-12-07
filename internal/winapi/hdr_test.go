@@ -401,6 +401,41 @@ func TestSelectMonitorCaptureBlackFrameFallbacks(t *testing.T) {
 	}
 }
 
+func TestCopyBGRAToRGBAImageParallel(t *testing.T) {
+	const w, h = 640, 480
+	src := make([]byte, w*h*4)
+	for y := range h {
+		for x := range w {
+			off := (y*w + x) * 4
+			src[off+0] = byte((x * 3) & 0xFF)       // B
+			src[off+1] = byte((y * 5) & 0xFF)       // G
+			src[off+2] = byte(((x + y) * 7) & 0xFF) // R
+			src[off+3] = byte((x ^ y) & 0xFF)       // A (must become 255)
+		}
+	}
+	dst := make([]byte, len(src))
+	copyBGRAToRGBAImage(dst, src, w, h)
+	for y := range h {
+		for x := range w {
+			off := (y*w + x) * 4
+			if dst[off+0] != src[off+2] || dst[off+1] != src[off+1] || dst[off+2] != src[off+0] || dst[off+3] != 255 {
+				t.Fatalf("pixel (%d,%d) mismatch: got (%d,%d,%d,%d), want (%d,%d,%d,255)",
+					x, y, dst[off+0], dst[off+1], dst[off+2], dst[off+3], src[off+2], src[off+1], src[off+0])
+			}
+		}
+	}
+}
+
+func BenchmarkCopyBGRAToRGBAImage_1440p(b *testing.B) {
+	const w, h = 2560, 1440
+	src := make([]byte, w*h*4)
+	dst := make([]byte, w*h*4)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		copyBGRAToRGBAImage(dst, src, w, h)
+	}
+}
+
 func BenchmarkToneMapHDRToSDR_4K(b *testing.B) {
 	frame := makeSyntheticHDRFrame(3840, 2160, 240.0, func(x, y int) (float32, float32, float32) {
 		v := float32((x+y)&0xFF) / 255.0 * 6.0 // mixed SDR + 480-nit HDR highlights

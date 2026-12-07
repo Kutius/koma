@@ -391,6 +391,77 @@ func TestPreSelectionLoupeShiftFormatHint(t *testing.T) {
 	}
 }
 
+func TestOverlayInitialCursorSeedRendersSnapBoxOnFirstFrame(t *testing.T) {
+	a := New()
+	mon := winapi.Monitor{
+		Handle:     0x3001,
+		DeviceName: `\\.\DISPLAY1`,
+		Bounds:     image.Rect(0, 0, 1200, 800),
+		DPI:        144,
+		Scale:      1.5,
+		Primary:    true,
+	}
+	disp := mygo.Display{
+		ID:          int64(mon.Handle),
+		Label:       mon.DeviceName,
+		Bounds:      mygo.Rectangle{X: 0, Y: 0, Width: 800, Height: 533},
+		ScaleFactor: 1.5,
+		Primary:     true,
+	}
+	win := winapi.WindowInfo{
+		Handle:       0x7777,
+		Title:        "Koma Studio",
+		Bounds:       image.Rect(150, 90, 1050, 690), // DIP: (100,60)-(700,460)
+		CornerRadius: 8,
+	}
+	capImg := solidTestRGBA(1200, 800, color.RGBA{R: 230, G: 235, B: 242, A: 255})
+	sess := &overlaySession{
+		app:     a,
+		windows: []winapi.WindowInfo{win},
+	}
+	pane := newOverlayPane(sess, disp, winapi.MonitorCapture{Monitor: mon, Image: capImg}, []winapi.WindowInfo{win})
+	sess.panes = []*overlayPane{pane}
+	sess.hoverPane = pane
+
+	// Seed cursor inside the window BEFORE Frame 0 is ever built (no PointerMove yet).
+	pane.seedInitialCursorFromScreen(mygo.Point{X: 300, Y: 200}, image.Pt(450, 300), true)
+
+	tt := ui.NewTesterWith(pane.view, disp.Bounds.Width, disp.Bounds.Height, ui.TesterOptions{
+		Preferences: ui.Preferences{
+			ReduceMotion:       true,
+			ReduceTransparency: true,
+		},
+	})
+
+	// Frame 0 must preserve the seeded snap target even though root.Hovered() is false before WM_MOUSEMOVE.
+	if !pane.mouseInside || !pane.seededHover {
+		t.Fatalf("expected seeded hover active on Frame 0, got mouseInside=%v seededHover=%v", pane.mouseInside, pane.seededHover)
+	}
+	target, ok := pane.activeSnapTarget()
+	if !ok || !target.isWindow || target.title != "Koma Studio" {
+		t.Fatalf("expected Frame 0 snap target 'Koma Studio', got ok=%v target=%+v", ok, target)
+	}
+
+	// Verify rendered Frame 0 already cuts out the bright window interior vs veiled background.
+	frame0 := tt.Image()
+	inside := frame0.RGBAAt(250, 200)
+	outside := frame0.RGBAAt(20, 20)
+	if int(inside.R)-int(outside.R) < 40 {
+		t.Fatalf("expected Frame 0 to render bright window cutout vs veiled backdrop: inside=%v outside=%v", inside, outside)
+	}
+
+	// First real pointer move clears seededHover and normal pointer leave still clears hover state.
+	tt.Move(250, 200)
+	if pane.seededHover {
+		t.Fatalf("expected real pointer move to clear seededHover")
+	}
+	tt.Move(-20, -20)
+	tt.Frame()
+	if pane.mouseInside || pane.hoveredWinIdx != -1 {
+		t.Fatalf("expected pointer leave to clear hover after seededHover cleared, got mouseInside=%v hoveredWinIdx=%d", pane.mouseInside, pane.hoveredWinIdx)
+	}
+}
+
 func BenchmarkRefreshSnapStackWindowMode(b *testing.B) {
 	a := New()
 	mon := winapi.Monitor{

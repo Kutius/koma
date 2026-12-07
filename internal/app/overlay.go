@@ -86,6 +86,7 @@ type overlayPane struct {
 
 	mouseX, mouseY float32
 	mouseInside    bool
+	seededHover    bool
 	snapEnabled    bool
 	rulerMode      bool
 
@@ -345,8 +346,9 @@ func (p *overlayPane) invalidateWin() {
 }
 
 func (p *overlayPane) clearHoverState() bool {
-	changed := p.mouseInside || p.hoveredWinIdx >= 0 || len(p.snapStack) > 0 || p.hadSnapTarget || p.lastMeasure.Valid
+	changed := p.mouseInside || p.seededHover || p.hoveredWinIdx >= 0 || len(p.snapStack) > 0 || p.hadSnapTarget || p.lastMeasure.Valid
 	p.mouseInside = false
+	p.seededHover = false
 	p.hoveredWinIdx = -1
 	p.snapStack = nil
 	p.snapLevel = 0
@@ -357,6 +359,49 @@ func (p *overlayPane) clearHoverState() bool {
 	p.lastMeasurePxX = -1
 	p.lastMeasurePxY = -1
 	return changed
+}
+
+func (p *overlayPane) seedInitialCursorFromScreen(cur mygo.Point, physPt image.Point, hasPhys bool) {
+	if p == nil {
+		return
+	}
+	viewW := float32(p.display.Bounds.Width)
+	viewH := float32(p.display.Bounds.Height)
+	if (viewW <= 0 || viewH <= 0) && p.capture.Image != nil {
+		scale := float32(p.display.ScaleFactor)
+		if scale <= 0 {
+			scale = 1
+		}
+		viewW = float32(p.capture.Image.Bounds().Dx()) / scale
+		viewH = float32(p.capture.Image.Bounds().Dy()) / scale
+	}
+	if viewW <= 0 || viewH <= 0 {
+		return
+	}
+	monB := p.capture.Monitor.Bounds
+	var lx, ly float32
+	if hasPhys && !monB.Empty() && physPt.In(monB) {
+		lx = float32(physPt.X-monB.Min.X) * viewW / float32(monB.Dx())
+		ly = float32(physPt.Y-monB.Min.Y) * viewH / float32(monB.Dy())
+	} else {
+		lx = float32(cur.X - p.display.Bounds.X)
+		ly = float32(cur.Y - p.display.Bounds.Y)
+	}
+	p.seedInitialCursor(lx, ly, viewW, viewH)
+}
+
+func (p *overlayPane) seedInitialCursor(localX, localY, viewW, viewH float32) {
+	if p == nil || viewW <= 0 || viewH <= 0 {
+		return
+	}
+	p.mouseX = clamp32(localX, 0, viewW)
+	p.mouseY = clamp32(localY, 0, viewH)
+	p.mouseInside = true
+	p.seededHover = true
+	p.lastViewW, p.lastViewH = viewW, viewH
+	if p.snapEnabled {
+		p.refreshSnapStack(p.mouseX, p.mouseY, viewW, viewH)
+	}
 }
 
 func (p *overlayPane) releaseBuffers() {
@@ -417,15 +462,44 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 		if hideEditorFirst && wasEditorVisible {
 			sleepMs(180)
 		}
-		captures, err := winapi.CaptureAllMonitors()
-		if err != nil || len(captures) == 0 {
+
+		// Run monitor pixel capture, top-level window enumeration, and display/cursor
+		// discovery concurrently so window snapping metadata adds zero serial latency.
+		var (
+			captures []winapi.MonitorCapture
+			capErr   error
+			winList  []winapi.WindowInfo
+			displays []mygo.Display
+			cur      mygo.Point
+			physPt   image.Point
+			hasPhys  bool
+			wg       sync.WaitGroup
+		)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			captures, capErr = winapi.CaptureAllMonitors()
+		}()
+		go func() {
+			defer wg.Done()
+			winList = winapi.ListVisibleWindows()
+		}()
+		go func() {
+			defer wg.Done()
+			displays = mygo.Screen.Displays()
+			cur = mygo.Screen.CursorScreenPoint()
+			if px, py, ok := winapi.GetCursorPosPx(); ok {
+				physPt, hasPhys = image.Pt(px, py), true
+			}
+		}()
+		wg.Wait()
+
+		if capErr != nil || len(captures) == 0 {
 			if hideEditorFirst && wasEditorVisible {
 				a.ShowEditor()
 			}
 			return
 		}
-		winList := winapi.ListVisibleWindows()
-		displays := mygo.Screen.Displays()
 
 		session := &overlaySession{
 			app:         a,
@@ -442,8 +516,16 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 			session.panes = append(session.panes, pane)
 		}
 
-		for _, pane := range session.panes {
-			p := pane
+		// Pre-seed the active monitor's cursor & snap target BEFORE creating its window
+		// so Frame 0 already renders the snapped selection frame and pixel loupe without
+		// waiting for a follow-up WM_MOUSEMOVE, and open the active monitor first.
+		active := nearestOverlayPane(session.panes, cur)
+		if active != nil {
+			session.hoverPane = active
+			active.seedInitialCursorFromScreen(cur, physPt, hasPhys)
+		}
+
+		openPane := func(p *overlayPane) {
 			w := mygo.NewWindow(mygo.WindowOptions{
 				Title:         "Koma Capture",
 				X:             p.display.Bounds.X,
@@ -464,12 +546,17 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 			})
 		}
 
-		cur := mygo.Screen.CursorScreenPoint()
-		if active := nearestOverlayPane(session.panes, cur); active != nil {
-			session.hoverPane = active
+		if active != nil {
+			openPane(active)
 			if active.win != nil {
 				active.win.Focus()
 			}
+		}
+		for _, pane := range session.panes {
+			if pane == active {
+				continue
+			}
+			openPane(pane)
 		}
 	}()
 }

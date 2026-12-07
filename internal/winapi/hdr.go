@@ -219,12 +219,30 @@ func reusePackedRGBA(dst *image.RGBA, w, h int) *image.RGBA {
 }
 
 func copyBGRAToRGBA(dst, src []byte) {
-	for i := 0; i < len(dst); i += 4 {
-		dst[i+0] = src[i+2]
-		dst[i+1] = src[i+1]
-		dst[i+2] = src[i+0]
+	n := min(len(dst), len(src)) &^ 3
+	if n == 0 {
+		return
+	}
+	dst = dst[:n:n]
+	src = src[:n:n]
+	for i := 0; i < n; i += 4 {
+		b, g, r := src[i+0], src[i+1], src[i+2]
+		dst[i+0] = r
+		dst[i+1] = g
+		dst[i+2] = b
 		dst[i+3] = 255
 	}
+}
+
+func copyBGRAToRGBAImage(dst, src []byte, w, h int) {
+	rowBytes := w * 4
+	if rowBytes <= 0 || h <= 0 || len(dst) < rowBytes*h || len(src) < rowBytes*h {
+		return
+	}
+	parallelRows(w*h, h, func(yStart, yEnd int) {
+		off0, off1 := yStart*rowBytes, yEnd*rowBytes
+		copyBGRAToRGBA(dst[off0:off1], src[off0:off1])
+	})
 }
 
 // selectMonitorCapture orchestrates HDR/SDR capture with automatic black-frame cross-fallback.

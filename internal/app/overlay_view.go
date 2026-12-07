@@ -378,7 +378,7 @@ func (p *overlayPane) view(c *ui.Context) {
 	// inside the root container! That way clicking ANY button on the QQ toolbar is
 	// never intercepted or reset by `surface.HandleInput` on pointer-down!
 	root := ui.Box(c.Key("overlay-root")).Fill()
-	if !root.Hovered() && p.mouseInside && p.dragMode == dragNone && !p.drawing && !p.movingAnn && !p.textEditing {
+	if !root.Hovered() && !p.seededHover && p.mouseInside && p.dragMode == dragNone && !p.drawing && !p.movingAnn && !p.textEditing {
 		p.clearHoverState()
 	}
 	root.Children(func() {
@@ -436,6 +436,7 @@ func (p *overlayPane) view(c *ui.Context) {
 				return false
 
 			case ui.InputPointerMove:
+				p.seededHover = false
 				p.mouseX, p.mouseY = ev.X, ev.Y
 				if p.session != nil && p.session.otherSelectionPane(p) != nil {
 					p.clearHoverState()
@@ -542,6 +543,7 @@ func (p *overlayPane) view(c *ui.Context) {
 				return true
 
 			case ui.InputPointerDown:
+				p.seededHover = false
 				if ev.Button == 1 {
 					if p.textEditing {
 						p.cancelTextEdit()

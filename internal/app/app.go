@@ -193,16 +193,10 @@ func (a *App) Run() error {
 		mygo.Theme.OnUpdated(func() {
 			a.RefreshSystemTheme()
 		})
-		// When launched silently at Windows login, stay tray-only without creating a
-		// window or initializing the Direct3D 11 device until the user opens Studio.
-		if !mygo.App.WasOpenedAtLogin() {
-			a.openEditorWindow()
-		} else {
-			a.mu.Lock()
-			a.editorHidden = true
-			a.mu.Unlock()
-			a.scheduleTrayTrim()
-		}
+		// Open Studio (hidden when launched silently at Windows login) so MyGo's
+		// shared D3D11 device, shaders, and DirectWrite fonts stay warm while Koma
+		// rests in the system tray for instant hotkeys and instant Studio reopen.
+		a.openEditorWindow(mygo.App.WasOpenedAtLogin())
 	})
 
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
@@ -305,17 +299,21 @@ func (a *App) setupGlobalShortcuts() {
 	a.reregisterAllGlobalShortcuts()
 }
 
-func (a *App) openEditorWindow() *mygo.Window {
+func (a *App) openEditorWindow(startHidden bool) *mygo.Window {
 	a.mu.Lock()
 	if a.editorWin != nil {
 		w := a.editorWin
-		a.editorHidden = false
+		if !startHidden {
+			a.editorHidden = false
+		}
 		a.mu.Unlock()
 		return w
 	}
 	a.mu.Unlock()
 
-	a.editor.RestoreFromTray()
+	if !startHidden {
+		a.editor.RestoreFromTray()
+	}
 
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:          "Koma",
@@ -323,6 +321,7 @@ func (a *App) openEditorWindow() *mygo.Window {
 		Height:         780,
 		MinWidth:       920,
 		MinHeight:      580,
+		Hidden:         startHidden,
 		TitleBarStyle:  mygo.TitleBarHidden,
 		TitleBarHeight: 44,
 		StateKey:       "koma-studio-v1",
@@ -330,14 +329,37 @@ func (a *App) openEditorWindow() *mygo.Window {
 	})
 	a.mu.Lock()
 	a.editorWin = w
-	a.editorHidden = false
+	a.editorHidden = startHidden
 	a.mu.Unlock()
 
 	a.SyncWindowTheme()
+	if startHidden {
+		w.OnReadyToShow(func() {
+			a.scheduleTrayTrim()
+		})
+	}
 
-	// Allow the Studio window to truly close instead of staying hidden with a live
-	// D3D11 swap chain and shared GPU device; OnWindowAllClosed keeps Koma alive
-	// in the system tray, and ensureEditorWindow recreates Studio on demand.
+	// Hide Studio to the system tray on close instead of destroying it, keeping
+	// MyGo's shared D3D11 device warm for instant hotkeys while ParkForTray()
+	// releases uncompressed editor bitmaps, raster caches, and undo snapshots.
+	w.OnClose(func(e *mygo.CloseEvent) {
+		a.mu.Lock()
+		quitting := a.quitting
+		hasTray := a.tray != nil
+		isCurrent := a.editorWin == w
+		a.mu.Unlock()
+		if !quitting && hasTray && isCurrent {
+			e.PreventDefault()
+			w.Hide()
+			a.mu.Lock()
+			a.editorHidden = true
+			a.mu.Unlock()
+			a.editor.ParkForTray()
+			reclaimMemoryAsync()
+			a.scheduleTrayTrim()
+		}
+	})
+
 	w.OnClosed(func() {
 		a.mu.Lock()
 		isCurrent := a.editorWin == w
@@ -366,7 +388,7 @@ func (a *App) ensureEditorWindow() *mygo.Window {
 	if !mygo.App.IsReady() {
 		return nil
 	}
-	return a.openEditorWindow()
+	return a.openEditorWindow(false)
 }
 
 // Quit exits Koma cleanly, closing Studio, overlays, HUDs, OCR windows, and pins.
@@ -378,6 +400,10 @@ func (a *App) Quit() {
 	ov := a.activeOverlay
 	sc := a.activeScroll
 	edWin := a.editorWin
+	if a.trayTrimTimer != nil {
+		a.trayTrimTimer.Stop()
+		a.trayTrimTimer = nil
+	}
 	ocrW := a.ocrWin
 	pins := append([]*PinWindow(nil), a.pins...)
 	a.mu.Unlock()
@@ -527,11 +553,13 @@ func (a *App) ShowSettings() {
 	a.mu.Unlock()
 	if w != nil {
 		w.Update(func() {
+			a.editor.RestoreFromTray()
 			a.editor.OpenSettings()
 		})
 		w.Show()
 		w.Focus()
 	} else {
+		a.editor.RestoreFromTray()
 		a.editor.OpenSettings()
 	}
 }
@@ -560,8 +588,8 @@ func reclaimMemoryAsync() {
 	reclaimMu.Unlock()
 }
 
-// scheduleTrayTrim schedules a debounced OS working-set trim once all windows
-// have closed and Koma is resting idle in the system tray. If any window opens
+// scheduleTrayTrim schedules a debounced OS working-set trim once Studio is
+// hidden/closed and Koma is resting idle in the system tray. If any window opens
 // before the timer fires, the trim is skipped so active UI never stalls.
 func (a *App) scheduleTrayTrim() {
 	const delay = 1200 * time.Millisecond
@@ -578,7 +606,7 @@ func (a *App) scheduleTrayTrim() {
 	a.trayTrimTimer = time.AfterFunc(delay, func() {
 		a.mu.Lock()
 		a.trayTrimTimer = nil
-		idleInTray := !a.quitting && a.editorWin == nil && a.activeOverlay == nil && a.activeScroll == nil && a.ocrWin == nil && len(a.pins) == 0 && (a.toastHUD == nil || !a.toastHUD.Active())
+		idleInTray := !a.quitting && (a.editorWin == nil || a.editorHidden) && a.activeOverlay == nil && a.activeScroll == nil && a.ocrWin == nil && len(a.pins) == 0 && (a.toastHUD == nil || !a.toastHUD.Active())
 		a.mu.Unlock()
 		if !idleInTray {
 			return
@@ -590,16 +618,20 @@ func (a *App) scheduleTrayTrim() {
 	a.mu.Unlock()
 }
 
-// ShowEditor brings the Koma Studio window to the front, recreating it if closed to tray.
+// ShowEditor brings the Koma Studio window to the front, restoring any parked document.
 func (a *App) ShowEditor() {
 	w := a.ensureEditorWindow()
 	a.mu.Lock()
 	a.editorHidden = false
 	a.mu.Unlock()
 	if w != nil {
+		w.Update(func() {
+			a.editor.RestoreFromTray()
+		})
 		w.Show()
 		w.Focus()
-		w.Update(func() {})
+	} else {
+		a.editor.RestoreFromTray()
 	}
 }
 
@@ -797,11 +829,12 @@ func (a *App) AddHistoryEntryWithPNG(img *image.RGBA, pngBytes []byte, title str
 	a.trimHistoryLocked()
 	persist := a.persistHistory
 	w := a.editorWin
+	hidden := a.editorHidden
 	a.mu.Unlock()
 	if persist {
 		a.scheduleHistoryDiskSync()
 	}
-	if w != nil {
+	if w != nil && !hidden {
 		w.Update(func() {})
 	}
 }
@@ -883,7 +916,10 @@ func (a *App) PinFromClipboard() {
 // OpenImageFromDisk opens a native Windows file picker for PNG/JPG images.
 func (a *App) OpenImageFromDisk() {
 	a.mu.Lock()
-	parent := a.editorWin
+	var parent *mygo.Window
+	if !a.editorHidden {
+		parent = a.editorWin
+	}
 	a.mu.Unlock()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{

@@ -168,7 +168,7 @@ func (d *gdiDIB) captureInto(origin image.Point, dst *image.RGBA) (*image.RGBA, 
 		return nil, fmt.Errorf("winapi: BitBlt failed: %w", err)
 	}
 	dst = reusePackedRGBA(dst, d.w, d.h)
-	copyBGRAToRGBA(dst.Pix, unsafe.Slice((*byte)(d.bits), d.w*d.h*4))
+	copyBGRAToRGBAImage(dst.Pix, unsafe.Slice((*byte)(d.bits), d.w*d.h*4), d.w, d.h)
 	return dst, nil
 }
 
@@ -290,13 +290,28 @@ func CaptureAllMonitors() ([]MonitorCapture, error) {
 			Image:   img,
 		}}, nil
 	}
-	out := make([]MonitorCapture, 0, len(mons))
-	for _, m := range mons {
-		mc, err := CaptureMonitor(m)
+	if len(mons) == 1 {
+		mc, err := CaptureMonitor(mons[0])
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, mc)
+		return []MonitorCapture{mc}, nil
+	}
+	out := make([]MonitorCapture, len(mons))
+	errs := make([]error, len(mons))
+	var wg sync.WaitGroup
+	wg.Add(len(mons))
+	for i, m := range mons {
+		go func(idx int, mon Monitor) {
+			defer wg.Done()
+			out[idx], errs[idx] = CaptureMonitor(mon)
+		}(i, m)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

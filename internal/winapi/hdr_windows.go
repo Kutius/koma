@@ -420,10 +420,12 @@ func extractMappedDXGIFrame(basePtr unsafe.Pointer, desc d3d11Texture2DDesc, row
 			return nil, nil, fmt.Errorf("winapi: unexpected BGRA RowPitch %d < %d", rowPitch, rowBytes)
 		}
 		dst := image.NewRGBA(image.Rect(0, 0, w, h))
-		for y := range h {
-			srcRow := unsafe.Slice((*byte)(unsafe.Add(basePtr, uintptr(y)*uintptr(rowPitch))), rowBytes)
-			copyBGRAToRGBA(dst.Pix[y*dst.Stride:y*dst.Stride+rowBytes], srcRow)
-		}
+		parallelRows(w*h, h, func(yStart, yEnd int) {
+			for y := yStart; y < yEnd; y++ {
+				srcRow := unsafe.Slice((*byte)(unsafe.Add(basePtr, uintptr(y)*uintptr(rowPitch))), rowBytes)
+				copyBGRAToRGBA(dst.Pix[y*dst.Stride:y*dst.Stride+rowBytes], srcRow)
+			}
+		})
 		return nil, dst, nil
 	default:
 		return nil, nil, nil
