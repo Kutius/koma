@@ -201,6 +201,195 @@ func drawWordRedactHint(pt *ui.Painter, r ui.Rect, wholeLine bool) {
 	pt.StrokeDashed(r, stroke, rad, w)
 }
 
+type pendingRedactJob struct {
+	gen       int
+	selRect   image.Rectangle
+	res       winapi.OCRResult
+	eng       ocr.Engine
+	words     []winapi.OCRWord
+	kind      canvas.Tool
+	style     canvas.MosaicStyle
+	blockSize int
+	errMsg    string
+}
+
+// smartRedactState coordinates offline OCR token caching and async sensitive-info
+// redaction shared by both Companion Studio and the capture overlay.
+type smartRedactState struct {
+	redactMu      sync.Mutex
+	redactBusy    bool
+	redactGen     int
+	pendingRedact *pendingRedactJob
+	ocrWords      []winapi.OCRWord
+	ocrLines      []winapi.OCRWord
+	ocrSelRect    image.Rectangle
+}
+
+func (s *smartRedactState) clearSmartRedact() {
+	s.redactMu.Lock()
+	s.redactGen++
+	s.redactBusy = false
+	s.pendingRedact = nil
+	s.redactMu.Unlock()
+	s.ocrWords = nil
+	s.ocrLines = nil
+	s.ocrSelRect = image.Rectangle{}
+}
+
+func (s *smartRedactState) isRedactBusy() bool {
+	s.redactMu.Lock()
+	defer s.redactMu.Unlock()
+	return s.redactBusy
+}
+
+func (s *smartRedactState) cacheSmartRedactWords(srcImg *image.RGBA, words []winapi.OCRWord, selRect image.Rectangle) {
+	if srcImg == nil || len(words) == 0 {
+		return
+	}
+	shifted := words
+	if selRect.Min != (image.Point{}) {
+		shifted = make([]winapi.OCRWord, len(words))
+		for i, w := range words {
+			shifted[i] = winapi.OCRWord{Text: w.Text, Rect: w.Rect.Add(selRect.Min)}
+		}
+	}
+	s.ocrWords, s.ocrLines = redact.BuildInteractiveTokens(shifted, srcImg)
+	s.ocrSelRect = selRect
+}
+
+func (s *smartRedactState) applyWords(
+	appRef *App,
+	srcImg *image.RGBA,
+	words []winapi.OCRWord,
+	bounds image.Rectangle,
+	offX, offY int,
+	kind canvas.Tool,
+	style canvas.MosaicStyle,
+	blockSize int,
+	annot *annotSession,
+) int {
+	if srcImg == nil {
+		return 0
+	}
+	var customKWs []string
+	if appRef != nil {
+		customKWs = redact.ParseKeywords(appRef.RedactKeywords())
+	}
+	candidates := buildRedactionAnnotations(words, bounds, srcImg, offX, offY, customKWs, kind, style, blockSize, &annot.nextAnnID)
+	added := filterNonOverlappingRedactions(annot.annotations, candidates)
+	if len(added) == 0 {
+		return 0
+	}
+	annot.pushUndo()
+	annot.annotations = append(annot.annotations, added...)
+	annot.selectedIdx = -1
+	annot.markDirty()
+	return len(added)
+}
+
+func (s *smartRedactState) applyAndCache(
+	appRef *App,
+	srcImg *image.RGBA,
+	words []winapi.OCRWord,
+	selRect image.Rectangle,
+	kind canvas.Tool,
+	style canvas.MosaicStyle,
+	blockSize int,
+	annot *annotSession,
+) int {
+	if srcImg == nil {
+		return 0
+	}
+	s.cacheSmartRedactWords(srcImg, words, selRect)
+	localBounds := image.Rect(0, 0, selRect.Dx(), selRect.Dy())
+	return s.applyWords(appRef, srcImg, words, localBounds, selRect.Min.X, selRect.Min.Y, kind, style, blockSize, annot)
+}
+
+func (s *smartRedactState) drainSmartRedact(
+	appRef *App,
+	srcImg *image.RGBA,
+	annot *annotSession,
+	live *liveTextState,
+	emptyNotice string,
+	foundFmt string,
+) (string, bool) {
+	s.redactMu.Lock()
+	out := s.pendingRedact
+	gen := s.redactGen
+	s.pendingRedact = nil
+	s.redactMu.Unlock()
+	if out == nil || out.gen != gen {
+		return "", false
+	}
+	if out.errMsg != "" {
+		return out.errMsg, true
+	}
+	if srcImg != nil {
+		live.CacheResult(out.res, out.eng, out.selRect)
+	}
+	if n := s.applyAndCache(appRef, srcImg, out.words, out.selRect, out.kind, out.style, out.blockSize, annot); n > 0 {
+		return fmt.Sprintf(foundFmt, n), true
+	}
+	return emptyNotice, true
+}
+
+func (s *smartRedactState) startSmartRedact(
+	appRef *App,
+	srcImg *image.RGBA,
+	selRect image.Rectangle,
+	kind canvas.Tool,
+	style canvas.MosaicStyle,
+	blockSize int,
+	annot *annotSession,
+	foundFmt, emptyCachedNotice string,
+	notify func(),
+) (string, bool) {
+	if srcImg == nil || selRect.Dx() < 8 || selRect.Dy() < 8 {
+		return "", false
+	}
+	if len(s.ocrWords) > 0 && s.ocrSelRect == selRect {
+		if n := s.applyWords(appRef, srcImg, s.ocrWords, srcImg.Bounds(), 0, 0, kind, style, blockSize, annot); n > 0 {
+			return fmt.Sprintf(foundFmt, n), true
+		}
+		return emptyCachedNotice, true
+	}
+
+	s.redactMu.Lock()
+	if s.redactBusy {
+		s.redactMu.Unlock()
+		return "", false
+	}
+	s.redactBusy = true
+	s.redactGen++
+	gen := s.redactGen
+	s.redactMu.Unlock()
+
+	target := srcImg
+	if selRect != srcImg.Bounds() {
+		target = winapi.CropRGBA(srcImg, selRect)
+	}
+	go func() {
+		out := pendingRedactJob{gen: gen, selRect: selRect, kind: kind, style: style, blockSize: blockSize}
+		if appRef == nil {
+			out.errMsg = "离线识别不可用"
+		} else if res, usedEng, err := appRef.RecognizeOCR(target); err != nil {
+			out.errMsg = "识别失败：" + err.Error()
+		} else {
+			out.res, out.eng, out.words = res, usedEng, res.Words
+		}
+		s.redactMu.Lock()
+		if s.redactGen == gen {
+			s.redactBusy = false
+			s.pendingRedact = &out
+		}
+		s.redactMu.Unlock()
+		if notify != nil {
+			notify()
+		}
+	}()
+	return "", false
+}
+
 // RecognizeTextFromImage runs offline OCR (PP-OCRv6 when selected & installed,
 // otherwise enhanced Windows native OCR) asynchronously and presents the result
 // in a lightweight Liquid Glass card.
@@ -420,8 +609,6 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 	}
 	c.Root().Background(cardBg)
 	inks := kind.Inks()
-	ctaBg := inks.CTABg
-	ctaFg := inks.CTAFg
 
 	// Make the whole card surface a native DragWindow handle so dragging from the
 	// top margin, header, side padding, or footer moves the popup smoothly.
@@ -544,17 +731,7 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 					o.copyText(false)
 				}
 
-				copyClose := ui.Row(c.Key("ocr-copy-close")).
-					Height(34).Padding(0, 16, 0, 13).Gap(6).Radius(17).
-					AlignItems(ui.Center).Role(ui.RoleButton).Label("复制并关闭").
-					Material(glasswork.Tinted(ctaBg)).
-					Cursor(ui.CursorPointer).Tooltip("复制全部文本并关闭 (Ctrl+Enter)")
-				glasswork.ApplyLiquidButton(copyClose, glasswork.PrimaryButtonOpts())
-				copyClose.Children(func() {
-					ui.Icon(c, icons.Check.Active).Size(15.5, 15.5).TextColor(ctaFg).Shrink(0)
-					ui.Text(c, "复制并关闭").FontSize(12.5).FontWeight(600).TextColor(ctaFg).SingleLine().Shrink(0)
-				})
-				if copyClose.Clicked() {
+				if glassCTABtn(c, "ocr-copy-close", "复制并关闭", "复制并关闭", "复制全部文本并关闭 (Ctrl+Enter)", icons.Check.Active, 34, 15.5, 12.5, 16, 13, 6, 0, inks, false) {
 					o.copyText(true)
 				}
 			}

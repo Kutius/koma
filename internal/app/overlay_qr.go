@@ -256,24 +256,10 @@ func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
 
 		ui.Box(c).Size(1, 14).Background(inks.Hairline).Margin(0, 2, 0, 2).Shrink(0)
 
-		ctaPill := func(key, label, tip, text string, ic *ui.SVG, onClick func()) {
-			btn := ui.Row(c.Key(key)).
-				Height(24).Padding(0, 9, 0, 8).Gap(4).AlignItems(ui.Center).
-				Radius(12).Material(glasswork.Tinted(inks.CTABg)).
-				Role(ui.RoleButton).Label(label).
-				Cursor(ui.CursorPointer).Tooltip(tip).Shrink(0)
-			glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
-			btn.Children(func() {
-				ui.Icon(c, ic).Size(12.5, 12.5).TextColor(inks.CTAFg)
-				ui.Text(c, text).FontSize(11.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine()
-			})
-			if btn.Clicked() {
-				onClick()
-			}
-		}
-
 		if p.qrResult.IsURL() {
-			ctaPill("qq-qr-open", "打开链接", "在浏览器打开二维码链接", "打开", icons.ExternalLink.Active, p.openQRURL)
+			if glassCTABtn(c, "qq-qr-open", "打开", "打开链接", "在浏览器打开二维码链接", icons.ExternalLink.Active, 24, 12.5, 11.5, 9, 8, 4, 0, inks, true) {
+				p.openQRURL()
+			}
 
 			copyBtn := ui.Box(c.Key("qq-qr-copy")).
 				Size(24, 24).Center().Radius(12).
@@ -292,8 +278,8 @@ func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
 			if copyBtn.Clicked() {
 				p.copyQRResult()
 			}
-		} else {
-			ctaPill("qq-qr-copy", "复制二维码", "复制二维码文本", "复制", icons.Copy.Active, p.copyQRResult)
+		} else if glassCTABtn(c, "qq-qr-copy", "复制", "复制二维码", "复制二维码文本", icons.Copy.Active, 24, 12.5, 11.5, 9, 8, 4, 0, inks, true) {
+			p.copyQRResult()
 		}
 	})
 

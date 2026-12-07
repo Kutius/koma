@@ -224,20 +224,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			p.session.closeAll()
 		}
 
-		// Unified Mint-Jade Primary Commit CTA ("完成"):
-		// Always derives from barSurf.Kind.Inks() so overlay matches Home, Studio, Settings & OCR.
-		doneBtn := ui.Row(c.Key("qq-done-btn")).
-			Height(32).Padding(0, 14, 0, 11).Gap(5).Margin(0, 0, 0, 4).
-			Radius(16).AlignItems(ui.Center).
-			Role(ui.RoleButton).Label("完成").
-			Material(glasswork.Tinted(inks.CTABg)).
-			Cursor(ui.CursorPointer).Tooltip("完成并复制到剪贴板 (Enter / 双击选区)")
-		glasswork.ApplyLiquidButton(doneBtn, glasswork.PrimaryButtonOpts())
-		doneBtn.Children(func() {
-			ui.Icon(c, icons.Check.Idle).Size(17, 17).TextColor(inks.CTAFg).Shrink(0)
-			ui.Text(c, "完成").FontSize(12.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine().Shrink(0)
-		})
-		if doneBtn.Clicked() {
+		if glassCTABtn(c, "qq-done-btn", "完成", "完成", "完成并复制到剪贴板 (Enter / 双击选区)", icons.Check.Idle, 32, 17, 12.5, 14, 11, 5, 4, inks, false) {
 			p.commitCopy(viewW, viewH)
 		}
 	})

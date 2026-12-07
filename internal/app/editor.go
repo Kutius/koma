@@ -5,7 +5,6 @@ import (
 	"image"
 	"math"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -15,7 +14,6 @@ import (
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/ocr"
-	"koma/internal/redact"
 	"koma/internal/winapi"
 )
 
@@ -40,13 +38,8 @@ type EditorState struct {
 	measureSens float64
 
 	// Offline smart redaction & in-place Live Text OCR state (scoped to current document)
-	redactMu      sync.Mutex
-	redactBusy    bool
-	redactGen     int
-	ocrWords      []winapi.OCRWord
-	ocrLines      []winapi.OCRWord
-	pendingRedact *pendingEditorRedact
-	liveOCR       liveTextState
+	smartRedactState
+	liveOCR liveTextState
 
 	panning  bool
 	panLastX float32
@@ -157,7 +150,10 @@ func (e *EditorState) SetMosaicStyle(s canvas.MosaicStyle) { e.mosaicStyle = s }
 
 // ApplyOCRWordsForTest injects recognized OCR words and runs smart redaction synchronously (used by tests).
 func (e *EditorState) ApplyOCRWordsForTest(words []winapi.OCRWord) int {
-	return e.applySmartRedactWords(words, e.tool, e.mosaicStyle, int(math.Round(e.blockSize)))
+	if e.baseImg == nil {
+		return 0
+	}
+	return e.applyAndCache(e.app, e.baseImg, words, e.baseImg.Bounds(), e.tool, e.mosaicStyle, int(math.Round(e.blockSize)), &e.annotSession)
 }
 
 // LiveOCRActive reports whether Studio's in-place Live Text OCR mode is active.
@@ -175,9 +171,10 @@ func (e *EditorState) ApplyLiveOCRResultForTest(res winapi.OCRResult) {
 	if e.app != nil {
 		eng = e.app.OCREngine()
 	}
-	e.liveOCR.CacheResult(res, eng, e.baseImg.Bounds())
-	e.ocrWords, e.ocrLines = redact.BuildInteractiveTokens(res.Words, e.baseImg)
-	e.liveOCR.SetResult(res, eng, image.Point{}, e.baseImg, e.baseImg.Bounds())
+	b := e.baseImg.Bounds()
+	e.liveOCR.CacheResult(res, eng, b)
+	e.cacheSmartRedactWords(e.baseImg, res.Words, b)
+	e.liveOCR.SetResult(res, eng, image.Point{}, e.baseImg, b)
 }
 
 // LoadImage replaces the active document with an independent copy of img and fits it cleanly to viewport.
@@ -188,25 +185,8 @@ func (e *EditorState) LoadImage(img *image.RGBA, title string) {
 	e.loadOwnedImage(canvas.CloneRGBA(img), nil, title)
 }
 
-type pendingEditorRedact struct {
-	gen       int
-	res       winapi.OCRResult
-	eng       ocr.Engine
-	words     []winapi.OCRWord
-	kind      canvas.Tool
-	style     canvas.MosaicStyle
-	blockSize int
-	errMsg    string
-}
-
 func (e *EditorState) clearRedactCache() {
-	e.redactMu.Lock()
-	e.redactGen++
-	e.redactBusy = false
-	e.pendingRedact = nil
-	e.redactMu.Unlock()
-	e.ocrWords = nil
-	e.ocrLines = nil
+	e.clearSmartRedact()
 	e.liveOCR.Reset()
 }
 
@@ -244,10 +224,8 @@ func (e *EditorState) startLiveOCR(eng ocr.Engine, force bool) {
 }
 
 func (e *EditorState) drainPendingLiveOCR() {
-	e.liveOCR.Drain(e.baseImg, func(res winapi.OCRResult, _ image.Rectangle) {
-		if e.baseImg != nil && len(res.Words) > 0 {
-			e.ocrWords, e.ocrLines = redact.BuildInteractiveTokens(res.Words, e.baseImg)
-		}
+	e.liveOCR.Drain(e.baseImg, func(res winapi.OCRResult, region image.Rectangle) {
+		e.cacheSmartRedactWords(e.baseImg, res.Words, region)
 	})
 }
 
@@ -264,9 +242,7 @@ func (e *EditorState) openLiveOCRTextWindow() {
 	if e.app == nil {
 		return
 	}
-	txt := e.liveOCR.AllText()
-	lines := e.liveOCR.LineCount()
-	eng := e.liveOCR.Engine
+	txt, lines, eng := e.liveOCR.AllText(), e.liveOCR.LineCount(), e.liveOCR.Engine
 	comp := e.ExportComposite()
 	if strings.TrimSpace(txt) != "" {
 		e.app.OpenOCRTextWindow(comp, txt, lines, eng)
@@ -277,63 +253,11 @@ func (e *EditorState) openLiveOCRTextWindow() {
 	}
 }
 
-func (e *EditorState) isRedactBusy() bool {
-	e.redactMu.Lock()
-	busy := e.redactBusy
-	e.redactMu.Unlock()
-	return busy
-}
-
 func (e *EditorState) drainPendingRedact() {
-	e.redactMu.Lock()
-	out := e.pendingRedact
-	gen := e.redactGen
-	e.pendingRedact = nil
-	e.redactMu.Unlock()
-	if out == nil || out.gen != gen {
-		return
+	if msg, ok := e.drainSmartRedact(e.app, e.baseImg, &e.annotSession, &e.liveOCR,
+		"未检测到敏感信息 · 单击文字可精准打码", "已智能打码 %d 处敏感信息"); ok {
+		e.SetToast(msg)
 	}
-	if out.errMsg != "" {
-		e.SetToast(out.errMsg)
-		return
-	}
-	if e.baseImg != nil {
-		e.liveOCR.CacheResult(out.res, out.eng, e.baseImg.Bounds())
-	}
-	n := e.applySmartRedactWords(out.words, out.kind, out.style, out.blockSize)
-	if n > 0 {
-		e.SetToast(fmt.Sprintf("已智能打码 %d 处敏感信息", n))
-	} else {
-		e.SetToast("未检测到敏感信息 · 单击文字可精准打码")
-	}
-}
-
-func (e *EditorState) applySmartRedactWords(words []winapi.OCRWord, kind canvas.Tool, style canvas.MosaicStyle, blockSize int) int {
-	if e.baseImg == nil {
-		return 0
-	}
-	e.ocrWords, e.ocrLines = redact.BuildInteractiveTokens(words, e.baseImg)
-	return e.applySmartRedactFromWords(words, kind, style, blockSize)
-}
-
-func (e *EditorState) applySmartRedactFromWords(words []winapi.OCRWord, kind canvas.Tool, style canvas.MosaicStyle, blockSize int) int {
-	if e.baseImg == nil {
-		return 0
-	}
-	var customKWs []string
-	if e.app != nil {
-		customKWs = redact.ParseKeywords(e.app.RedactKeywords())
-	}
-	candidates := buildRedactionAnnotations(words, e.baseImg.Bounds(), e.baseImg, 0, 0, customKWs, kind, style, blockSize, &e.nextAnnID)
-	added := filterNonOverlappingRedactions(e.annotations, candidates)
-	if len(added) == 0 {
-		return 0
-	}
-	e.pushUndo()
-	e.annotations = append(e.annotations, added...)
-	e.selectedIdx = -1
-	e.rasterDirty = true
-	return len(added)
 }
 
 func (e *EditorState) triggerSmartRedact() {
@@ -346,51 +270,17 @@ func (e *EditorState) triggerSmartRedact() {
 		kind = canvas.ToolPixelate
 		e.tool = canvas.ToolPixelate
 	}
-	style := e.mosaicStyle
-	bs := int(math.Round(e.blockSize))
-
-	if len(e.ocrWords) > 0 {
-		if n := e.applySmartRedactFromWords(e.ocrWords, kind, style, bs); n > 0 {
-			e.SetToast(fmt.Sprintf("已智能打码 %d 处敏感信息", n))
-		} else {
-			e.SetToast("未发现新的敏感信息 · 单击文字可精准打码")
-		}
-		return
-	}
-
-	e.redactMu.Lock()
-	if e.redactBusy {
-		e.redactMu.Unlock()
-		return
-	}
-	e.redactBusy = true
-	e.redactGen++
-	gen := e.redactGen
-	e.redactMu.Unlock()
-
-	// baseImg is immutable during an edit session (applyCrop replaces the pointer),
-	// so passing it read-only avoids an extra 15-35 MB full-resolution CloneRGBA.
-	src := e.baseImg
 	appRef := e.app
-	go func() {
-		out := pendingEditorRedact{gen: gen, kind: kind, style: style, blockSize: bs}
-		if appRef == nil {
-			out.errMsg = "离线识别不可用"
-		} else if res, usedEng, err := appRef.RecognizeOCR(src); err != nil {
-			out.errMsg = "识别失败：" + err.Error()
-		} else {
-			out.res, out.eng, out.words = res, usedEng, res.Words
-		}
-		e.redactMu.Lock()
-		if e.redactGen == gen {
-			e.redactBusy = false
-			e.pendingRedact = &out
-		}
-		e.redactMu.Unlock()
-		if appRef != nil {
-			appRef.invalidateEditor()
-		}
-	}()
+	if msg, ok := e.startSmartRedact(appRef, e.baseImg, e.baseImg.Bounds(), kind, e.mosaicStyle,
+		int(math.Round(e.blockSize)), &e.annotSession,
+		"已智能打码 %d 处敏感信息", "未发现新的敏感信息 · 单击文字可精准打码",
+		func() {
+			if appRef != nil {
+				appRef.invalidateEditor()
+			}
+		}); ok {
+		e.SetToast(msg)
+	}
 }
 
 func (e *EditorState) resetDocumentState(clearAnnotations bool) {

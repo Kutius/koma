@@ -236,18 +236,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 				e.saveComposite()
 			}
 
-			copyBtn := ui.Row(c.Key("studio-copy-btn")).
-				Height(30).Padding(0, 14, 0, 11).Gap(5).Margin(0, 0, 0, 2).
-				Radius(15).AlignItems(ui.Center).
-				Role(ui.RoleButton).Label("复制").
-				Material(glasswork.Tinted(tk.ctaBg)).
-				Cursor(ui.CursorPointer).Tooltip("复制成品图到剪贴板 (Ctrl+C)")
-			glasswork.ApplyLiquidButton(copyBtn, glasswork.PrimaryButtonOpts())
-			copyBtn.Children(func() {
-				ui.Icon(c, icons.Copy.Idle).Size(15.5, 15.5).TextColor(tk.ctaFg).Shrink(0)
-				ui.Text(c, "复制").FontSize(12.5).FontWeight(600).TextColor(tk.ctaFg).SingleLine().Shrink(0)
-			})
-			if copyBtn.Clicked() {
+			if glassCTABtn(c, "studio-copy-btn", "复制", "复制", "复制成品图到剪贴板 (Ctrl+C)", icons.Copy.Idle, 30, 15.5, 12.5, 14, 11, 5, 2, tk.inks, false) {
 				e.copyComposite()
 			}
 		})

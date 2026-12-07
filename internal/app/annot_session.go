@@ -864,3 +864,32 @@ func (s *annotSession) renderShapeOptionChips(c *ui.Context, th subBarTheme, act
 		}
 	}
 }
+
+func glassCTABtn(
+	c *ui.Context,
+	key, text, label, tip string,
+	ic *ui.SVG,
+	h, iconSize, fontSize, padR, padL, gap, marginL float32,
+	inks glasswork.InkColors,
+	compact bool,
+) bool {
+	btn := ui.Row(c.Key(key)).
+		Height(h).Padding(0, padR, 0, padL).Gap(gap).
+		Radius(h / 2).AlignItems(ui.Center).Shrink(0).
+		Role(ui.RoleButton).Label(label).
+		Material(glasswork.Tinted(inks.CTABg)).
+		Cursor(ui.CursorPointer).Tooltip(tip)
+	if marginL > 0 {
+		btn.Margin(0, 0, 0, marginL)
+	}
+	if compact {
+		glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
+	} else {
+		glasswork.ApplyLiquidButton(btn, glasswork.PrimaryButtonOpts())
+	}
+	btn.Children(func() {
+		ui.Icon(c, ic).Size(iconSize, iconSize).TextColor(inks.CTAFg).Shrink(0)
+		ui.Text(c, text).FontSize(fontSize).FontWeight(600).TextColor(inks.CTAFg).SingleLine().Shrink(0)
+	})
+	return btn.Clicked()
+}

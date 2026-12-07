@@ -1329,24 +1329,11 @@ func renderLiveOCRSubControls(
 	}
 
 	if cb.OnCopy != nil && live.HasText() {
-		copyLabel := "复制全部"
-		copyTip := "复制全部 (Ctrl+C)"
+		copyLabel, copyTip := "复制全部", "复制全部 (Ctrl+C)"
 		if hasSel {
-			copyLabel = "复制选中"
-			copyTip = "复制选中 (Ctrl+C)"
+			copyLabel, copyTip = "复制选中", "复制选中 (Ctrl+C)"
 		}
-		copyBtn := ui.Row(c.Key(cb.KeyPrefix+"-copy")).
-			Height(26).Padding(0, 11, 0, 9).Gap(5).Radius(13).
-			AlignItems(ui.Center).Shrink(0).
-			Role(ui.RoleButton).Label(copyLabel).
-			Material(glasswork.Tinted(inks.CTABg)).
-			Cursor(ui.CursorPointer).Tooltip(copyTip)
-		glasswork.ApplyLiquidButton(copyBtn, glasswork.PrimaryButtonOpts())
-		copyBtn.Children(func() {
-			ui.Icon(c, icons.Copy.Idle).Size(14, 14).TextColor(inks.CTAFg).Shrink(0)
-			ui.Text(c, copyLabel).FontSize(11.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine().Shrink(0)
-		})
-		if copyBtn.Clicked() {
+		if glassCTABtn(c, cb.KeyPrefix+"-copy", copyLabel, copyLabel, copyTip, icons.Copy.Idle, 26, 14, 11.5, 11, 9, 5, 0, inks, false) {
 			cb.OnCopy()
 		}
 	}
@@ -1413,18 +1400,7 @@ func renderLiveOCRQuickCopyPill(
 			}
 			copyTip = "复制「" + preview + "」"
 		}
-		copyBtn := ui.Row(c.Key(key+"-copy")).
-			Height(26).Padding(0, 10, 0, 8).Gap(4).Radius(13).
-			AlignItems(ui.Center).Shrink(0).
-			Role(ui.RoleButton).Label("复制文字").
-			Material(glasswork.Tinted(inks.CTABg)).
-			Cursor(ui.CursorPointer).Tooltip(copyTip)
-		glasswork.ApplyLiquidButton(copyBtn, glasswork.PrimaryButtonOpts())
-		copyBtn.Children(func() {
-			ui.Icon(c, icons.Copy.Idle).Size(13.5, 13.5).TextColor(inks.CTAFg).Shrink(0)
-			ui.Text(c, "复制").FontSize(11.5).FontWeight(600).TextColor(inks.CTAFg).SingleLine().Shrink(0)
-		})
-		if copyBtn.Clicked() && onCopy != nil {
+		if glassCTABtn(c, key+"-copy", "复制", "复制文字", copyTip, icons.Copy.Idle, 26, 13.5, 11.5, 10, 8, 4, 0, inks, false) && onCopy != nil {
 			onCopy()
 		}
 

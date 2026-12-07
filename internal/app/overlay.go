@@ -16,7 +16,6 @@ import (
 	"koma/internal/glasswork"
 	"koma/internal/ocr"
 	"koma/internal/qr"
-	"koma/internal/redact"
 	"koma/internal/winapi"
 )
 
@@ -148,16 +147,10 @@ type overlayPane struct {
 	annotSession
 
 	// Offline smart redaction & in-place Live Text OCR state (scoped to current selection)
-	redactMu      sync.Mutex
-	redactBusy    bool
-	redactGen     int
-	ocrWords      []winapi.OCRWord
-	ocrLines      []winapi.OCRWord
-	ocrSelRect    image.Rectangle
-	pendingRedact *pendingRedactOutcome
-	redactNotice  string
-	redactUntil   time.Time
-	liveOCR       liveTextState
+	smartRedactState
+	redactNotice string
+	redactUntil  time.Time
+	liveOCR      liveTextState
 
 	// Silent background QR code detection state (scoped to current selection)
 	qrMu          sync.Mutex
@@ -366,18 +359,6 @@ func (p *overlayPane) clearHoverState() bool {
 	return changed
 }
 
-type pendingRedactOutcome struct {
-	gen       int
-	selRect   image.Rectangle
-	res       winapi.OCRResult
-	eng       ocr.Engine
-	words     []winapi.OCRWord
-	kind      canvas.Tool
-	style     canvas.MosaicStyle
-	blockSize int
-	errMsg    string
-}
-
 func (p *overlayPane) releaseBuffers() {
 	p.bmp = nil
 	p.loupeRGBA = nil
@@ -395,14 +376,7 @@ func (p *overlayPane) releaseBuffers() {
 }
 
 func (p *overlayPane) clearRedactCache() {
-	p.redactMu.Lock()
-	p.redactGen++
-	p.redactBusy = false
-	p.pendingRedact = nil
-	p.redactMu.Unlock()
-	p.ocrWords = nil
-	p.ocrLines = nil
-	p.ocrSelRect = image.Rectangle{}
+	p.clearSmartRedact()
 	p.liveOCR.Reset()
 	p.redactNotice = ""
 	p.redactUntil = time.Time{}
@@ -515,7 +489,7 @@ func (h *TestOverlayHandle) Annotations() []canvas.Annotation {
 	return canvas.CloneAnnotations(h.pane.annotations)
 }
 func (h *TestOverlayHandle) ApplyOCRWordsForTest(words []winapi.OCRWord) int {
-	return h.pane.applySmartRedactWords(words, h.pane.capture.Image.Bounds(), h.pane.activeTool, h.pane.mosaicStyle, int(math.Round(h.pane.blockSize)))
+	return h.pane.applyAndCache(h.pane.sessionApp(), h.pane.capture.Image, words, h.pane.capture.Image.Bounds(), h.pane.activeTool, h.pane.mosaicStyle, int(math.Round(h.pane.blockSize)), &h.pane.annotSession)
 }
 func (h *TestOverlayHandle) LiveOCRActive() bool        { return h.pane.liveOCR.Active }
 func (h *TestOverlayHandle) LiveOCRSelectedText() string { return h.pane.liveOCR.SelectedText() }
@@ -532,7 +506,7 @@ func (h *TestOverlayHandle) ApplyLiveOCRResultForTest(res winapi.OCRResult) {
 	h.pane.activeTool = canvas.ToolSelect
 	h.pane.selectedIdx = -1
 	h.pane.liveOCR.CacheResult(res, eng, sel)
-	h.pane.cacheSmartRedactWords(res.Words, sel)
+	h.pane.cacheSmartRedactWords(h.pane.capture.Image, res.Words, sel)
 	h.pane.liveOCR.SetResult(res, eng, sel.Min, h.pane.capture.Image, sel)
 }
 
@@ -1184,23 +1158,8 @@ func (p *overlayPane) startLiveOCR(viewW, viewH float32, eng ocr.Engine, force b
 
 func (p *overlayPane) drainPendingLiveOCR() {
 	p.liveOCR.Drain(p.capture.Image, func(res winapi.OCRResult, region image.Rectangle) {
-		p.cacheSmartRedactWords(res.Words, region)
+		p.cacheSmartRedactWords(p.capture.Image, res.Words, region)
 	})
-}
-
-func (p *overlayPane) cacheSmartRedactWords(words []winapi.OCRWord, selRect image.Rectangle) {
-	if p.capture.Image == nil || len(words) == 0 {
-		return
-	}
-	shifted := make([]winapi.OCRWord, 0, len(words))
-	for _, w := range words {
-		shifted = append(shifted, winapi.OCRWord{
-			Text: w.Text,
-			Rect: w.Rect.Add(selRect.Min),
-		})
-	}
-	p.ocrWords, p.ocrLines = redact.BuildInteractiveTokens(shifted, p.capture.Image)
-	p.ocrSelRect = selRect
 }
 
 func (p *overlayPane) copyLiveOCRText(closeAfter bool) {
@@ -1310,59 +1269,18 @@ func (p *overlayPane) setRedactNotice(msg string) {
 	p.redactUntil = time.Now().Add(2600 * time.Millisecond)
 }
 
-func (p *overlayPane) isRedactBusy() bool {
-	p.redactMu.Lock()
-	busy := p.redactBusy
-	p.redactMu.Unlock()
-	return busy
+func (p *overlayPane) sessionApp() *App {
+	if p.session != nil {
+		return p.session.app
+	}
+	return nil
 }
 
 func (p *overlayPane) drainPendingRedact() {
-	p.redactMu.Lock()
-	out := p.pendingRedact
-	gen := p.redactGen
-	p.pendingRedact = nil
-	p.redactMu.Unlock()
-	if out == nil || out.gen != gen {
-		return
+	if msg, ok := p.drainSmartRedact(p.sessionApp(), p.capture.Image, &p.annotSession, &p.liveOCR,
+		"未发现敏感信息 · 点击文字可单独打码", "已智能打码 %d 处"); ok {
+		p.setRedactNotice(msg)
 	}
-	if out.errMsg != "" {
-		p.setRedactNotice(out.errMsg)
-		return
-	}
-	p.liveOCR.CacheResult(out.res, out.eng, out.selRect)
-	n := p.applySmartRedactWords(out.words, out.selRect, out.kind, out.style, out.blockSize)
-	if n > 0 {
-		p.setRedactNotice(fmt.Sprintf("已智能打码 %d 处", n))
-	} else {
-		p.setRedactNotice("未发现敏感信息 · 点击文字可单独打码")
-	}
-}
-
-func (p *overlayPane) addRedactionCandidates(words []winapi.OCRWord, bounds image.Rectangle, offX, offY int, kind canvas.Tool, style canvas.MosaicStyle, blockSize int) int {
-	var customKWs []string
-	if p.session != nil && p.session.app != nil {
-		customKWs = redact.ParseKeywords(p.session.app.RedactKeywords())
-	}
-	candidates := buildRedactionAnnotations(words, bounds, p.capture.Image, offX, offY, customKWs, kind, style, blockSize, &p.nextAnnID)
-	added := filterNonOverlappingRedactions(p.annotations, candidates)
-	if len(added) == 0 {
-		return 0
-	}
-	p.pushUndo()
-	p.annotations = append(p.annotations, added...)
-	p.selectedIdx = -1
-	p.effectDirty = true
-	return len(added)
-}
-
-func (p *overlayPane) applySmartRedactWords(words []winapi.OCRWord, selRect image.Rectangle, kind canvas.Tool, style canvas.MosaicStyle, blockSize int) int {
-	if p.capture.Image == nil {
-		return 0
-	}
-	p.cacheSmartRedactWords(words, selRect)
-	localBounds := image.Rect(0, 0, selRect.Dx(), selRect.Dy())
-	return p.addRedactionCandidates(words, localBounds, selRect.Min.X, selRect.Min.Y, kind, style, blockSize)
 }
 
 func (p *overlayPane) triggerSmartRedact(viewW, viewH float32) {
@@ -1376,65 +1294,17 @@ func (p *overlayPane) triggerSmartRedact(viewW, viewH float32) {
 		kind = canvas.ToolPixelate
 		p.activeTool = canvas.ToolPixelate
 	}
-	style := p.mosaicStyle
-	bs := int(math.Round(p.blockSize))
-	relPx := p.selectionPxRect(viewW, viewH)
-	if relPx.Dx() < 8 || relPx.Dy() < 8 {
-		return
-	}
-
-	// Fast path: reuse already-refined cached OCR words without re-running token/ink passes.
-	if len(p.ocrWords) > 0 && p.ocrSelRect == relPx {
-		if n := p.addRedactionCandidates(p.ocrWords, p.capture.Image.Bounds(), 0, 0, kind, style, bs); n > 0 {
-			p.setRedactNotice(fmt.Sprintf("已智能打码 %d 处", n))
-		} else {
-			p.setRedactNotice("未发现新的敏感信息")
-		}
-		return
-	}
-
-	p.redactMu.Lock()
-	if p.redactBusy {
-		p.redactMu.Unlock()
-		return
-	}
-	p.redactBusy = true
-	p.redactGen++
-	gen := p.redactGen
-	p.redactMu.Unlock()
-
-	crop := winapi.CropRGBA(p.capture.Image, relPx)
-	appRef := p.session.app
 	winRef := p.win
-	go func() {
-		var out pendingRedactOutcome
-		out.gen = gen
-		out.selRect = relPx
-		out.kind = kind
-		out.style = style
-		out.blockSize = bs
-		if appRef == nil {
-			out.errMsg = "离线识别不可用"
-		} else {
-			res, usedEng, err := appRef.RecognizeOCR(crop)
-			if err != nil {
-				out.errMsg = "识别失败"
-			} else {
-				out.res = res
-				out.eng = usedEng
-				out.words = res.Words
+	if msg, ok := p.startSmartRedact(p.sessionApp(), p.capture.Image, p.selectionPxRect(viewW, viewH),
+		kind, p.mosaicStyle, int(math.Round(p.blockSize)), &p.annotSession,
+		"已智能打码 %d 处", "未发现新的敏感信息",
+		func() {
+			if winRef != nil {
+				winRef.Update(func() {})
 			}
-		}
-		p.redactMu.Lock()
-		if p.redactGen == gen {
-			p.redactBusy = false
-			p.pendingRedact = &out
-		}
-		p.redactMu.Unlock()
-		if winRef != nil {
-			winRef.Update(func() {})
-		}
-	}()
+		}); ok {
+		p.setRedactNotice(msg)
+	}
 }
 
 func filterNonOverlappingRedactions(existing, candidates []canvas.Annotation) []canvas.Annotation {
