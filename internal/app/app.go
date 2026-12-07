@@ -93,8 +93,9 @@ type App struct {
 	historyDataDir     string
 	windowCaptureStyle WindowCaptureStyle
 
-	// Offline OCR engine selection & on-demand PP-OCRv6 model manager
+	// Offline OCR engine selection, preferences & on-demand PP-OCRv6 model manager
 	ocrEngine       ocr.Engine
+	ocrAutoCopy     bool
 	ocrDataDir      string
 	ppocr           *ocr.PPOCREngine
 	ocrDownloading  bool
@@ -113,8 +114,12 @@ type App struct {
 	lastUpdateCheck  time.Time
 	checkUpdatesHook func()
 
-	// Global hotkey accelerators ("" means disabled)
-	hotkeys map[HotkeyAction]string
+	// Optional test hooks (nil in production)
+	clipboardWriteHook func(string)
+
+	// Global hotkey accelerators ("" means disabled) and in-app OCR shortcut
+	hotkeys     map[HotkeyAction]string
+	shortcutOCR string
 }
 
 // New creates and initializes a Koma application state.
@@ -130,6 +135,7 @@ func New() *App {
 		windowCaptureStyle: WindowCaptureRounded,
 		ocrEngine:          ocr.EngineSystem,
 		hotkeys:            hotkeys,
+		shortcutOCR:        DefaultShortcutOCR,
 		thumbSem:           make(chan struct{}, 2),
 	}
 	a.ppocr = ocr.NewPPOCREngine("")

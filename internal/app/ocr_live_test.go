@@ -218,3 +218,104 @@ func TestStudioLiveOCREndToEndHeadless(t *testing.T) {
 		t.Fatalf("expected Esc to exit Studio Live OCR mode")
 	}
 }
+
+func TestOverlayCustomOCRShortcutAutoCopyAndGlobalReentry(t *testing.T) {
+	// 1. Custom local OCR shortcut triggers Live OCR in overlay & Studio, while old Shift+O does not
+	a := New()
+	a.SetOCRDataDir(t.TempDir())
+	if err := a.SetOCRShortcut("F"); err != nil {
+		t.Fatalf("SetOCRShortcut(F): %v", err)
+	}
+	img := GenerateSampleCanvas()
+	ov := NewTestOverlayView(a, img, canvas.ToolSelect)
+	tt := newFastUITester(ov.View, 860, 520)
+
+	tt.Key(ui.Shift, ui.KeyO)
+	if ov.LiveOCRActive() {
+		t.Fatalf("old Shift+O should not trigger OCR when customized to F")
+	}
+	tt.Key(0, ui.KeyF)
+	if !ov.LiveOCRActive() {
+		t.Fatalf("custom shortcut F should trigger Live OCR in overlay")
+	}
+
+	// 2. OCRAutoCopy=true: non-empty OCR result auto-copies and closes overlay
+	var copied string
+	a2 := New()
+	a2.SetOCRDataDir(t.TempDir())
+	a2.SetOCRAutoCopy(true)
+	a2.clipboardWriteHook = func(s string) { copied = s }
+	ov2 := NewTestOverlayView(a2, img, canvas.ToolSelect)
+	tt2 := newFastUITester(ov2.View, 860, 520)
+
+	ov2.DeliverLiveOCRResultForTest(winapi.OCRResult{
+		Text:  "自动复制测试",
+		Lines: []string{"自动复制测试"},
+		Words: []winapi.OCRWord{{Text: "自动复制测试", Rect: image.Rect(20, 20, 140, 44)}},
+	}, "")
+	tt2.Frame()
+	if copied != "自动复制测试" {
+		t.Fatalf("auto-copied text = %q, want %q", copied, "自动复制测试")
+	}
+	if !ov2.Closed() {
+		t.Fatalf("expected overlay to close automatically after auto-copying OCR text")
+	}
+
+	// 3. OCRAutoCopy=true: empty OCR result must NOT close overlay so user can retry/switch engine
+	copied = ""
+	ov3 := NewTestOverlayView(a2, img, canvas.ToolSelect)
+	tt3 := newFastUITester(ov3.View, 860, 520)
+	ov3.DeliverLiveOCRResultForTest(winapi.OCRResult{}, "")
+	tt3.Frame()
+	if copied != "" {
+		t.Fatalf("expected nothing copied on empty OCR result, got %q", copied)
+	}
+	if ov3.Closed() {
+		t.Fatalf("expected overlay to stay open when OCR finds no text")
+	}
+
+	// 4. OCRAutoCopy=true in Studio: auto-copies text while keeping Live Text open
+	copied = ""
+	ed := NewEditorState(a2)
+	ed.LoadImage(img, "自动复制工作台")
+	ttEd := newFastUITester(ed.View, 1220, 780)
+	ed.DeliverLiveOCRResultForTest(winapi.OCRResult{
+		Text:  "Studio Auto Copy",
+		Lines: []string{"Studio Auto Copy"},
+		Words: []winapi.OCRWord{{Text: "Studio", Rect: image.Rect(20, 20, 100, 44)}, {Text: "Auto", Rect: image.Rect(110, 20, 160, 44)}, {Text: "Copy", Rect: image.Rect(170, 20, 220, 44)}},
+	}, "")
+	ttEd.Frame()
+	if copied != "Studio Auto Copy" {
+		t.Fatalf("Studio auto-copied text = %q, want %q", copied, "Studio Auto Copy")
+	}
+	if !ed.LiveOCRActive() {
+		t.Fatalf("expected Studio to keep Live Text active after auto-copying")
+	}
+
+	// 5. Global HotkeyOCR re-entry while overlay already has a selection launches Live OCR
+	a3 := New()
+	a3.SetOCRDataDir(t.TempDir())
+	ov4 := NewTestOverlayView(a3, img, canvas.ToolSelect)
+	ov4.AttachActiveOverlayForTest()
+	tt4 := newFastUITester(ov4.View, 860, 520)
+	tt4.Frame()
+	a3.StartOCRCapture(false)
+	if !ov4.LiveOCRActive() {
+		t.Fatalf("expected StartOCRCapture while overlay has selection to trigger Live OCR directly")
+	}
+
+	// 6. Global HotkeyOCR re-entry while overlay has NO selection promotes captureModeOCR
+	a4 := New()
+	a4.SetOCRDataDir(t.TempDir())
+	p := newTestOverlayPane(a4, img, captureModeArea)
+	ov5 := &TestOverlayHandle{pane: p, View: p.view}
+	ov5.AttachActiveOverlayForTest()
+	tt5 := newFastUITester(ov5.View, 860, 520)
+	a4.StartOCRCapture(false)
+	tt5.Press(120, 80)
+	tt5.Move(420, 240)
+	tt5.Release(420, 240)
+	if !ov5.LiveOCRActive() {
+		t.Fatalf("expected StartOCRCapture before selection to promote session to direct OCR mode")
+	}
+}

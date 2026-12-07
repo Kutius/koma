@@ -174,8 +174,9 @@ func (s *liveTextState) CacheResult(res winapi.OCRResult, eng ocr.Engine, region
 }
 
 // StartAsync enters Live Text OCR mode for region inside srcImg. It serves
-// directly from cache when region & engine match (unless force is true);
-// otherwise it launches an async offline OCR worker and calls notify on completion.
+// directly from cache when region & engine match (unless force is true) and
+// reports cacheHit=true; otherwise it launches an async offline OCR worker and
+// calls notify on completion.
 func (s *liveTextState) StartAsync(
 	appRef *App,
 	srcImg *image.RGBA,
@@ -183,9 +184,9 @@ func (s *liveTextState) StartAsync(
 	eng ocr.Engine,
 	force bool,
 	notify func(),
-) {
+) (cacheHit bool) {
 	if srcImg == nil || region.Dx() < 6 || region.Dy() < 6 {
-		return
+		return false
 	}
 	if eng == "" && appRef != nil {
 		eng = appRef.OCREngine()
@@ -197,7 +198,7 @@ func (s *liveTextState) StartAsync(
 	if !force && s.cachedRect == region && s.cachedEng == eng &&
 		(len(s.cachedRes.Words) > 0 || strings.TrimSpace(s.cachedRes.Text) != "") {
 		s.SetResult(s.cachedRes, eng, region.Min, srcImg, region)
-		return
+		return true
 	}
 
 	darkBg := false
@@ -241,29 +242,32 @@ func (s *liveTextState) StartAsync(
 			notify()
 		}
 	}()
+	return false
 }
 
-// Drain applies a finished background OCR job on the UI thread. When a result
-// arrives, onResult (if non-nil) receives the raw OCRResult & region so the
-// caller can warm Smart Redact's interactive token cache at the same time.
-func (s *liveTextState) Drain(srcImg *image.RGBA, onResult func(res winapi.OCRResult, region image.Rectangle)) {
+// Drain applies a finished background OCR job on the UI thread and reports
+// whether a completed job was applied. When a result arrives, onResult (if
+// non-nil) receives the raw OCRResult & region so the caller can warm Smart
+// Redact's interactive token cache at the same time.
+func (s *liveTextState) Drain(srcImg *image.RGBA, onResult func(res winapi.OCRResult, region image.Rectangle)) bool {
 	s.mu.Lock()
 	out := s.pending
 	gen := s.gen
 	s.pending = nil
 	s.mu.Unlock()
 	if out == nil || out.gen != gen || !s.Active {
-		return
+		return false
 	}
 	if out.errMsg != "" {
 		s.SetError(out.eng, out.errMsg)
-		return
+		return true
 	}
 	s.CacheResult(out.res, out.eng, out.region)
 	if onResult != nil {
 		onResult(out.res, out.region)
 	}
 	s.SetResult(out.res, out.eng, out.region.Min, srcImg, out.region)
+	return true
 }
 
 func (s *liveTextState) BeginLoading(eng ocr.Engine, darkBg bool) {

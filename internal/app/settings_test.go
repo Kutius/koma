@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -454,5 +455,200 @@ func TestOCRCaptureModeAutoStartsLiveOCR(t *testing.T) {
 	}
 	if !ov.LiveOCRActive() {
 		t.Fatalf("expected releasing drag in OCR capture mode to start Live Text OCR automatically")
+	}
+}
+
+func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "local_ocr.json")
+
+	// 1. ParseAccelerator & ParseLocalShortcutInput
+	mods, key, ok := ParseAccelerator("Shift+C")
+	if !ok || mods != ui.Shift || key != ui.KeyC {
+		t.Fatalf("ParseAccelerator(Shift+C) = (%v, %v, %v), want (Shift, KeyC, true)", mods, key, ok)
+	}
+	mods, key, ok = ParseAccelerator("f")
+	if !ok || mods != 0 || key != ui.KeyF {
+		t.Fatalf("ParseAccelerator(f) = (%v, %v, %v), want (0, KeyF, true)", mods, key, ok)
+	}
+	mods, key, ok = ParseAccelerator("F2")
+	if !ok || mods != 0 || key != ui.KeyF2 {
+		t.Fatalf("ParseAccelerator(F2) = (%v, %v, %v), want (0, KeyF2, true)", mods, key, ok)
+	}
+	if _, _, ok := ParseAccelerator("PrintScreen"); ok {
+		t.Fatalf("expected ParseAccelerator(PrintScreen) to fail for local ui.Key matching")
+	}
+
+	acc, clear, cancel, ignored, errMsg := ParseLocalShortcutInput(ui.InputEvent{
+		Kind: ui.InputKeyDown, Key: ui.KeyF,
+	})
+	if acc != "F" || clear || cancel || ignored || errMsg != "" {
+		t.Fatalf("solo F got acc=%q clear=%v cancel=%v ignored=%v err=%q", acc, clear, cancel, ignored, errMsg)
+	}
+	acc, _, _, ignored, errMsg = ParseLocalShortcutInput(ui.InputEvent{
+		Kind: ui.InputKeyDown, Key: ui.KeyC, Mods: ui.Shift,
+	})
+	if acc != "Shift+C" || ignored || errMsg != "" {
+		t.Fatalf("Shift+C got acc=%q ignored=%v err=%q", acc, ignored, errMsg)
+	}
+	_, _, _, _, errMsg = ParseLocalShortcutInput(ui.InputEvent{
+		Kind: ui.InputKeyDown, Code: ui.CodePrintScreen,
+	})
+	if errMsg == "" {
+		t.Fatalf("expected error for unsupported PrintScreen local shortcut")
+	}
+	_, clear, _, _, _ = ParseLocalShortcutInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyBackspace})
+	if !clear {
+		t.Fatalf("expected Backspace to clear local shortcut")
+	}
+	_, _, cancel, _, _ = ParseLocalShortcutInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyEscape})
+	if !cancel {
+		t.Fatalf("expected Escape to cancel local shortcut recording")
+	}
+
+	// 2. Defaults, conflicts, and persistence
+	a := New()
+	a.SetSettingsPath(cfgPath)
+	if got := a.OCRShortcut(); got != DefaultShortcutOCR {
+		t.Fatalf("default OCRShortcut() = %q, want %q", got, DefaultShortcutOCR)
+	}
+	if a.OCRAutoCopy() {
+		t.Fatalf("expected default OCRAutoCopy() == false")
+	}
+
+	// Built-in tool & system conflicts must be rejected
+	for _, bad := range []string{"O", "C", "R", "Enter", "Ctrl+C", "Shift+X", "Ctrl+Shift+A", "Ctrl+Shift+O"} {
+		if err := a.SetOCRShortcut(bad); err == nil {
+			t.Fatalf("expected SetOCRShortcut(%q) to reject conflicting shortcut", bad)
+		}
+	}
+
+	// Valid single key & modifier combos succeed and global hotkeys cannot hijack them
+	if err := a.SetOCRShortcut("Alt+Shift+F"); err != nil {
+		t.Fatalf("SetOCRShortcut(Alt+Shift+F) failed: %v", err)
+	}
+	if err := a.SetHotkey(HotkeyArea, "Alt+Shift+F"); err == nil {
+		t.Fatalf("expected SetHotkey(HotkeyArea, Alt+Shift+F) to reject collision with local OCR shortcut")
+	}
+	if err := a.SetOCRShortcut("F"); err != nil {
+		t.Fatalf("SetOCRShortcut(F) failed: %v", err)
+	}
+	a.SetOCRAutoCopy(true)
+
+	// Reload verifies round-trip persistence
+	b := New()
+	b.SetSettingsPath(cfgPath)
+	if err := b.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings failed: %v", err)
+	}
+	if got := b.OCRShortcut(); got != "F" {
+		t.Fatalf("reloaded OCRShortcut() = %q, want F", got)
+	}
+	if !b.OCRAutoCopy() {
+		t.Fatalf("expected reloaded OCRAutoCopy() == true")
+	}
+
+	// Clearing local OCR shortcut persists "" across restarts
+	if err := b.SetOCRShortcut(""); err != nil {
+		t.Fatalf("SetOCRShortcut(empty) failed: %v", err)
+	}
+	c := New()
+	c.SetSettingsPath(cfgPath)
+	if err := c.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings(cleared) failed: %v", err)
+	}
+	if got := c.OCRShortcut(); got != "" {
+		t.Fatalf("reloaded cleared OCRShortcut() = %q, want empty", got)
+	}
+
+	// Legacy settings.json without shortcut_ocr / ocr_auto_copy keeps defaults
+	legacyCfg := filepath.Join(dir, "legacy_no_local_ocr.json")
+	if err := os.WriteFile(legacyCfg, []byte(`{"hotkey_area": "Alt+Q"}`), 0o644); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	d := New()
+	d.SetSettingsPath(legacyCfg)
+	if err := d.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings(legacy) failed: %v", err)
+	}
+	if d.OCRShortcut() != DefaultShortcutOCR || d.OCRAutoCopy() {
+		t.Fatalf("legacy migration got shortcut=%q autoCopy=%v, want %q / false", d.OCRShortcut(), d.OCRAutoCopy(), DefaultShortcutOCR)
+	}
+
+	// 3. Headless Settings & Help sheet UI test
+	ed := NewEditorState(d)
+	ed.OpenSettings()
+	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
+	})
+	if err := tt.Click("修改选区识字快捷键"); err != nil {
+		t.Fatalf("click 修改选区识字快捷键 failed: %v", err)
+	}
+	if !ed.RecordingLocalOCR() {
+		t.Fatalf("expected RecordingLocalOCR() == true after clicking recorder")
+	}
+	tt.Key(0, ui.KeyF)
+	if got := d.OCRShortcut(); got != "F" {
+		t.Fatalf("after recording solo F, OCRShortcut() = %q, want F", got)
+	}
+	if err := tt.Click("识别后自动复制"); err != nil {
+		t.Fatalf("click 识别后自动复制 switch failed: %v", err)
+	}
+	if !d.OCRAutoCopy() {
+		t.Fatalf("expected OCRAutoCopy() == true after toggling switch")
+	}
+
+	// Close Settings and open Help sheet (F1) to verify dynamic shortcut display
+	tt.Key(0, ui.KeyEscape)
+	tt.Key(0, ui.KeyF1)
+	if !tt.HasText("原地提取文字 (OCR)") || !tt.HasText("F") {
+		t.Fatalf("expected Help sheet to show custom OCR shortcut F, got texts: %q", tt.Texts())
+	}
+
+	// Reopen Settings and clear local OCR shortcut via clear button
+	tt.Key(0, ui.KeyEscape)
+	ed.OpenSettings()
+	tt.Frame()
+	if err := tt.Click("取消选区识字快捷键"); err != nil {
+		t.Fatalf("click 取消选区识字快捷键 failed: %v", err)
+	}
+	if got := d.OCRShortcut(); got != "" {
+		t.Fatalf("after clearing, OCRShortcut() = %q, want empty", got)
+	}
+}
+
+func TestSettingsSwitchHoverClippedToRoundedGroupCard(t *testing.T) {
+	a := New()
+	a.SetThemeMode(ThemeModeDark)
+	ed := NewEditorState(a)
+	ed.OpenSettings()
+	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
+	})
+
+	info, ok := tt.AccessByRole(ui.RoleSwitch, "开机自启")
+	if !ok {
+		t.Fatalf("expected 开机自启 switch row in settings sheet")
+	}
+	row := info.Bounds
+	// Outer top-left corner of the first row lies outside the parent card's Radius(15) arc.
+	cornerX, cornerY := int(row.X)+1, int(row.Y)+1
+	insideX, insideY := int(row.X+row.W*0.5), int(row.Y+row.H*0.5)
+
+	beforeImg := tt.Image()
+	cornerBefore := beforeImg.RGBAAt(cornerX, cornerY)
+	insideBefore := beforeImg.RGBAAt(insideX, insideY)
+
+	tt.Move(float32(insideX), float32(insideY))
+	tt.Advance(300 * time.Millisecond)
+	afterImg := tt.Image()
+	cornerAfter := afterImg.RGBAAt(cornerX, cornerY)
+	insideAfter := afterImg.RGBAAt(insideX, insideY)
+
+	if insideAfter == insideBefore {
+		t.Fatalf("expected hover highlight inside 开机自启 row, pixel stayed %+v", insideAfter)
+	}
+	if cornerAfter != cornerBefore {
+		t.Fatalf("switch hover highlight bled outside rounded settingsGroupCard corner (%d,%d): before=%+v after=%+v", cornerX, cornerY, cornerBefore, cornerAfter)
 	}
 }

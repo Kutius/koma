@@ -391,8 +391,9 @@ func (s *smartRedactState) startSmartRedact(
 }
 
 // RecognizeTextFromImage runs offline OCR (PP-OCRv6 when selected & installed,
-// otherwise enhanced Windows native OCR) asynchronously and presents the result
-// in a lightweight Liquid Glass card.
+// otherwise enhanced Windows native OCR) asynchronously. When OCRAutoCopy is
+// enabled, recognized text is copied straight to the clipboard with a quiet toast
+// without opening a blocking text popup; otherwise results open in a Liquid Glass card.
 func (a *App) RecognizeTextFromImage(img *image.RGBA) {
 	if img == nil {
 		return
@@ -400,6 +401,23 @@ func (a *App) RecognizeTextFromImage(img *image.RGBA) {
 	eng := a.OCREngine()
 	if eng == ocr.EnginePPOCRv6 && !a.PPOCRInstalled() {
 		eng = ocr.EngineSystem
+	}
+	if a.OCRAutoCopy() {
+		go func() {
+			res, _, err := a.RecognizeOCRWithEngine(img, eng)
+			if err != nil {
+				a.NotifyToast("文字识别失败")
+				return
+			}
+			txt := strings.TrimSpace(res.Text)
+			if txt == "" {
+				a.NotifyToast("未识别到可提取的文字")
+				return
+			}
+			a.writeClipboardText(res.Text)
+			a.NotifyToast(fmt.Sprintf("已识别并复制 %d 字到剪贴板", len([]rune(res.Text))))
+		}()
+		return
 	}
 	ow := a.openOCRWindow()
 	ow.runRecognition(img, eng)
@@ -555,7 +573,7 @@ func (o *ocrResultWindow) copyText(closeAfter bool) {
 	if strings.TrimSpace(txt) == "" {
 		return
 	}
-	mygo.Clipboard.WriteText(txt)
+	o.app.writeClipboardText(txt)
 	o.app.NotifyToast(fmt.Sprintf("已复制 %d 字到剪贴板", len([]rune(txt))))
 	if closeAfter {
 		o.Close()

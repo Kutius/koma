@@ -149,9 +149,10 @@ type overlayPane struct {
 
 	// Offline smart redaction & in-place Live Text OCR state (scoped to current selection)
 	smartRedactState
-	redactNotice string
-	redactUntil  time.Time
-	liveOCR      liveTextState
+	redactNotice        string
+	redactUntil         time.Time
+	liveOCR             liveTextState
+	liveOCRSkipAutoCopy bool
 
 	// Silent background QR code detection state (scoped to current selection)
 	qrMu          sync.Mutex
@@ -226,6 +227,75 @@ func (s *overlaySession) closeAll() {
 	}
 	reclaimMemoryAsync()
 	s.app.scheduleTrayTrim()
+}
+
+func (s *overlaySession) getCaptureMode() overlayCaptureMode {
+	if s == nil {
+		return captureModeArea
+	}
+	s.closedMu.Lock()
+	m := s.captureMode
+	s.closedMu.Unlock()
+	return m
+}
+
+func (s *overlaySession) setCaptureMode(m overlayCaptureMode) {
+	if s == nil {
+		return
+	}
+	s.closedMu.Lock()
+	s.captureMode = m
+	s.closedMu.Unlock()
+}
+
+// triggerOCRReentry handles pressing the global OCR hotkey while a capture overlay
+// is already open: if a selection already exists, launch Live Text OCR immediately;
+// otherwise promote the session to direct OCR capture mode.
+func (s *overlaySession) triggerOCRReentry() {
+	if s == nil {
+		return
+	}
+	s.closedMu.Lock()
+	if s.closed {
+		s.closedMu.Unlock()
+		return
+	}
+	panes := append([]*overlayPane(nil), s.panes...)
+	hover := s.hoverPane
+	s.closedMu.Unlock()
+
+	var selected *overlayPane
+	for _, p := range panes {
+		if p.hasSelection {
+			selected = p
+			break
+		}
+	}
+	if selected != nil {
+		run := func() {
+			if s.isClosed() || !selected.hasSelection || selected.textEditing {
+				return
+			}
+			vw, vh := selected.lastViewW, selected.lastViewH
+			if vw <= 0 || vh <= 0 {
+				vw = float32(selected.display.Bounds.Width)
+				vh = float32(selected.display.Bounds.Height)
+			}
+			selected.liveOCRSkipAutoCopy = false
+			selected.toggleLiveOCR(vw, vh)
+		}
+		if selected.win != nil {
+			selected.win.Update(run)
+		} else {
+			run()
+		}
+		return
+	}
+
+	s.setCaptureMode(captureModeOCR)
+	if hover != nil {
+		hover.invalidateWin()
+	}
 }
 
 func (s *overlaySession) isClosed() bool {
@@ -441,7 +511,16 @@ func (a *App) StartLongCapture(hideEditorFirst bool) {
 
 // StartOCRCapture opens the capture overlay in direct OCR mode:
 // once a window, element, or region is selected, it immediately launches in-place Live Text OCR.
+// If a capture overlay is already open, it triggers OCR directly on the active selection
+// (or promotes the open session to direct OCR mode if not yet selected).
 func (a *App) StartOCRCapture(hideEditorFirst bool) {
+	a.mu.Lock()
+	ov := a.activeOverlay
+	a.mu.Unlock()
+	if ov != nil {
+		ov.triggerOCRReentry()
+		return
+	}
 	a.startAreaCaptureMode(hideEditorFirst, captureModeOCR)
 }
 
@@ -581,6 +660,44 @@ func (h *TestOverlayHandle) ApplyOCRWordsForTest(words []winapi.OCRWord) int {
 func (h *TestOverlayHandle) LiveOCRActive() bool        { return h.pane.liveOCR.Active }
 func (h *TestOverlayHandle) LiveOCRSelectedText() string { return h.pane.liveOCR.SelectedText() }
 func (h *TestOverlayHandle) LiveOCRAllText() string      { return h.pane.liveOCR.AllText() }
+func (h *TestOverlayHandle) Closed() bool                { return h.pane.session.isClosed() }
+
+// AttachActiveOverlayForTest registers this test overlay as a.activeOverlay so tests can
+// verify global HotkeyOCR re-entry while an overlay is open.
+func (h *TestOverlayHandle) AttachActiveOverlayForTest() {
+	if app := h.pane.sessionApp(); app != nil {
+		app.mu.Lock()
+		app.activeOverlay = h.pane.session
+		app.mu.Unlock()
+	}
+}
+
+// DeliverLiveOCRResultForTest injects a finished async OCR job so the next frame drains
+// it through the real production completion path (including auto-copy).
+func (h *TestOverlayHandle) DeliverLiveOCRResultForTest(res winapi.OCRResult, errMsg string) {
+	sel := h.pane.selectionPxRect(h.pane.lastViewW, h.pane.lastViewH)
+	if sel.Empty() && h.pane.capture.Image != nil {
+		sel = h.pane.capture.Image.Bounds()
+	}
+	eng := ocr.EngineSystem
+	if app := h.pane.sessionApp(); app != nil {
+		eng = app.OCREngine()
+	}
+	if !h.pane.liveOCR.Active {
+		h.pane.liveOCR.BeginLoading(eng, false)
+	}
+	h.pane.liveOCR.mu.Lock()
+	h.pane.liveOCR.gen++
+	gen := h.pane.liveOCR.gen
+	h.pane.liveOCR.pending = &pendingLiveOCRJob{
+		gen:    gen,
+		region: sel,
+		res:    res,
+		eng:    eng,
+		errMsg: errMsg,
+	}
+	h.pane.liveOCR.mu.Unlock()
+}
 func (h *TestOverlayHandle) ApplyLiveOCRResultForTest(res winapi.OCRResult) {
 	sel := h.pane.selectionPxRect(h.pane.lastViewW, h.pane.lastViewH)
 	if sel.Empty() && h.pane.capture.Image != nil {
@@ -741,7 +858,9 @@ func newTestOverlayPane(a *App, img *image.RGBA, mode overlayCaptureMode) *overl
 		Monitor: winapi.Monitor{Bounds: image.Rect(0, 0, w, h), DPI: 96, Scale: 1, Primary: true},
 		Image:   img,
 	}
-	return newOverlayPane(session, disp, cap, nil)
+	p := newOverlayPane(session, disp, cap, nil)
+	session.panes = []*overlayPane{p}
+	return p
 }
 
 // NewTestOverlayView builds a headless-testable overlay view with a preselected
@@ -1227,6 +1346,7 @@ func (p *overlayPane) toggleLiveOCR(viewW, viewH float32) {
 }
 
 func (p *overlayPane) exitLiveOCR() {
+	p.liveOCRSkipAutoCopy = false
 	p.liveOCR.Exit()
 }
 
@@ -1236,31 +1356,60 @@ func (p *overlayPane) startLiveOCR(viewW, viewH float32, eng ocr.Engine, force b
 	}
 	relPx := p.selectionPxRect(viewW, viewH)
 	winRef := p.win
-	p.liveOCR.StartAsync(p.session.app, p.capture.Image, relPx, eng, force, func() {
+	if p.liveOCR.StartAsync(p.session.app, p.capture.Image, relPx, eng, force, func() {
 		if winRef != nil {
 			winRef.Update(func() {})
 		}
-	})
+	}) {
+		p.maybeAutoCopyLiveOCR()
+	}
 }
 
-func (p *overlayPane) drainPendingLiveOCR() {
-	p.liveOCR.Drain(p.capture.Image, func(res winapi.OCRResult, region image.Rectangle) {
+func (p *overlayPane) drainPendingLiveOCR() (closed bool) {
+	if !p.liveOCR.Drain(p.capture.Image, func(res winapi.OCRResult, region image.Rectangle) {
 		p.cacheSmartRedactWords(p.capture.Image, res.Words, region)
-	})
+	}) {
+		return false
+	}
+	return p.maybeAutoCopyLiveOCR()
+}
+
+func (p *overlayPane) maybeAutoCopyLiveOCR() (closed bool) {
+	if p.liveOCRSkipAutoCopy || !p.liveOCR.Active || p.liveOCR.Loading || !p.liveOCR.HasText() {
+		return false
+	}
+	app := p.sessionApp()
+	if app == nil || !app.OCRAutoCopy() {
+		return false
+	}
+	p.copyLiveOCRTextOpts(true, true)
+	return p.session.isClosed()
 }
 
 func (p *overlayPane) copyLiveOCRText(closeAfter bool) {
+	p.copyLiveOCRTextOpts(closeAfter, false)
+}
+
+func (p *overlayPane) copyLiveOCRTextOpts(closeAfter, autoCopy bool) {
 	txt, _ := p.liveOCR.TextForCopy()
 	if strings.TrimSpace(txt) == "" {
 		return
 	}
 	n := len([]rune(txt))
-	mygo.Clipboard.WriteText(txt)
+	app := p.sessionApp()
+	if app != nil {
+		app.writeClipboardText(txt)
+	} else {
+		mygo.Clipboard.WriteText(txt)
+	}
 	if closeAfter {
-		app := p.session.app
 		p.session.closeAll()
 		if app != nil {
-			app.NotifyToast(fmt.Sprintf("已复制 %d 字到剪贴板", n))
+			if autoCopy {
+				app.NotifyToast(fmt.Sprintf("已识别并复制 %d 字到剪贴板", n))
+			} else {
+				app.NotifyToast(fmt.Sprintf("已复制 %d 字到剪贴板", n))
+			}
 		}
 		return
 	}
@@ -1347,6 +1496,7 @@ func (p *overlayPane) resetSelection() {
 	p.redoStack = nil
 	p.nextCounter = 1
 	p.selEffectBmp = nil
+	p.liveOCRSkipAutoCopy = false
 	p.clearRedactCache()
 	p.resetQRState()
 }

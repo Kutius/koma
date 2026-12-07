@@ -17,6 +17,9 @@ func (e *EditorState) SettingsOpen() bool { return e.settingsOpen }
 // RecordingHotkey reports which hotkey action is currently listening for input ("" if none).
 func (e *EditorState) RecordingHotkey() HotkeyAction { return e.recordingHotkey }
 
+// RecordingLocalOCR reports whether the in-app OCR shortcut recorder is listening for input.
+func (e *EditorState) RecordingLocalOCR() bool { return e.recordingLocalOCR }
+
 func (e *EditorState) closeSettingsSelects() {
 	e.themeSelectOpen = false
 	e.formatSelectOpen = false
@@ -40,6 +43,7 @@ func (e *EditorState) OpenSettings() {
 	e.autoCheckUpdatesToggle = e.app.AutomaticUpdateChecks()
 	e.quickSaveToggle = e.app.QuickSave()
 	e.persistHistoryToggle = e.app.PersistHistory()
+	e.ocrAutoCopyToggle = e.app.OCRAutoCopy()
 	e.redactKeywordsInput = e.app.RedactKeywords()
 	e.syncSettingsSelectChoices()
 	e.closeSettingsSelects()
@@ -83,6 +87,7 @@ func (e *EditorState) ensureHotkeyRecHandles() {
 
 func (e *EditorState) startRecordingHotkey(c *ui.Context, idx int, action HotkeyAction) {
 	e.ensureHotkeyRecHandles()
+	e.recordingLocalOCR = false
 	e.recordingHotkey = action
 	e.settingsErr = ""
 	e.app.PauseGlobalShortcuts()
@@ -91,9 +96,18 @@ func (e *EditorState) startRecordingHotkey(c *ui.Context, idx int, action Hotkey
 	}
 }
 
+func (e *EditorState) startRecordingLocalOCR(c *ui.Context) {
+	e.recordingHotkey = ""
+	e.recordingLocalOCR = true
+	e.settingsErr = ""
+	e.app.PauseGlobalShortcuts()
+	e.localOCRRecHandle.Focus(c)
+}
+
 func (e *EditorState) stopRecordingHotkey() {
-	if e.recordingHotkey != "" {
+	if e.recordingHotkey != "" || e.recordingLocalOCR {
 		e.recordingHotkey = ""
+		e.recordingLocalOCR = false
 		e.app.ResumeGlobalShortcuts()
 	}
 }
@@ -101,6 +115,7 @@ func (e *EditorState) stopRecordingHotkey() {
 func (e *EditorState) commitHotkey(action HotkeyAction, acc string) {
 	err := e.app.SetHotkey(action, acc)
 	e.recordingHotkey = ""
+	e.recordingLocalOCR = false
 	if err != nil {
 		e.settingsErr = err.Error()
 		return
@@ -110,6 +125,22 @@ func (e *EditorState) commitHotkey(action HotkeyAction, acc string) {
 		e.SetToast("已取消「" + hotkeyLabel(action) + "」快捷键")
 	} else {
 		e.SetToast(fmt.Sprintf("已设置「%s」为 %s", hotkeyLabel(action), FormatHotkeyDisplay(acc)))
+	}
+}
+
+func (e *EditorState) commitLocalOCRShortcut(acc string) {
+	err := e.app.SetOCRShortcut(acc)
+	e.recordingLocalOCR = false
+	e.recordingHotkey = ""
+	if err != nil {
+		e.settingsErr = err.Error()
+		return
+	}
+	e.settingsErr = ""
+	if acc == "" {
+		e.SetToast("已取消「选区识字」快捷键")
+	} else {
+		e.SetToast(fmt.Sprintf("已设置「选区识字」为 %s", FormatHotkeyDisplay(acc)))
 	}
 }
 
@@ -151,17 +182,19 @@ type helpShortcutRow struct {
 	key, desc string
 }
 
-var helpAnnotateRows = []helpShortcutRow{
-	{"R / O / A / P / H", "矩形 / 椭圆 / 箭头 / 画笔 / 荧光"},
-	{"X / B / S", "马赛克 / 模糊 / 聚光灯"},
-	{"Shift+X / Alt+单击", "智能打码 / 整行打码"},
-	{"Shift+O", "原地提取文字 (OCR)"},
-	{"T / N / M / C", "文字 / 序号 / 测距 / 裁剪"},
-	{"[ / ]", "调节字号 / 线宽 / 粒度"},
-	{"Ctrl+Z / Ctrl+Y", "撤销 / 重做"},
-	{"Ctrl+C / S / T", "复制 / 保存 / 贴图"},
-	{"Ctrl+,", "打开设置"},
-	{"滚轮 / Alt+滚轮", "贴图缩放 / 透明度"},
+func helpAnnotateRows(ocrShortcut string) []helpShortcutRow {
+	return []helpShortcutRow{
+		{"R / O / A / P / H", "矩形 / 椭圆 / 箭头 / 画笔 / 荧光"},
+		{"X / B / S", "马赛克 / 模糊 / 聚光灯"},
+		{"Shift+X / Alt+单击", "智能打码 / 整行打码"},
+		{FormatHotkeyDisplay(ocrShortcut), "原地提取文字 (OCR)"},
+		{"T / N / M / C", "文字 / 序号 / 测距 / 裁剪"},
+		{"[ / ]", "调节字号 / 线宽 / 粒度"},
+		{"Ctrl+Z / Ctrl+Y", "撤销 / 重做"},
+		{"Ctrl+C / S / T", "复制 / 保存 / 贴图"},
+		{"Ctrl+,", "打开设置"},
+		{"滚轮 / Alt+滚轮", "贴图缩放 / 透明度"},
+	}
 }
 
 func renderHelpColumn(c *ui.Context, tk appleTokens, title string, rows []helpShortcutRow) {
@@ -197,7 +230,7 @@ func (e *EditorState) renderHelpSheet(c *ui.Context, tk appleTokens) {
 	}, func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Start).Children(func() {
 			renderHelpColumn(c, tk, "全局与截图遮罩", globalRows)
-			renderHelpColumn(c, tk, "标注与贴图", helpAnnotateRows)
+			renderHelpColumn(c, tk, "标注与贴图", helpAnnotateRows(e.app.OCRShortcut()))
 		})
 	})
 }
@@ -208,7 +241,7 @@ func settingsSectionTitle(c *ui.Context, tk appleTokens, title string) {
 }
 
 func settingsGroupCard(c *ui.Context, tk appleTokens, body func()) {
-	ui.Column(c).Radius(15).
+	ui.Column(c).Radius(15).Clip().
 		Background(tk.groupBg).
 		Border(1, tk.groupBorder).
 		Children(body)
@@ -524,100 +557,20 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 								settingsInsetDivider(c, tk)
 							}
 							idx, m := i, meta
-							acc := e.app.Hotkey(m.Action)
-							recording := e.recordingHotkey == m.Action
-
-							ui.Row(c.Key("hk-row-"+string(m.Action))).
-								Height(40).Padding(0, 10, 0, 14).Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, m.Label).FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Grow(1)
-
-								recLabel := FormatHotkeyDisplay(acc)
-								recTip := "点击录制快捷键（录制时按 Backspace 可取消）"
-								if recording {
-									recLabel = "请按下快捷键…"
-									recTip = "按下组合键保存，Esc 退出，Backspace 取消快捷键"
-								}
-
-								pill := ui.Row(c.Key("hk-rec-"+string(m.Action))).
-									Height(26).MinWidth(124).Padding(0, 11, 0, 11).Radius(8).
-									AlignItems(ui.Center).Justify(ui.Center).
-									Focusable().Bind(&e.hotkeyRecHandles[idx]).
-									Role(ui.RoleButton).Label("修改" + m.Label + "快捷键").
-									Cursor(ui.CursorPointer).Tooltip(recTip)
-
-								fg := tk.textPrimary
-								if recording {
-									pill.Background(tk.inks.AccentFill).Border(1.5, tk.inks.Accent)
-									fg = tk.inks.Accent
-								} else {
-									if acc == "" {
-										fg = tk.textTertiary
-									}
-									if pill.Hovered() {
-										pill.Background(tk.hoverFill).Border(1, tk.inks.AccentBorder)
-									} else {
-										styleSettingsFieldSurface(pill, tk)
-									}
-								}
-								pill.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
-								glasswork.ApplyLiquidButton(pill, glasswork.CompactButtonOpts())
-
-								if recording {
-									pill.HandleInput(func(ev ui.InputEvent) bool {
-										if ev.Kind != ui.InputKeyDown {
-											return false
-										}
-										nextAcc, clear, cancel, ignored, errMsg := ParseHotkeyInput(ev)
-										switch {
-										case ignored:
-										case cancel:
-											e.stopRecordingHotkey()
-											e.settingsErr = ""
-										case clear:
-											e.commitHotkey(m.Action, "")
-										case errMsg != "":
-											e.settingsErr = errMsg
-										default:
-											e.commitHotkey(m.Action, nextAcc)
-										}
-										return true
-									})
-								}
-
-								pill.Children(func() {
-									ui.Text(c, recLabel).FontSize(11.5).FontWeight(600).LetterSpacing(0.15).TextColor(fg).SingleLine()
-								})
-								if pill.Clicked() {
-									if recording {
-										e.stopRecordingHotkey()
-										e.settingsErr = ""
-									} else {
-										e.startRecordingHotkey(c, idx, m.Action)
-									}
-								}
-
-								if acc != "" && !recording {
-									clrBtn := ui.Box(c.Key("hk-clr-"+string(m.Action))).
-										Size(24, 24).Center().Radius(12).
-										Role(ui.RoleButton).Label("取消" + m.Label + "快捷键").
-										Cursor(ui.CursorPointer).Tooltip("取消快捷键")
-									cCol := tk.textTertiary
-									hov := clrBtn.Hovered()
-									if hov {
-										clrBtn.Background(tk.inks.DangerFill)
-										cCol = tk.inks.Danger
-									}
-									clrBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
-									glasswork.ApplyLiquidButton(clrBtn, glasswork.CompactButtonOpts())
-									clrBtn.Children(func() {
-										ui.Icon(c, icons.Close.For(hov || clrBtn.Pressed())).Size(14, 14).TextColor(cCol).ContentTransition(glasswork.ContentIcon)
-									})
-									if clrBtn.Clicked() {
-										e.commitHotkey(m.Action, "")
-									}
-								} else {
-									ui.Box(c).Size(24, 24)
-								}
+							e.renderShortcutRecorderRow(c, tk, shortcutRecorderRowOpts{
+								rowKey:     "hk-row-" + string(m.Action),
+								recKey:     "hk-rec-" + string(m.Action),
+								clrKey:     "hk-clr-" + string(m.Action),
+								title:      m.Label,
+								actionName: m.Label,
+								acc:        e.app.Hotkey(m.Action),
+								recording:  e.recordingHotkey == m.Action,
+								handle:     &e.hotkeyRecHandles[idx],
+								idleTip:    "点击录制快捷键（录制时按 Backspace 可取消）",
+								recTip:     "按下组合键保存，Esc 退出，Backspace 取消快捷键",
+								parse:      ParseHotkeyInput,
+								onStart:    func() { e.startRecordingHotkey(c, idx, m.Action) },
+								onCommit:   func(next string) { e.commitHotkey(m.Action, next) },
 							})
 						}
 					})
@@ -726,6 +679,35 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 						})
 						settingsInsetDivider(c, tk)
 
+						e.renderShortcutRecorderRow(c, tk, shortcutRecorderRowOpts{
+							rowKey:     "settings-ocr-shortcut-row",
+							recKey:     "settings-ocr-shortcut-rec",
+							clrKey:     "settings-ocr-shortcut-clr",
+							title:      "选区识字快捷键",
+							actionName: "选区识字",
+							acc:        e.app.OCRShortcut(),
+							recording:  e.recordingLocalOCR,
+							handle:     &e.localOCRRecHandle,
+							idleTip:    "点击录制截图遮罩/工作台识字快捷键（默认 Shift + C，支持单键或组合键，按 Backspace 取消）",
+							recTip:     "按下单键或组合键保存，Esc 退出，Backspace 取消快捷键",
+							parse:      ParseLocalShortcutInput,
+							onStart:    func() { e.startRecordingLocalOCR(c) },
+							onCommit:   e.commitLocalOCRShortcut,
+						})
+						settingsInsetDivider(c, tk)
+
+						e.renderLiquidSwitchRowTip(c, tk, "settings-ocr-autocopy", "识别后自动复制",
+							"开启后，识字完成将自动复制全部文字并收起截图遮罩（按住 Alt 点击「提取文字」可临时保留原位选字）",
+							&e.ocrAutoCopyToggle, func(on bool) {
+								e.app.SetOCRAutoCopy(on)
+								if on {
+									e.SetToast("已开启识别后自动复制")
+								} else {
+									e.SetToast("已关闭识别后自动复制（保持原位划词）")
+								}
+							})
+						settingsInsetDivider(c, tk)
+
 						ui.Row(c.Key("settings-redact-kw-row")).
 							Height(42).Padding(0, 12, 0, 14).Gap(10).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, "敏感词").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).SingleLine().Shrink(0)
@@ -750,6 +732,117 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 				Background(tk.inks.DangerFill).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, e.settingsErr).FontSize(12).FontWeight(600).TextColor(tk.inks.Danger)
 			})
+		}
+	})
+}
+
+type shortcutRecorderRowOpts struct {
+	rowKey     string
+	recKey     string
+	clrKey     string
+	title      string
+	actionName string
+	acc        string
+	recording  bool
+	handle     *ui.Handle
+	idleTip    string
+	recTip     string
+	parse      func(ui.InputEvent) (acc string, clear, cancel, ignored bool, errMsg string)
+	onStart    func()
+	onCommit   func(string)
+}
+
+func (e *EditorState) renderShortcutRecorderRow(c *ui.Context, tk appleTokens, opts shortcutRecorderRowOpts) {
+	ui.Row(c.Key(opts.rowKey)).
+		Height(40).Padding(0, 10, 0, 14).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, opts.title).FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Grow(1)
+
+		recLabel := FormatHotkeyDisplay(opts.acc)
+		recTip := opts.idleTip
+		if opts.recording {
+			recLabel = "请按下快捷键…"
+			recTip = opts.recTip
+		}
+
+		pill := ui.Row(c.Key(opts.recKey)).
+			Height(26).MinWidth(124).Padding(0, 11, 0, 11).Radius(8).
+			AlignItems(ui.Center).Justify(ui.Center).
+			Focusable().Bind(opts.handle).
+			Role(ui.RoleButton).Label("修改" + opts.actionName + "快捷键").
+			Cursor(ui.CursorPointer).Tooltip(recTip)
+
+		fg := tk.textPrimary
+		if opts.recording {
+			pill.Background(tk.inks.AccentFill).Border(1.5, tk.inks.Accent)
+			fg = tk.inks.Accent
+		} else {
+			if opts.acc == "" {
+				fg = tk.textTertiary
+			}
+			if pill.Hovered() {
+				pill.Background(tk.hoverFill).Border(1, tk.inks.AccentBorder)
+			} else {
+				styleSettingsFieldSurface(pill, tk)
+			}
+		}
+		pill.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+		glasswork.ApplyLiquidButton(pill, glasswork.CompactButtonOpts())
+
+		if opts.recording {
+			pill.HandleInput(func(ev ui.InputEvent) bool {
+				if ev.Kind != ui.InputKeyDown {
+					return false
+				}
+				nextAcc, clear, cancel, ignored, errMsg := opts.parse(ev)
+				switch {
+				case ignored:
+				case cancel:
+					e.stopRecordingHotkey()
+					e.settingsErr = ""
+				case clear:
+					opts.onCommit("")
+				case errMsg != "":
+					e.settingsErr = errMsg
+				default:
+					opts.onCommit(nextAcc)
+				}
+				return true
+			})
+		}
+
+		pill.Children(func() {
+			ui.Text(c, recLabel).FontSize(11.5).FontWeight(600).LetterSpacing(0.15).TextColor(fg).SingleLine()
+		})
+		if pill.Clicked() {
+			if opts.recording {
+				e.stopRecordingHotkey()
+				e.settingsErr = ""
+			} else {
+				opts.onStart()
+			}
+		}
+
+		if opts.acc != "" && !opts.recording {
+			clrBtn := ui.Box(c.Key(opts.clrKey)).
+				Size(24, 24).Center().Radius(12).
+				Role(ui.RoleButton).Label("取消" + opts.actionName + "快捷键").
+				Cursor(ui.CursorPointer).Tooltip("取消快捷键")
+			cCol := tk.textTertiary
+			hov := clrBtn.Hovered()
+			if hov {
+				clrBtn.Background(tk.inks.DangerFill)
+				cCol = tk.inks.Danger
+			}
+			clrBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+			glasswork.ApplyLiquidButton(clrBtn, glasswork.CompactButtonOpts())
+			clrBtn.Children(func() {
+				ui.Icon(c, icons.Close.For(hov || clrBtn.Pressed())).Size(14, 14).TextColor(cCol).ContentTransition(glasswork.ContentIcon)
+			})
+			if clrBtn.Clicked() {
+				opts.onCommit("")
+			}
+		} else {
+			ui.Box(c).Size(24, 24)
 		}
 	})
 }

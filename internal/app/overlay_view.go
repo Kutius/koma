@@ -113,10 +113,11 @@ func (p *overlayPane) refreshHoverAfterRightClick(mx, my, viewW, viewH float32) 
 }
 
 func (p *overlayPane) dispatchCaptureModeAction(viewW, viewH float32) {
-	switch p.session.captureMode {
+	switch p.session.getCaptureMode() {
 	case captureModeLong:
 		p.commitLongCapture(viewW, viewH)
 	case captureModeOCR:
+		p.liveOCRSkipAutoCopy = false
 		p.toggleLiveOCR(viewW, viewH)
 	}
 }
@@ -135,7 +136,9 @@ func (p *overlayPane) view(c *ui.Context) {
 	viewW, viewH := c.Size()
 	p.lastViewW, p.lastViewH = viewW, viewH
 	p.drainPendingRedact()
-	p.drainPendingLiveOCR()
+	if p.drainPendingLiveOCR() {
+		return
+	}
 	p.syncQRScan(viewW, viewH)
 	if !p.hasSelection && p.snapEnabled && p.mouseInside && p.snapPolicy == snapPolicyElement && p.session != nil && p.session.currentElemVersion() != p.lastElemVer {
 		p.refreshSnapStack(p.mouseX, p.mouseY, viewW, viewH)
@@ -206,9 +209,12 @@ func (p *overlayPane) view(c *ui.Context) {
 			}
 		}
 	} else if p.hasSelection {
-		if c.Shortcut(ui.Shift, ui.KeyO) && !c.FocusTakesText() {
-			p.toggleLiveOCR(viewW, viewH)
-			return
+		if app := p.sessionApp(); app != nil {
+			if mods, key, ok := app.OCRShortcutBinding(); ok && c.Shortcut(mods, key) && !c.FocusTakesText() {
+				p.liveOCRSkipAutoCopy = false
+				p.toggleLiveOCR(viewW, viewH)
+				return
+			}
 		}
 		if p.liveOCR.Active && !c.FocusTakesText() {
 			if c.Shortcut(ui.Ctrl, ui.KeyA) && !p.liveOCR.Loading {
@@ -750,6 +756,9 @@ func (p *overlayPane) view(c *ui.Context) {
 		})
 
 		surface.Draw(func(pt *ui.Painter, r ui.Rect) {
+			if p.bmp == nil || p.capture.Image == nil {
+				return
+			}
 			pt.Image(p.bmp, r, ui.FillBox)
 
 			veil := ui.RGBA(0, 0, 0, 0.42)

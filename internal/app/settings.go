@@ -34,6 +34,9 @@ const (
 	DefaultHotkeyFull  = "Ctrl+Shift+S"
 	DefaultHotkeyDelay = "Ctrl+Shift+D"
 	DefaultHotkeyPin   = "Ctrl+Shift+P"
+
+	// Default in-app shortcut for Live Text OCR in the capture overlay and Studio.
+	DefaultShortcutOCR = "Shift+C"
 )
 
 // Supported export image formats for quick save and default save dialog filter.
@@ -115,6 +118,8 @@ type persistedSettings struct {
 	PersistHistory     *bool   `json:"persist_history,omitempty"`
 	WindowCaptureStyle *string `json:"window_capture_style,omitempty"`
 	OCREngine          *string `json:"ocr_engine,omitempty"`
+	OCRAutoCopy        *bool   `json:"ocr_auto_copy,omitempty"`
+	ShortcutOCR        *string `json:"shortcut_ocr,omitempty"`
 	RedactKeywords     *string `json:"redact_keywords,omitempty"`
 }
 
@@ -220,6 +225,17 @@ func (a *App) LoadSettings() error {
 	if ps.OCREngine != nil {
 		a.ocrEngine = ocr.NormalizeEngine(*ps.OCREngine)
 	}
+	if ps.OCRAutoCopy != nil {
+		a.ocrAutoCopy = *ps.OCRAutoCopy
+	}
+	if ps.ShortcutOCR != nil {
+		raw := strings.TrimSpace(*ps.ShortcutOCR)
+		if raw == "" {
+			a.shortcutOCR = ""
+		} else if _, _, canonical, ok := parseAcceleratorCanonical(raw); ok {
+			a.shortcutOCR = canonical
+		}
+	}
 	if ps.RedactKeywords != nil {
 		a.redactKeywords = strings.TrimSpace(*ps.RedactKeywords)
 	}
@@ -239,6 +255,8 @@ func (a *App) SaveSettings() error {
 	persistHistory := a.persistHistory
 	winCapStyle := string(normalizeWindowCaptureStyle(string(a.windowCaptureStyle)))
 	ocrEng := string(ocr.NormalizeEngine(string(a.ocrEngine)))
+	ocrAutoCopy := a.ocrAutoCopy
+	shortcutOCR := a.shortcutOCR
 	redactKw := a.redactKeywords
 	ps := persistedSettings{
 		ThemeMode:          &themeMode,
@@ -249,6 +267,8 @@ func (a *App) SaveSettings() error {
 		PersistHistory:     &persistHistory,
 		WindowCaptureStyle: &winCapStyle,
 		OCREngine:          &ocrEng,
+		OCRAutoCopy:        &ocrAutoCopy,
+		ShortcutOCR:        &shortcutOCR,
 		RedactKeywords:     &redactKw,
 	}
 	for _, m := range hotkeyOrder {
@@ -343,6 +363,92 @@ func (a *App) SetOCREngine(eng ocr.Engine) {
 	a.ocrEngine = eng
 	a.mu.Unlock()
 	_ = a.SaveSettings()
+}
+
+// OCRAutoCopy reports whether OCR automatically copies recognized text to clipboard.
+func (a *App) OCRAutoCopy() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.ocrAutoCopy
+}
+
+// SetOCRAutoCopy toggles automatic clipboard copy after OCR and persists the preference.
+func (a *App) SetOCRAutoCopy(on bool) {
+	a.mu.Lock()
+	a.ocrAutoCopy = on
+	a.mu.Unlock()
+	_ = a.SaveSettings()
+}
+
+// OCRShortcut returns the configured in-app OCR shortcut accelerator ("" if disabled).
+func (a *App) OCRShortcut() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.shortcutOCR
+}
+
+// OCRShortcutBinding returns the parsed modifier and key for the in-app OCR shortcut.
+func (a *App) OCRShortcutBinding() (ui.Modifiers, ui.Key, bool) {
+	acc := a.OCRShortcut()
+	if acc == "" {
+		return 0, ui.KeyUnknown, false
+	}
+	mods, key, _, ok := parseAcceleratorCanonical(acc)
+	return mods, key, ok
+}
+
+// SetOCRShortcut updates or clears (acc == "") the in-app OCR shortcut used in the
+// capture overlay and Studio, validating against built-in and global shortcut conflicts.
+func (a *App) SetOCRShortcut(acc string) error {
+	acc = strings.TrimSpace(acc)
+
+	var canonical string
+	if acc != "" {
+		mods, key, canon, ok := parseAcceleratorCanonical(acc)
+		if !ok {
+			return fmt.Errorf("不支持将该按键设为选区识字快捷键")
+		}
+		if owner := localShortcutConflict(mods, key); owner != "" {
+			return fmt.Errorf("快捷键 %s 已被「%s」占用", FormatHotkeyDisplay(canon), owner)
+		}
+		canonical = canon
+	}
+
+	a.mu.Lock()
+	if canonical != "" {
+		for _, m := range hotkeyOrder {
+			if strings.EqualFold(a.hotkeys[m.Action], canonical) {
+				a.mu.Unlock()
+				if m.Action == HotkeyOCR {
+					return fmt.Errorf("快捷键 %s 已设为全局「文字识别」，截屏时可直接按下触发", FormatHotkeyDisplay(canonical))
+				}
+				return fmt.Errorf("快捷键 %s 已被全局「%s」使用", FormatHotkeyDisplay(canonical), m.Label)
+			}
+		}
+	}
+	a.shortcutOCR = canonical
+	wasPaused := a.hotkeysPaused
+	a.mu.Unlock()
+
+	if wasPaused {
+		a.ResumeGlobalShortcuts()
+	}
+	_ = a.SaveSettings()
+	return nil
+}
+
+// writeClipboardText writes text to the OS clipboard (or test hook when configured).
+func (a *App) writeClipboardText(txt string) {
+	if a != nil {
+		a.mu.Lock()
+		hook := a.clipboardWriteHook
+		a.mu.Unlock()
+		if hook != nil {
+			hook(txt)
+			return
+		}
+	}
+	mygo.Clipboard.WriteText(txt)
 }
 
 // RedactKeywords returns the user-configured custom sensitive keywords string.
@@ -691,6 +797,10 @@ func (a *App) SetHotkey(action HotkeyAction, acc string) error {
 				return fmt.Errorf("快捷键 %s 已被「%s」使用", FormatHotkeyDisplay(acc), m.Label)
 			}
 		}
+		if a.shortcutOCR != "" && strings.EqualFold(a.shortcutOCR, acc) {
+			a.mu.Unlock()
+			return fmt.Errorf("快捷键 %s 已被「选区识字」使用", FormatHotkeyDisplay(acc))
+		}
 	}
 	oldAcc := a.hotkeys[action]
 	wasPaused := a.hotkeysPaused
@@ -734,6 +844,9 @@ func (a *App) ResetDefaultHotkeys() error {
 	a.mu.Lock()
 	for _, m := range hotkeyOrder {
 		a.hotkeys[m.Action] = m.Default
+		if a.shortcutOCR != "" && strings.EqualFold(a.shortcutOCR, m.Default) {
+			a.shortcutOCR = DefaultShortcutOCR
+		}
 	}
 	a.hotkeysPaused = false
 	a.mu.Unlock()
@@ -840,21 +953,247 @@ func ParseHotkeyInput(ev ui.InputEvent) (acc string, clear, cancel, ignored bool
 		return "", false, false, false, "请搭配 Ctrl、Alt 或 Win 组合键"
 	}
 
+	return formatCanonicalAccelerator(ev.Mods, keyName), false, false, false, ""
+}
+
+// ParseLocalShortcutInput converts a MyGo key-down event into a canonical accelerator
+// suitable for window-local shortcuts (allowing solo keys and Shift+Key combos in
+// addition to Ctrl/Alt/Win combos). Bare Esc cancels; bare Backspace/Delete clears.
+func ParseLocalShortcutInput(ev ui.InputEvent) (acc string, clear, cancel, ignored bool, errMsg string) {
+	if ev.Kind != ui.InputKeyDown || ev.Repeat {
+		return "", false, false, true, ""
+	}
+	switch ev.Code {
+	case ui.CodeControlLeft, ui.CodeControlRight,
+		ui.CodeShiftLeft, ui.CodeShiftRight,
+		ui.CodeAltLeft, ui.CodeAltRight,
+		ui.CodeSuperLeft, ui.CodeSuperRight,
+		ui.CodeCapsLock, ui.CodeNumLock, ui.CodeScrollLock:
+		return "", false, false, true, ""
+	}
+	if ev.Mods == 0 {
+		if ev.Key == ui.KeyEscape {
+			return "", false, true, false, ""
+		}
+		if ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete {
+			return "", true, false, false, ""
+		}
+	}
+	if _, unsupported := specialCodeNames[ev.Code]; unsupported {
+		return "", false, false, false, "不支持将该按键设为选区识字快捷键"
+	}
+	keyName := localKeyNameFromEvent(ev)
+	if keyName == "" {
+		return "", false, false, true, ""
+	}
+	return formatCanonicalAccelerator(ev.Mods, keyName), false, false, false, ""
+}
+
+func formatCanonicalAccelerator(mods ui.Modifiers, keyName string) string {
 	var parts []string
-	if ev.Mods&ui.Ctrl != 0 {
+	if mods&ui.Ctrl != 0 {
 		parts = append(parts, "Ctrl")
 	}
-	if ev.Mods&ui.Alt != 0 {
+	if mods&ui.Alt != 0 {
 		parts = append(parts, "Alt")
 	}
-	if ev.Mods&ui.Shift != 0 {
+	if mods&ui.Shift != 0 {
 		parts = append(parts, "Shift")
 	}
-	if ev.Mods&ui.Super != 0 {
+	if mods&ui.Super != 0 {
 		parts = append(parts, "Super")
 	}
 	parts = append(parts, keyName)
-	return strings.Join(parts, "+"), false, false, false, ""
+	return strings.Join(parts, "+")
+}
+
+// ParseAccelerator parses a canonical accelerator string (e.g. "Shift+C", "Alt+O", "F2")
+// into a MyGo (Modifiers, Key) pair for c.Shortcut matching.
+func ParseAccelerator(acc string) (ui.Modifiers, ui.Key, bool) {
+	mods, key, _, ok := parseAcceleratorCanonical(acc)
+	return mods, key, ok
+}
+
+func parseAcceleratorCanonical(acc string) (ui.Modifiers, ui.Key, string, bool) {
+	acc = strings.TrimSpace(acc)
+	if acc == "" {
+		return 0, ui.KeyUnknown, "", false
+	}
+	parts := strings.Split(acc, "+")
+	var mods ui.Modifiers
+	keyToken := ""
+	for i, raw := range parts {
+		tok := strings.TrimSpace(raw)
+		if tok == "" {
+			return 0, ui.KeyUnknown, "", false
+		}
+		if i < len(parts)-1 {
+			switch strings.ToLower(tok) {
+			case "ctrl", "control":
+				mods |= ui.Ctrl
+			case "alt":
+				mods |= ui.Alt
+			case "shift":
+				mods |= ui.Shift
+			case "super", "win", "meta":
+				mods |= ui.Super
+			default:
+				return 0, ui.KeyUnknown, "", false
+			}
+			continue
+		}
+		keyToken = tok
+	}
+	key, keyName, ok := parseKeyToken(keyToken)
+	if !ok {
+		return 0, ui.KeyUnknown, "", false
+	}
+	return mods, key, formatCanonicalAccelerator(mods, keyName), true
+}
+
+func parseKeyToken(tok string) (ui.Key, string, bool) {
+	if len(tok) == 1 {
+		b := tok[0]
+		if b >= 'a' && b <= 'z' {
+			b -= 'a' - 'A'
+		}
+		if b >= 'A' && b <= 'Z' {
+			return ui.KeyA + ui.Key(b-'A'), string(b), true
+		}
+		if b >= '0' && b <= '9' {
+			return ui.Key0 + ui.Key(b-'0'), string(b), true
+		}
+	}
+	upper := strings.ToUpper(tok)
+	if len(upper) >= 2 && upper[0] == 'F' {
+		var n int
+		if _, err := fmt.Sscanf(upper[1:], "%d", &n); err == nil && n >= 1 && n <= 12 && fmt.Sprintf("F%d", n) == upper {
+			return ui.KeyF1 + ui.Key(n-1), upper, true
+		}
+	}
+	for k, name := range specialKeyNames {
+		if strings.EqualFold(name, tok) {
+			return k, name, true
+		}
+	}
+	return ui.KeyUnknown, "", false
+}
+
+func localShortcutConflict(mods ui.Modifiers, key ui.Key) string {
+	switch mods {
+	case 0:
+		switch key {
+		case ui.KeyEscape:
+			return "取消 / 退出"
+		case ui.KeyEnter:
+			return "完成截图"
+		case ui.KeySpace:
+			return "窗口吸附"
+		case ui.KeyTab:
+			return "切换吸附 / 色值格式"
+		case ui.KeyBackspace, ui.KeyDelete:
+			return "删除标注"
+		case ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown:
+			return "方向键微调"
+		case ui.KeyF1:
+			return "快捷键帮助"
+		case ui.KeyR:
+			return "矩形工具"
+		case ui.KeyO:
+			return "椭圆工具"
+		case ui.KeyA:
+			return "箭头工具"
+		case ui.KeyP:
+			return "画笔工具"
+		case ui.KeyH:
+			return "荧光笔工具"
+		case ui.KeyX:
+			return "马赛克工具"
+		case ui.KeyB:
+			return "模糊工具"
+		case ui.KeyT:
+			return "文字工具"
+		case ui.KeyN:
+			return "序号工具"
+		case ui.KeyM:
+			return "测距工具"
+		case ui.KeyE:
+			return "工作台编辑"
+		case ui.KeyL:
+			return "长截图 / 直线工具"
+		case ui.KeyW:
+			return "窗口圆角样式"
+		case ui.KeyV:
+			return "选择工具"
+		case ui.KeyS:
+			return "聚光灯工具"
+		case ui.KeyC:
+			return "裁剪 / 取色复制"
+		case ui.KeyBracketLeft, ui.KeyBracketRight:
+			return "调节工具尺寸"
+		}
+	case ui.Shift:
+		switch key {
+		case ui.KeyTab:
+			return "切换吸附层级"
+		case ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown:
+			return "大步微调"
+		case ui.KeyX:
+			return "智能打码"
+		case ui.KeyS:
+			return "保存 HDR 原图"
+		}
+	case ui.Alt:
+		switch key {
+		case ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown:
+			return "调整选区边界"
+		}
+	case ui.Ctrl:
+		switch key {
+		case ui.KeyC:
+			return "复制"
+		case ui.KeyV:
+			return "粘贴"
+		case ui.KeyS:
+			return "保存"
+		case ui.KeyZ:
+			return "撤销"
+		case ui.KeyY:
+			return "重做"
+		case ui.KeyA:
+			return "全选文字"
+		case ui.KeyT, ui.KeyP:
+			return "贴图到桌面"
+		case ui.KeyO:
+			return "打开图片"
+		case ui.KeyComma:
+			return "打开设置"
+		case ui.Key0, ui.Key1:
+			return "缩放画布"
+		}
+	case ui.Ctrl | ui.Shift:
+		if key == ui.KeyZ {
+			return "重做"
+		}
+	}
+	return ""
+}
+
+func localKeyNameFromEvent(ev ui.InputEvent) string {
+	k := ev.Key
+	if k == ui.KeyUnknown {
+		k = ev.PhysicalKey
+	}
+	if k >= ui.KeyA && k <= ui.KeyZ {
+		return string(rune('A' + (k - ui.KeyA)))
+	}
+	if k >= ui.Key0 && k <= ui.Key9 {
+		return string(rune('0' + (k - ui.Key0)))
+	}
+	if k >= ui.KeyF1 && k <= ui.KeyF12 {
+		return fmt.Sprintf("F%d", int(k-ui.KeyF1)+1)
+	}
+	return specialKeyNames[k]
 }
 
 var specialCodeNames = map[ui.KeyCode]string{

@@ -186,7 +186,18 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		if glassToolBtn(c, inks, icons.LongCapture, "长截图", "滚动长截图 (L)", false, false) {
 			p.commitLongCapture(viewW, viewH)
 		}
-		if glassToolBtn(c, inks, icons.OCR, "提取文字", "提取文字 (Shift+O)", p.liveOCR.Active, false) {
+		ocrShortcut := ""
+		ocrAutoCopy := false
+		if app := p.sessionApp(); app != nil {
+			ocrShortcut = app.OCRShortcut()
+			ocrAutoCopy = app.OCRAutoCopy()
+		}
+		ocrTip := FormatHotkeyTooltip("提取文字", ocrShortcut)
+		if ocrAutoCopy {
+			ocrTip += " · 识别后自动复制（Alt+点击原位选字）"
+		}
+		if glassToolBtn(c, inks, icons.OCR, "提取文字", ocrTip, p.liveOCR.Active, false) {
+			p.liveOCRSkipAutoCopy = c.Modifiers()&ui.Alt != 0
 			p.toggleLiveOCR(viewW, viewH)
 		}
 		if glassToolBtn(c, inks, icons.Pin, "贴图", "贴图到桌面 (Ctrl+T)", false, false) {

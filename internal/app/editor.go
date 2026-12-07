@@ -39,7 +39,8 @@ type EditorState struct {
 
 	// Offline smart redaction & in-place Live Text OCR state (scoped to current document)
 	smartRedactState
-	liveOCR liveTextState
+	liveOCR             liveTextState
+	liveOCRSkipAutoCopy bool
 
 	panning  bool
 	panLastX float32
@@ -85,13 +86,16 @@ type EditorState struct {
 	winStyleSynced          WindowCaptureStyle
 	winStyleSelectOpen      bool
 	ocrEngineChoice         ocr.Engine
-	ocrEngineSynced        ocr.Engine
-	ocrEngineSelectOpen    bool
-	redactKeywordsInput    string
-	recordingHotkey        HotkeyAction
-	settingsErr            string
-	hotkeyRecHandles       []ui.Handle
-	toastMsg               string
+	ocrEngineSynced         ocr.Engine
+	ocrEngineSelectOpen     bool
+	ocrAutoCopyToggle       bool
+	redactKeywordsInput     string
+	recordingHotkey         HotkeyAction
+	recordingLocalOCR       bool
+	settingsErr             string
+	hotkeyRecHandles        []ui.Handle
+	localOCRRecHandle       ui.Handle
+	toastMsg                string
 	toastUntil             time.Time
 	brandBmp               *ui.Bitmap
 }
@@ -208,6 +212,7 @@ func (e *EditorState) toggleLiveOCR() {
 }
 
 func (e *EditorState) exitLiveOCR() {
+	e.liveOCRSkipAutoCopy = false
 	e.liveOCR.Exit()
 }
 
@@ -216,26 +221,79 @@ func (e *EditorState) startLiveOCR(eng ocr.Engine, force bool) {
 		return
 	}
 	appRef := e.app
-	e.liveOCR.StartAsync(appRef, e.baseImg, e.baseImg.Bounds(), eng, force, func() {
+	if e.liveOCR.StartAsync(appRef, e.baseImg, e.baseImg.Bounds(), eng, force, func() {
 		if appRef != nil {
 			appRef.invalidateEditor()
 		}
-	})
+	}) {
+		e.maybeAutoCopyLiveOCR()
+	}
 }
 
 func (e *EditorState) drainPendingLiveOCR() {
-	e.liveOCR.Drain(e.baseImg, func(res winapi.OCRResult, region image.Rectangle) {
+	if e.liveOCR.Drain(e.baseImg, func(res winapi.OCRResult, region image.Rectangle) {
 		e.cacheSmartRedactWords(e.baseImg, res.Words, region)
-	})
+	}) {
+		e.maybeAutoCopyLiveOCR()
+	}
+}
+
+func (e *EditorState) maybeAutoCopyLiveOCR() {
+	if e.liveOCRSkipAutoCopy || !e.liveOCR.Active || e.liveOCR.Loading || !e.liveOCR.HasText() {
+		return
+	}
+	if e.app == nil || !e.app.OCRAutoCopy() {
+		return
+	}
+	e.copyLiveOCRTextOpts(true)
 }
 
 func (e *EditorState) copyLiveOCRText() {
+	e.copyLiveOCRTextOpts(false)
+}
+
+func (e *EditorState) copyLiveOCRTextOpts(autoCopy bool) {
 	txt, _ := e.liveOCR.TextForCopy()
 	if strings.TrimSpace(txt) == "" {
 		return
 	}
-	mygo.Clipboard.WriteText(txt)
-	e.SetToast(fmt.Sprintf("已复制 %d 字到剪贴板", len([]rune(txt))))
+	if e.app != nil {
+		e.app.writeClipboardText(txt)
+	} else {
+		mygo.Clipboard.WriteText(txt)
+	}
+	n := len([]rune(txt))
+	if autoCopy {
+		e.SetToast(fmt.Sprintf("已识别并复制 %d 字到剪贴板", n))
+	} else {
+		e.SetToast(fmt.Sprintf("已复制 %d 字到剪贴板", n))
+	}
+}
+
+// DeliverLiveOCRResultForTest injects a finished async Studio OCR job so headless tests
+// exercise the real production completion & auto-copy path.
+func (e *EditorState) DeliverLiveOCRResultForTest(res winapi.OCRResult, errMsg string) {
+	if e.baseImg == nil {
+		return
+	}
+	eng := ocr.EngineSystem
+	if e.app != nil {
+		eng = e.app.OCREngine()
+	}
+	if !e.liveOCR.Active {
+		e.liveOCR.BeginLoading(eng, false)
+	}
+	e.liveOCR.mu.Lock()
+	e.liveOCR.gen++
+	gen := e.liveOCR.gen
+	e.liveOCR.pending = &pendingLiveOCRJob{
+		gen:    gen,
+		region: e.baseImg.Bounds(),
+		res:    res,
+		eng:    eng,
+		errMsg: errMsg,
+	}
+	e.liveOCR.mu.Unlock()
 }
 
 func (e *EditorState) openLiveOCRTextWindow() {
@@ -740,8 +798,8 @@ func (e *EditorState) View(c *ui.Context) {
 }
 
 func (e *EditorState) handleShortcuts(c *ui.Context) {
-	// While recording a global shortcut, let the focused recorder receive every keystroke.
-	if e.recordingHotkey != "" {
+	// While recording a shortcut, let the focused recorder receive every keystroke.
+	if e.recordingHotkey != "" || e.recordingLocalOCR {
 		return
 	}
 	// While a Settings Liquid Glass Select popup is open, let it handle Escape / Arrow / Enter keys
@@ -789,9 +847,12 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		return
 	}
 
-	if e.baseImg != nil && c.Shortcut(ui.Shift, ui.KeyO) && !c.FocusTakesText() {
-		e.toggleLiveOCR()
-		return
+	if e.baseImg != nil && e.app != nil && !c.FocusTakesText() {
+		if mods, key, ok := e.app.OCRShortcutBinding(); ok && c.Shortcut(mods, key) {
+			e.liveOCRSkipAutoCopy = false
+			e.toggleLiveOCR()
+			return
+		}
 	}
 	if e.liveOCR.Active && !c.FocusTakesText() {
 		if c.Shortcut(ui.Ctrl, ui.KeyA) && !e.liveOCR.Loading {

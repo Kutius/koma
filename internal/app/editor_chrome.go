@@ -226,7 +226,12 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			}
 			appleGlassDivider(c, tk)
 
-			if appleIconBtn(c, tk, icons.OCR, "提取文字", "提取文字 (Shift+O)", e.liveOCR.Active) {
+			ocrTip := FormatHotkeyTooltip("提取文字", e.app.OCRShortcut())
+			if e.app.OCRAutoCopy() {
+				ocrTip += " · 识别后自动复制（Alt+点击原位选字）"
+			}
+			if appleIconBtn(c, tk, icons.OCR, "提取文字", ocrTip, e.liveOCR.Active) {
+				e.liveOCRSkipAutoCopy = c.Modifiers()&ui.Alt != 0
 				e.toggleLiveOCR()
 			}
 			if appleIconBtn(c, tk, icons.Pin, "贴图", "贴图到桌面 (Ctrl+T)", false) {
