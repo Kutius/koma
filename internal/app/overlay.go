@@ -144,18 +144,8 @@ type overlayPane struct {
 	lastViewH     float32
 
 	// In-place QQ-style annotation state (monitor physical pixels)
-	activeTool      canvas.Tool
-	mosaicStyle     canvas.MosaicStyle
-	colorIdx        int
-	strokeWidth     float32
-	filled          bool
-	rounded         bool
-	fontSize        float64
-	counterSize     float32
-	blockSize       float64
-	sliderUndoAnnID int
-	nextAnnID       int
-	nextCounter     int
+	activeTool canvas.Tool
+	annotSession
 
 	// Offline smart redaction & in-place Live Text OCR state (scoped to current selection)
 	redactMu      sync.Mutex
@@ -179,34 +169,8 @@ type overlayPane struct {
 	qrPending     *pendingQROutcome
 	measuredQRW   float32
 
-	annotations []canvas.Annotation
-	undoStack   [][]canvas.Annotation
-	redoStack   [][]canvas.Annotation
-
-	drawing  bool
-	draftAnn canvas.Annotation
-
-	// In-place annotation selection & drag-move state
-	selectedAnnIdx      int
-	movingAnn           bool
-	moveAnnStartPx      canvas.PointF
-	moveAnnLastPx       canvas.PointF
-	moveAnnMoved        bool
-	moveAnnUndoPushed   bool
-	moveAnnFromTextTool bool
-	moveAnnWasSelected  bool
-
-	// Inline canvas text editor state (sibling of surface so typing never fights selection input)
-	textEditing        bool
-	textEditIdx        int // -1 for a new text annotation, >= 0 when editing annotations[textEditIdx]
-	textEditPx         canvas.PointF
-	textEditVal        string
-	textEditHandle     ui.Handle
-	textEditNeedFocus  bool
-	textEditDragging   bool
-	textEditDragStartX float32
-	textEditDragStartY float32
-	textEditDragOrigPx canvas.PointF
+	undoStack [][]canvas.Annotation
+	redoStack [][]canvas.Annotation
 }
 
 type localWinRect struct {
@@ -566,7 +530,7 @@ func (h *TestOverlayHandle) ApplyLiveOCRResultForTest(res winapi.OCRResult) {
 		eng = h.pane.session.app.OCREngine()
 	}
 	h.pane.activeTool = canvas.ToolSelect
-	h.pane.selectedAnnIdx = -1
+	h.pane.selectedIdx = -1
 	h.pane.liveOCR.CacheResult(res, eng, sel)
 	h.pane.cacheSmartRedactWords(res.Words, sel)
 	h.pane.liveOCR.SetResult(res, eng, sel.Min, h.pane.capture.Image, sel)
@@ -584,11 +548,11 @@ func (h *TestOverlayHandle) BeginLiveOCRScanForTest() {
 		}
 	}
 	h.pane.activeTool = canvas.ToolSelect
-	h.pane.selectedAnnIdx = -1
+	h.pane.selectedIdx = -1
 	h.pane.liveOCR.BeginLoading(ocr.EngineSystem, darkBg)
 	h.pane.liveOCR.ScanStart = time.Now().Add(-520 * time.Millisecond)
 }
-func (h *TestOverlayHandle) SelectedAnnIdx() int { return h.pane.selectedAnnIdx }
+func (h *TestOverlayHandle) SelectedAnnIdx() int { return h.pane.selectedIdx }
 func (h *TestOverlayHandle) TextEditing() bool   { return h.pane.textEditing }
 func (h *TestOverlayHandle) SelectionBounds() (x0, y0, x1, y1 float32) {
 	return h.pane.normSel()
@@ -708,56 +672,29 @@ func ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW float32, sho
 	return barX, barY, subX, subY, placeSubBelow
 }
 
-// NewTestOverlayView builds a headless-testable overlay view with a preselected
-// region and tool state for visual QA and automated click verification.
-func NewTestOverlayView(a *App, img *image.RGBA, activeTool canvas.Tool) *TestOverlayHandle {
-	session := &overlaySession{app: a}
+func newTestOverlayPane(a *App, img *image.RGBA, mode overlayCaptureMode) *overlayPane {
+	session := &overlaySession{app: a, captureMode: mode}
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	disp := mygo.Display{
-		Bounds:      mygo.Rectangle{Width: w, Height: h},
-		ScaleFactor: 1,
-		Primary:     true,
-	}
+	disp := mygo.Display{Bounds: mygo.Rectangle{Width: w, Height: h}, ScaleFactor: 1, Primary: true}
 	cap := winapi.MonitorCapture{
 		Monitor: winapi.Monitor{Bounds: image.Rect(0, 0, w, h), DPI: 96, Scale: 1, Primary: true},
 		Image:   img,
 	}
-	p := newOverlayPane(session, disp, cap, nil)
+	return newOverlayPane(session, disp, cap, nil)
+}
+
+// NewTestOverlayView builds a headless-testable overlay view with a preselected
+// region and tool state for visual QA and automated click verification.
+func NewTestOverlayView(a *App, img *image.RGBA, activeTool canvas.Tool) *TestOverlayHandle {
+	p := newTestOverlayPane(a, img, captureModeArea)
 	p.hasSelection = true
 	p.selX0, p.selY0, p.selX1, p.selY1 = 140, 70, 740, 410
 	p.activeTool = activeTool
 	p.annotations = []canvas.Annotation{
-		{
-			ID:        1,
-			Kind:      canvas.ToolPixelate,
-			Start:     canvas.PointF{X: 658, Y: 126},
-			End:       canvas.PointF{X: 735, Y: 158},
-			BlockSize: 10,
-		},
-		{
-			ID:          2,
-			Kind:        canvas.ToolArrow,
-			Start:       canvas.PointF{X: 540, Y: 132},
-			End:         canvas.PointF{X: 642, Y: 140},
-			Color:       ui.Hex("#FF3B30"),
-			StrokeWidth: 4,
-		},
-		{
-			ID:          3,
-			Kind:        canvas.ToolRect,
-			Start:       canvas.PointF{X: 238, Y: 80},
-			End:         canvas.PointF{X: 430, Y: 192},
-			Color:       ui.Hex("#007AFF"),
-			StrokeWidth: 3,
-			Rounded:     true,
-		},
-		{
-			ID:         4,
-			Kind:       canvas.ToolCounter,
-			Start:      canvas.PointF{X: 242, Y: 84},
-			Color:      ui.Hex("#007AFF"),
-			CounterNum: 1,
-		},
+		{ID: 1, Kind: canvas.ToolPixelate, Start: canvas.PointF{X: 658, Y: 126}, End: canvas.PointF{X: 735, Y: 158}, BlockSize: 10},
+		{ID: 2, Kind: canvas.ToolArrow, Start: canvas.PointF{X: 540, Y: 132}, End: canvas.PointF{X: 642, Y: 140}, Color: ui.Hex("#FF3B30"), StrokeWidth: 4},
+		{ID: 3, Kind: canvas.ToolRect, Start: canvas.PointF{X: 238, Y: 80}, End: canvas.PointF{X: 430, Y: 192}, Color: ui.Hex("#007AFF"), StrokeWidth: 3, Rounded: true},
+		{ID: 4, Kind: canvas.ToolCounter, Start: canvas.PointF{X: 242, Y: 84}, Color: ui.Hex("#007AFF"), CounterNum: 1},
 	}
 	p.effectDirty = true
 	return &TestOverlayHandle{pane: p, View: p.view}
@@ -766,18 +703,7 @@ func NewTestOverlayView(a *App, img *image.RGBA, activeTool canvas.Tool) *TestOv
 // NewTestOCROverlayView builds a headless-testable overlay view in direct OCR
 // capture mode (no initial selection) so tests can verify drag-to-OCR behavior.
 func NewTestOCROverlayView(a *App, img *image.RGBA) *TestOverlayHandle {
-	session := &overlaySession{app: a, captureMode: captureModeOCR}
-	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	disp := mygo.Display{
-		Bounds:      mygo.Rectangle{Width: w, Height: h},
-		ScaleFactor: 1,
-		Primary:     true,
-	}
-	cap := winapi.MonitorCapture{
-		Monitor: winapi.Monitor{Bounds: image.Rect(0, 0, w, h), DPI: 96, Scale: 1, Primary: true},
-		Image:   img,
-	}
-	p := newOverlayPane(session, disp, cap, nil)
+	p := newTestOverlayPane(a, img, captureModeOCR)
 	return &TestOverlayHandle{pane: p, View: p.view}
 }
 
@@ -904,7 +830,7 @@ func newOverlayPane(session *overlaySession, d mygo.Display, cap winapi.MonitorC
 		})
 	}
 
-	return &overlayPane{
+	p := &overlayPane{
 		session:        session,
 		display:        d,
 		capture:        cap,
@@ -917,244 +843,26 @@ func newOverlayPane(session *overlaySession, d mygo.Display, cap winapi.MonitorC
 		lastMeasurePxX: -1,
 		lastMeasurePxY: -1,
 		activeTool:     canvas.ToolSelect,
-		colorIdx:       0,
-		strokeWidth:    3,
-		rounded:        true,
-		fontSize:       22,
-		counterSize:    14,
-		blockSize:      14,
-		nextCounter:    1,
-		selectedAnnIdx: -1,
-		textEditIdx:    -1,
 	}
-}
-
-func (p *overlayPane) findPaletteIndex(col ui.Color) int {
-	for i, sw := range canvas.DefaultPalette {
-		if sw.Color == col {
-			return i
-		}
-	}
-	return p.colorIdx
-}
-
-func (p *overlayPane) syncPropsFromAnnotation(ann canvas.Annotation) {
-	p.colorIdx = p.findPaletteIndex(ann.Color)
-	switch ann.Kind {
-	case canvas.ToolText:
-		p.fontSize = float64(canvas.ClampFontSize(ann.FontSize))
-		p.filled = ann.Filled
-	case canvas.ToolCounter:
-		p.counterSize = canvas.CounterRadius(ann)
-	case canvas.ToolPixelate, canvas.ToolBlur:
-		p.mosaicStyle = ann.MosaicStyle
-		if ann.Kind == canvas.ToolBlur {
-			p.mosaicStyle = canvas.MosaicBlur
-		}
-		if ann.BlockSize >= 6 {
-			p.blockSize = float64(ann.BlockSize)
-		}
-	case canvas.ToolRect, canvas.ToolEllipse:
-		if ann.StrokeWidth > 0 {
-			p.strokeWidth = ann.StrokeWidth
-		}
-		p.filled = ann.Filled
-		p.rounded = ann.Rounded
-	case canvas.ToolArrow, canvas.ToolLine, canvas.ToolPen, canvas.ToolHighlighter:
-		if ann.StrokeWidth > 0 {
-			p.strokeWidth = ann.StrokeWidth
-		}
-	}
-}
-
-func (p *overlayPane) setSelectedAnnotation(idx int) {
-	if p.selectedAnnIdx != idx {
-		p.sliderUndoAnnID = 0
-	}
-	p.selectedAnnIdx = idx
-	if idx >= 0 && idx < len(p.annotations) {
-		p.syncPropsFromAnnotation(p.annotations[idx])
-	}
-}
-
-func (p *overlayPane) applyFontSize(fs float32, fromSlider bool) {
-	fs = canvas.ClampFontSize(float32(math.Round(float64(fs))))
-	p.fontSize = float64(fs)
-	if !p.textEditing && p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) && p.annotations[p.selectedAnnIdx].Kind == canvas.ToolText {
-		ann := &p.annotations[p.selectedAnnIdx]
-		if ann.FontSize != fs {
-			if !fromSlider || p.sliderUndoAnnID != ann.ID {
-				p.pushUndo()
-				if fromSlider {
-					p.sliderUndoAnnID = ann.ID
-				} else {
-					p.sliderUndoAnnID = 0
-				}
-			}
-			ann.FontSize = fs
-		}
-	}
-}
-
-func (p *overlayPane) applyBlockSize(bs int, fromSlider bool) {
-	bs = winapi.ClampInt(bs, 6, 32)
-	p.blockSize = float64(bs)
-	if p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
-		ann := &p.annotations[p.selectedAnnIdx]
-		if (ann.Kind == canvas.ToolPixelate || ann.Kind == canvas.ToolBlur) && ann.BlockSize != bs {
-			if !fromSlider || p.sliderUndoAnnID != ann.ID {
-				p.pushUndo()
-				if fromSlider {
-					p.sliderUndoAnnID = ann.ID
-				} else {
-					p.sliderUndoAnnID = 0
-				}
-			}
-			ann.BlockSize = bs
-			p.effectDirty = true
-		}
-	}
-}
-
-func (p *overlayPane) applyStrokeWidth(sw float32) {
-	p.strokeWidth = sw
-	p.sliderUndoAnnID = 0
-	if p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
-		ann := &p.annotations[p.selectedAnnIdx]
-		switch ann.Kind {
-		case canvas.ToolRect, canvas.ToolEllipse, canvas.ToolArrow, canvas.ToolLine, canvas.ToolPen, canvas.ToolHighlighter:
-			if ann.StrokeWidth != sw {
-				p.pushUndo()
-				ann.StrokeWidth = sw
-			}
-		}
-	}
-}
-
-func (p *overlayPane) applyCounterSize(r float32) {
-	p.counterSize = r
-	p.sliderUndoAnnID = 0
-	if p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) && p.annotations[p.selectedAnnIdx].Kind == canvas.ToolCounter {
-		ann := &p.annotations[p.selectedAnnIdx]
-		if canvas.CounterRadius(*ann) != r {
-			p.pushUndo()
-			ann.FontSize = r
-		}
-	}
-}
-
-func (p *overlayPane) stepActiveSize(delta int) {
-	targetTool := p.activeTool
-	if targetTool == canvas.ToolSelect && p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
-		targetTool = p.annotations[p.selectedAnnIdx].Kind
-	}
-	switch targetTool {
-	case canvas.ToolText:
-		p.applyFontSize(canvas.StepFontSize(float32(p.fontSize), delta), false)
-	case canvas.ToolCounter:
-		steps := canvas.CounterSizeSteps
-		curIdx := 1
-		for i, st := range steps {
-			if math.Abs(float64(p.counterSize-st.Radius)) < 1.5 {
-				curIdx = i
-				break
-			}
-		}
-		nextIdx := winapi.ClampInt(curIdx+delta, 0, len(steps)-1)
-		p.applyCounterSize(steps[nextIdx].Radius)
-	case canvas.ToolPixelate, canvas.ToolBlur:
-		p.applyBlockSize(int(math.Round(p.blockSize))+delta*2, false)
-	case canvas.ToolRect, canvas.ToolEllipse, canvas.ToolArrow, canvas.ToolLine, canvas.ToolPen, canvas.ToolHighlighter:
-		p.applyStrokeWidth(canvas.StepStrokeWidth(p.strokeWidth, delta))
-	}
-}
-
-func (p *overlayPane) beginInlineTextNew(px, py float32) {
-	p.commitTextEdit()
-	p.setSelectedAnnotation(-1)
-	p.textEditing = true
-	p.textEditIdx = -1
-	p.textEditPx = canvas.PointF{X: px, Y: py}
-	p.textEditVal = ""
-	p.textEditNeedFocus = true
-	p.textEditDragging = false
+	p.annotSession = newAnnotSession(32, p.pushUndo, func() { p.effectDirty = true })
+	return p
 }
 
 func (p *overlayPane) beginInlineTextEdit(idx int) {
-	if idx < 0 || idx >= len(p.annotations) || p.annotations[idx].Kind != canvas.ToolText {
-		return
+	if p.annotSession.beginInlineTextEdit(idx) {
+		p.activeTool = canvas.ToolText
 	}
+}
+
+func (p *overlayPane) toggleTool(t canvas.Tool) {
 	p.commitTextEdit()
-	ann := p.annotations[idx]
-	p.activeTool = canvas.ToolText
-	p.setSelectedAnnotation(-1)
-	p.textEditing = true
-	p.textEditIdx = idx
-	p.textEditPx = ann.Start
-	p.textEditVal = ann.Text
-	p.syncPropsFromAnnotation(ann)
-	p.textEditNeedFocus = true
-	p.textEditDragging = false
-}
-
-func (p *overlayPane) commitTextEdit() {
-	if !p.textEditing {
-		return
+	p.exitLiveOCR()
+	if p.activeTool == t {
+		p.activeTool = canvas.ToolSelect
+	} else {
+		p.activeTool = t
+		p.selectedIdx = -1
 	}
-	val := strings.TrimRight(p.textEditVal, "\r\n")
-	idx := p.textEditIdx
-	pos := p.textEditPx
-	fs := canvas.ClampFontSize(float32(math.Round(p.fontSize)))
-
-	p.textEditing = false
-	p.textEditIdx = -1
-	p.textEditVal = ""
-	p.textEditNeedFocus = false
-	p.textEditDragging = false
-
-	if strings.TrimSpace(val) == "" {
-		// Clearing an existing text annotation removes it cleanly.
-		if idx >= 0 && idx < len(p.annotations) {
-			p.pushUndo()
-			p.annotations = append(p.annotations[:idx], p.annotations[idx+1:]...)
-			p.setSelectedAnnotation(-1)
-		}
-		return
-	}
-
-	p.pushUndo()
-	if idx >= 0 && idx < len(p.annotations) {
-		p.annotations[idx].Start = pos
-		p.annotations[idx].Text = val
-		p.annotations[idx].FontSize = fs
-		p.annotations[idx].Filled = p.filled
-		p.annotations[idx].Color = p.activeColor()
-		p.setSelectedAnnotation(idx)
-		return
-	}
-
-	p.nextAnnID++
-	p.annotations = append(p.annotations, canvas.Annotation{
-		ID:       p.nextAnnID,
-		Kind:     canvas.ToolText,
-		Start:    pos,
-		Color:    p.activeColor(),
-		FontSize: fs,
-		Filled:   p.filled,
-		Text:     val,
-	})
-	p.setSelectedAnnotation(len(p.annotations) - 1)
-}
-
-func (p *overlayPane) cancelTextEdit() {
-	if !p.textEditing {
-		return
-	}
-	p.textEditing = false
-	p.textEditIdx = -1
-	p.textEditVal = ""
-	p.textEditNeedFocus = false
-	p.textEditDragging = false
 }
 
 func (p *overlayPane) nudgeSelection(dxPx, dyPx int, resizeEnd, resizeStart bool, viewW, viewH float32) {
@@ -1187,23 +895,8 @@ func (p *overlayPane) nudgeSelection(dxPx, dyPx int, resizeEnd, resizeStart bool
 	p.resetQRState()
 }
 
-func (p *overlayPane) activeColor() ui.Color {
-	if p.colorIdx < 0 || p.colorIdx >= len(canvas.DefaultPalette) {
-		return canvas.DefaultPalette[0].Color
-	}
-	return canvas.DefaultPalette[p.colorIdx].Color
-}
-
-func (p *overlayPane) normSel() (x0, y0, x1, y1 float32) {
-	x0, x1 = p.selX0, p.selX1
-	if x0 > x1 {
-		x0, x1 = x1, x0
-	}
-	y0, y1 = p.selY0, p.selY1
-	if y0 > y1 {
-		y0, y1 = y1, y0
-	}
-	return x0, y0, x1, y1
+func (p *overlayPane) normSel() (float32, float32, float32, float32) {
+	return normRectF(p.selX0, p.selY0, p.selX1, p.selY1)
 }
 
 func (p *overlayPane) dipToPxF(dx, dy, viewW, viewH float32) (float32, float32) {
@@ -1346,29 +1039,20 @@ func (p *overlayPane) pushUndo() {
 	p.redoStack = nil
 }
 
-func (p *overlayPane) undo() {
+func (p *overlayPane) applyHistoryStep(from, to *[][]canvas.Annotation) {
 	p.cancelTextEdit()
-	if len(p.undoStack) == 0 {
+	if len(*from) == 0 {
 		return
 	}
-	p.redoStack = append(p.redoStack, canvas.CloneAnnotations(p.annotations))
-	p.annotations = p.undoStack[len(p.undoStack)-1]
-	p.undoStack = p.undoStack[:len(p.undoStack)-1]
-	p.selectedAnnIdx = -1
+	*to = append(*to, canvas.CloneAnnotations(p.annotations))
+	p.annotations = (*from)[len(*from)-1]
+	*from = (*from)[:len(*from)-1]
+	p.selectedIdx = -1
 	p.effectDirty = true
 }
 
-func (p *overlayPane) redo() {
-	p.cancelTextEdit()
-	if len(p.redoStack) == 0 {
-		return
-	}
-	p.undoStack = append(p.undoStack, canvas.CloneAnnotations(p.annotations))
-	p.annotations = p.redoStack[len(p.redoStack)-1]
-	p.redoStack = p.redoStack[:len(p.redoStack)-1]
-	p.selectedAnnIdx = -1
-	p.effectDirty = true
-}
+func (p *overlayPane) undo() { p.applyHistoryStep(&p.undoStack, &p.redoStack) }
+func (p *overlayPane) redo() { p.applyHistoryStep(&p.redoStack, &p.undoStack) }
 
 func (p *overlayPane) commitCopy(viewW, viewH float32) {
 	p.commitTextEdit()
@@ -1473,7 +1157,7 @@ func (p *overlayPane) toggleLiveOCR(viewW, viewH float32) {
 		return
 	}
 	p.activeTool = canvas.ToolSelect
-	p.selectedAnnIdx = -1
+	p.selectedIdx = -1
 	eng := ocr.EngineSystem
 	if p.session != nil && p.session.app != nil {
 		eng = p.session.app.OCREngine()
@@ -1603,12 +1287,8 @@ func (p *overlayPane) resetSelection() {
 	p.hasBarKind = false
 	p.dragMode = dragNone
 	p.drawing = false
-	p.movingAnn = false
-	p.moveAnnMoved = false
-	p.moveAnnUndoPushed = false
-	p.moveAnnFromTextTool = false
-	p.moveAnnWasSelected = false
-	p.selectedAnnIdx = -1
+	p.resetMoveState()
+	p.selectedIdx = -1
 	p.activeTool = canvas.ToolSelect
 	p.cleanWindow = false
 	p.cleanWindowAuto = false
@@ -1659,37 +1339,30 @@ func (p *overlayPane) drainPendingRedact() {
 	}
 }
 
-func (p *overlayPane) applySmartRedactWords(words []winapi.OCRWord, selRect image.Rectangle, kind canvas.Tool, style canvas.MosaicStyle, blockSize int) int {
-	if p.capture.Image == nil {
-		return 0
-	}
-	// Shift OCR words from selection-local coords into full monitor pixel space and
-	// build semantically split, ink-tightened interactive word & whole-line caches.
-	shifted := make([]winapi.OCRWord, 0, len(words))
-	for _, w := range words {
-		shifted = append(shifted, winapi.OCRWord{
-			Text: w.Text,
-			Rect: w.Rect.Add(selRect.Min),
-		})
-	}
-	p.ocrWords, p.ocrLines = redact.BuildInteractiveTokens(shifted, p.capture.Image)
-	p.ocrSelRect = selRect
-
+func (p *overlayPane) addRedactionCandidates(words []winapi.OCRWord, bounds image.Rectangle, offX, offY int, kind canvas.Tool, style canvas.MosaicStyle, blockSize int) int {
 	var customKWs []string
 	if p.session != nil && p.session.app != nil {
 		customKWs = redact.ParseKeywords(p.session.app.RedactKeywords())
 	}
-	localBounds := image.Rect(0, 0, selRect.Dx(), selRect.Dy())
-	candidates := buildRedactionAnnotations(words, localBounds, p.capture.Image, selRect.Min.X, selRect.Min.Y, customKWs, kind, style, blockSize, &p.nextAnnID)
+	candidates := buildRedactionAnnotations(words, bounds, p.capture.Image, offX, offY, customKWs, kind, style, blockSize, &p.nextAnnID)
 	added := filterNonOverlappingRedactions(p.annotations, candidates)
 	if len(added) == 0 {
 		return 0
 	}
 	p.pushUndo()
 	p.annotations = append(p.annotations, added...)
-	p.selectedAnnIdx = -1
+	p.selectedIdx = -1
 	p.effectDirty = true
 	return len(added)
+}
+
+func (p *overlayPane) applySmartRedactWords(words []winapi.OCRWord, selRect image.Rectangle, kind canvas.Tool, style canvas.MosaicStyle, blockSize int) int {
+	if p.capture.Image == nil {
+		return 0
+	}
+	p.cacheSmartRedactWords(words, selRect)
+	localBounds := image.Rect(0, 0, selRect.Dx(), selRect.Dy())
+	return p.addRedactionCandidates(words, localBounds, selRect.Min.X, selRect.Min.Y, kind, style, blockSize)
 }
 
 func (p *overlayPane) triggerSmartRedact(viewW, viewH float32) {
@@ -1712,18 +1385,8 @@ func (p *overlayPane) triggerSmartRedact(viewW, viewH float32) {
 
 	// Fast path: reuse already-refined cached OCR words without re-running token/ink passes.
 	if len(p.ocrWords) > 0 && p.ocrSelRect == relPx {
-		var customKWs []string
-		if p.session != nil && p.session.app != nil {
-			customKWs = redact.ParseKeywords(p.session.app.RedactKeywords())
-		}
-		candidates := buildRedactionAnnotations(p.ocrWords, p.capture.Image.Bounds(), p.capture.Image, 0, 0, customKWs, kind, style, bs, &p.nextAnnID)
-		added := filterNonOverlappingRedactions(p.annotations, candidates)
-		if len(added) > 0 {
-			p.pushUndo()
-			p.annotations = append(p.annotations, added...)
-			p.selectedAnnIdx = -1
-			p.effectDirty = true
-			p.setRedactNotice(fmt.Sprintf("已智能打码 %d 处", len(added)))
+		if n := p.addRedactionCandidates(p.ocrWords, p.capture.Image.Bounds(), 0, 0, kind, style, bs); n > 0 {
+			p.setRedactNotice(fmt.Sprintf("已智能打码 %d 处", n))
 		} else {
 			p.setRedactNotice("未发现新的敏感信息")
 		}

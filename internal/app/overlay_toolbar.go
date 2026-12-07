@@ -17,17 +17,11 @@ import (
 func (p *overlayPane) renderInlineTextEditor(c *ui.Context, viewW, viewH float32) {
 	iw := float32(max(1, p.capture.Image.Bounds().Dx()))
 	ih := float32(max(1, p.capture.Image.Bounds().Dy()))
-	pxToDipX := viewW / iw
-	pxToDipY := viewH / ih
+	pxToDipX, pxToDipY := viewW/iw, viewH/ih
 	scale := (pxToDipX + pxToDipY) * 0.5
 
-	dipX := p.textEditPx.X * pxToDipX
-	dipY := p.textEditPx.Y * pxToDipY
-	fs := canvas.ClampFontSize(float32(p.fontSize)) * scale
-	if fs < 12 {
-		fs = 12
-	}
-
+	dipX, dipY := p.textEditPt.X*pxToDipX, p.textEditPt.Y*pxToDipY
+	fs := max(float32(12), canvas.ClampFontSize(float32(p.fontSize))*scale)
 	boxW := clamp32(fs*10.5, 210, 420)
 	const gripW float32 = 16
 	minH := max(float32(34), fs*1.55)
@@ -40,107 +34,25 @@ func (p *overlayPane) renderInlineTextEditor(c *ui.Context, viewW, viewH float32
 	left := clamp32(dipX-gripW-6, 8, max(8, maxLeft))
 	top := clamp32(dipY-6, 8, max(8, maxTop))
 
-	accentCol := p.activeColor()
-	txtCol := accentCol
-	bgCol := canvas.InlineEditorBackdrop(accentCol)
-	if p.filled {
-		bgCol = accentCol.Alpha(0.95)
-		txtCol = canvas.ContrastInk(accentCol)
-	}
-
-	wrap := ui.Row(c.Key("qq-inline-text-wrap")).
-		Absolute().Left(left).Top(top).MinWidth(164).MaxWidth(max(240, x1-left-4)).
-		Padding(4, 6, 4, 4).Gap(2).
-		Radius(8).Background(bgCol).Border(1.5, glasswork.KindDark.Inks().Accent).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorMove)
-
-	wrap.HandleInput(func(ev ui.InputEvent) bool {
-		switch ev.Kind {
-		case ui.InputPointerDown:
-			if ev.Button != 0 {
-				return false
-			}
-			p.textEditDragging = true
-			p.textEditDragStartX = left + ev.X
-			p.textEditDragStartY = top + ev.Y
-			p.textEditDragOrigPx = p.textEditPx
-			return true
-		case ui.InputPointerMove:
-			if !p.textEditDragging {
-				return false
-			}
-			curX := left + ev.X
-			curY := top + ev.Y
-			dxPx, dyPx := p.dipToPxF(curX-p.textEditDragStartX, curY-p.textEditDragStartY, viewW, viewH)
+	p.renderInlineTextEditorWidget(c, inlineTextEditorConfig{
+		keyPrefix: "qq-inline-text",
+		left:      left,
+		top:       top,
+		boxW:      boxW,
+		minH:      minH,
+		maxWrapW:  max(240, x1-left-4),
+		fontSize:  fs,
+		accent:    glasswork.KindDark.Inks().Accent,
+		clampDrag: func(orig canvas.PointF, dxDip, dyDip float32) canvas.PointF {
+			dxPx, dyPx := p.dipToPxF(dxDip, dyDip, viewW, viewH)
 			selPx := p.selectionPxRect(viewW, viewH)
 			minPxX, minPxY := float32(selPx.Min.X), float32(selPx.Min.Y)
-			maxPxX := max(minPxX, float32(selPx.Max.X)-24)
-			maxPxY := max(minPxY, float32(selPx.Max.Y)-24)
-			p.textEditPx = canvas.PointF{
-				X: clamp32(p.textEditDragOrigPx.X+dxPx, minPxX, maxPxX),
-				Y: clamp32(p.textEditDragOrigPx.Y+dyPx, minPxY, maxPxY),
+			return canvas.PointF{
+				X: clamp32(orig.X+dxPx, minPxX, max(minPxX, float32(selPx.Max.X)-24)),
+				Y: clamp32(orig.Y+dyPx, minPxY, max(minPxY, float32(selPx.Max.Y)-24)),
 			}
-			return true
-		case ui.InputPointerUp:
-			if p.textEditDragging {
-				p.textEditDragging = false
-				p.textEditNeedFocus = true
-				return true
-			}
-		}
-		return false
+		},
 	})
-
-	wrap.Children(func() {
-		// Subtle 2×3 dot drag handle so users can reposition text even while typing.
-		dotCol := txtCol.Alpha(0.55)
-		ui.Box(c.Key("qq-inline-text-grip")).Size(gripW, 24).Shrink(0).PassThrough().Draw(func(pt *ui.Painter, r ui.Rect) {
-			cx := r.X + r.W*0.5
-			cy := r.Y + r.H*0.5
-			for _, dy := range []float32{-5, 0, 5} {
-				for _, dx := range []float32{-2.5, 2.5} {
-					pt.Fill(ui.Rect{X: cx + dx - 1.2, Y: cy + dy - 1.2, W: 2.4, H: 2.4}, dotCol, 1.2)
-				}
-			}
-		})
-
-		ta := ui.TextArea(c.Key("qq-inline-text"), &p.textEditVal).
-			Bind(&p.textEditHandle).
-			Width(boxW).MinHeight(minH).
-			Padding(2, 6, 2, 4).
-			FontSize(fs).FontWeight(700).TextColor(txtCol).
-			Background(ui.Transparent).Border(0, ui.Transparent).
-			Cursor(ui.CursorText).
-			Placeholder("输入文字… (Enter 确认，Shift+Enter 换行)").
-			PlaceholderColor(txtCol.Alpha(0.55))
-
-		ta.OnTextKey(func(k ui.TextKey) bool {
-			if k.Key == ui.KeyEscape {
-				p.cancelTextEdit()
-				return true
-			}
-			if k.Mods&ui.Ctrl != 0 && (k.Key == ui.KeyMinus || k.Key == ui.KeyBracketLeft) {
-				p.applyFontSize(canvas.StepFontSize(float32(p.fontSize), -1), false)
-				return true
-			}
-			if k.Mods&ui.Ctrl != 0 && (k.Key == ui.KeyEqual || k.Key == ui.KeyBracketRight) {
-				p.applyFontSize(canvas.StepFontSize(float32(p.fontSize), 1), false)
-				return true
-			}
-			if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-				p.textEditVal = k.Text()
-				p.commitTextEdit()
-				return true
-			}
-			return false
-		})
-	})
-
-	if p.textEditNeedFocus && !p.textEditDragging {
-		p.textEditHandle.Focus(c)
-		p.textEditNeedFocus = false
-	}
 }
 
 func (p *overlayPane) renderCleanWindowCornerChip(c *ui.Context, viewW, viewH float32) {
@@ -252,32 +164,11 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 	mainBar.Clicked()
 
 	mainBar.Children(func() {
-		tools := []struct {
-			t  canvas.Tool
-			ic icons.IconPair
-		}{
-			{canvas.ToolRect, icons.Rect},
-			{canvas.ToolEllipse, icons.Ellipse},
-			{canvas.ToolArrow, icons.Arrow},
-			{canvas.ToolPen, icons.Pen},
-			{canvas.ToolHighlighter, icons.Highlighter},
-			{canvas.ToolPixelate, icons.Pixelate},
-			{canvas.ToolText, icons.Text},
-			{canvas.ToolCounter, icons.Counter},
-			{canvas.ToolMeasure, icons.Measure},
-		}
-		for _, item := range tools {
+		for _, item := range overlayToolbarTools {
 			active := p.activeTool == item.t
 			tip := fmt.Sprintf("%s (%s)", item.t.Name(), item.t.Shortcut())
 			if glassToolBtnScoped(c, inks, item.ic, item.t.Name(), tip, active, false, "qq-tool") {
-				p.commitTextEdit()
-				p.exitLiveOCR()
-				if active {
-					p.activeTool = canvas.ToolSelect
-				} else {
-					p.activeTool = item.t
-					p.selectedAnnIdx = -1
-				}
+				p.toggleTool(item.t)
 			}
 		}
 
@@ -397,186 +288,54 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 				})
 				return
 			}
+			subTheme := subBarTheme{
+				inks:        inks,
+				textPrimary: inks.Primary,
+				textSec:     inks.Secondary,
+				hoverFill:   inks.Hover,
+				hairline:    inks.Hairline,
+				scopePrefix: "qq",
+				chip: func(c *ui.Context, label string, active bool, scope string) bool {
+					return glassChipScoped(c, inks, label, active, scope)
+				},
+				sep: func(c *ui.Context) { glassSep(c, inks) },
+			}
 			switch p.activeTool {
 			case canvas.ToolPixelate, canvas.ToolBlur:
-				styles := []canvas.MosaicStyle{
-					canvas.MosaicCrystal,
-					canvas.MosaicBlur,
-					canvas.MosaicPixel,
-					canvas.MosaicRedact,
-				}
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					for _, st := range styles {
-						if glassChipScoped(c, inks, st.Name(), p.mosaicStyle == st, "qq-mosaic-style") {
-							p.activeTool = canvas.ToolPixelate
-							p.mosaicStyle = st
-							if p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
-								if k := p.annotations[p.selectedAnnIdx].Kind; k == canvas.ToolPixelate || k == canvas.ToolBlur {
-									p.annotations[p.selectedAnnIdx].Kind = canvas.ToolPixelate
-									p.annotations[p.selectedAnnIdx].MosaicStyle = st
-									p.effectDirty = true
-								}
-							}
-						}
-					}
-				})
-				if p.mosaicStyle != canvas.MosaicRedact {
-					glassSep(c, inks)
-					tip := "马赛克粒度"
-					if p.mosaicStyle == canvas.MosaicBlur {
-						tip = "模糊强度"
-					}
-					prevBS := int(math.Round(p.blockSize))
-					ui.Slider(c, &p.blockSize, 6, 32).Width(92).Label(tip).Tooltip(tip)
-					if curBS := int(math.Round(p.blockSize)); curBS != prevBS {
-						p.applyBlockSize(curBS, true)
-					}
-					ui.Textf(c, "%d px", int(math.Round(p.blockSize))).
-						FontSize(11.5).FontWeight(600).TextColor(inks.Primary).SingleLine().Shrink(0).
-						ContentTransition(glasswork.ContentNumeric)
-				}
-				glassSep(c, inks)
-				busy := p.isRedactBusy()
-				smartLabel := "智能打码"
-				if busy {
-					smartLabel = "扫描中…"
-				}
-				smartBtn := ui.Row(c.Key("qq-smart-redact")).
-					Height(26).Padding(0, 10, 0, 8).Gap(5).Radius(13).
-					AlignItems(ui.Center).Shrink(0).
-					Role(ui.RoleButton).Label("智能打码").
-					Cursor(ui.CursorPointer).Tooltip("离线识别并打码敏感信息 (Shift+X)")
-				fg := inks.Accent
-				if busy {
-					smartBtn.Background(inks.AccentFill).Border(1, inks.AccentBorder).Opacity(0.75)
-				} else if smartBtn.Hovered() {
-					smartBtn.Background(inks.AccentFill).Border(1, inks.AccentBorder)
-				} else {
-					smartBtn.Background(inks.Hover).Border(1, inks.Hairline)
-					fg = inks.Primary
-				}
-				smartBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
-				glasswork.ApplyLiquidButton(smartBtn, glasswork.CompactButtonOpts())
-				smartBtn.Children(func() {
-					ui.Icon(c, icons.SmartRedact.For(busy || smartBtn.Hovered() || smartBtn.Pressed())).
-						Size(14.5, 14.5).TextColor(fg).Shrink(0).ContentTransition(glasswork.ContentIcon)
-					ui.Text(c, smartLabel).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine().Shrink(0)
-				})
-				if smartBtn.Clicked() && !busy {
+				p.renderMosaicControls(c, subTheme, 92, p.isRedactBusy(), func(_ canvas.MosaicStyle) {
+					p.activeTool = canvas.ToolPixelate
+				}, func() {
 					p.triggerSmartRedact(viewW, viewH)
-				}
-
+				})
 			case canvas.ToolText:
-				if glassStepBtn(c, inks, "−", "减小字号", "减小字号 ([)") {
-					p.applyFontSize(canvas.StepFontSize(float32(p.fontSize), -1), false)
-					if p.textEditing {
-						p.textEditNeedFocus = true
-					}
-				}
-				prevFS := int(math.Round(p.fontSize))
-				ui.Slider(c, &p.fontSize, float64(canvas.MinFontSize), float64(canvas.MaxFontSize)).
-					Width(84).Label("字号").Tooltip("调整字号 (12–72 px，快捷键 [ / ])")
-				if curFS := int(math.Round(p.fontSize)); curFS != prevFS {
-					p.applyFontSize(float32(curFS), true)
-				}
-				if glassStepBtn(c, inks, "+", "增大字号", "增大字号 (])") {
-					p.applyFontSize(canvas.StepFontSize(float32(p.fontSize), 1), false)
-					if p.textEditing {
-						p.textEditNeedFocus = true
-					}
-				}
-				ui.Textf(c, "%d px", int(math.Round(p.fontSize))).
-					FontSize(11.5).FontWeight(600).TextColor(inks.Primary).SingleLine().Shrink(0).
-					ContentTransition(glasswork.ContentNumeric)
-				glassSep(c, inks)
-				if glassChip(c, inks, "底色", p.filled) {
-					p.filled = !p.filled
-					if !p.textEditing && p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) && p.annotations[p.selectedAnnIdx].Kind == canvas.ToolText {
-						p.pushUndo()
-						p.annotations[p.selectedAnnIdx].Filled = p.filled
-					}
-					if p.textEditing {
-						p.textEditNeedFocus = true
-					}
-				}
-				glassSep(c, inks)
-				p.renderOverlayColorDots(c, inks)
-
+				p.renderTextControls(c, subTheme, 84)
 			case canvas.ToolCounter:
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					for _, st := range canvas.CounterSizeSteps {
-						active := math.Abs(float64(p.counterSize-st.Radius)) < 1.5
-						if glassChipScoped(c, inks, st.Label, active, "qq-counter-size") {
-							p.applyCounterSize(st.Radius)
-						}
-					}
-				})
-				glassSep(c, inks)
-				ui.Textf(c, "#%d", p.nextCounter).
-					FontSize(12).FontWeight(700).TextColor(inks.Primary).SingleLine().Shrink(0).
-					ContentTransition(glasswork.ContentNumeric)
-				if glassChip(c, inks, "重置", false) {
-					p.nextCounter = 1
-				}
-				glassSep(c, inks)
-				p.renderOverlayColorDots(c, inks)
-
+				p.renderCounterControls(c, subTheme)
 			case canvas.ToolMeasure:
-				p.renderOverlayColorDots(c, inks)
-
+				p.renderColorDots(c, subTheme)
 			default:
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					for _, s := range canvas.StrokeWidthSteps {
-						active := math.Abs(float64(p.strokeWidth-s.Width)) < 0.3
-						btn := ui.Box(c).Size(24, 24).Radius(12).Center().
-							Role(ui.RoleButton).Label(s.Label).
-							Cursor(ui.CursorPointer).Tooltip(fmt.Sprintf("%s (%.0fpx · [ / ])", s.Label, s.Width))
-						if !active && btn.Hovered() {
-							btn.Background(inks.Hover)
-						}
-						btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
-						glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
-						btn.Children(func() {
-							if active {
-								glasswork.SlidingAccentLens(c, "qq-stroke", 12, inks.AccentFill, inks.AccentBorder)
-							}
-							dotCol := inks.Secondary
-							if active {
-								dotCol = inks.Accent
-							}
-							ui.Box(c).Size(s.Dot, s.Dot).Radius(s.Dot / 2).Background(dotCol)
-						})
-						if btn.Clicked() {
-							p.applyStrokeWidth(s.Width)
-						}
-					}
-				})
+				p.renderStrokeDots(c, subTheme)
 				glassSep(c, inks)
-				p.renderOverlayColorDots(c, inks)
-				if p.activeTool == canvas.ToolRect || p.activeTool == canvas.ToolEllipse {
-					glassSep(c, inks)
-					if glassChip(c, inks, "填充", p.filled) {
-						p.filled = !p.filled
-						if p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
-							if k := p.annotations[p.selectedAnnIdx].Kind; k == canvas.ToolRect || k == canvas.ToolEllipse {
-								p.pushUndo()
-								p.annotations[p.selectedAnnIdx].Filled = p.filled
-							}
-						}
-					}
-					if p.activeTool == canvas.ToolRect {
-						if glassChip(c, inks, "圆角", p.rounded) {
-							p.rounded = !p.rounded
-							if p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) && p.annotations[p.selectedAnnIdx].Kind == canvas.ToolRect {
-								p.pushUndo()
-								p.annotations[p.selectedAnnIdx].Rounded = p.rounded
-							}
-						}
-					}
-				}
+				p.renderColorDots(c, subTheme)
+				p.renderShapeOptionChips(c, subTheme, p.activeTool)
 			}
 		})
 	}
+}
+
+var overlayToolbarTools = []struct {
+	t  canvas.Tool
+	ic icons.IconPair
+}{
+	{canvas.ToolRect, icons.Rect},
+	{canvas.ToolEllipse, icons.Ellipse},
+	{canvas.ToolArrow, icons.Arrow},
+	{canvas.ToolPen, icons.Pen},
+	{canvas.ToolHighlighter, icons.Highlighter},
+	{canvas.ToolPixelate, icons.Pixelate},
+	{canvas.ToolText, icons.Text},
+	{canvas.ToolCounter, icons.Counter},
+	{canvas.ToolMeasure, icons.Measure},
 }
 
 func (p *overlayPane) renderLiveOCRSelectionPill(c *ui.Context, viewW, viewH float32) {
@@ -629,33 +388,6 @@ func (p *overlayPane) renderLiveOCRSelectionPill(c *ui.Context, viewW, viewH flo
 		func() { p.copyLiveOCRText(true) },
 		func() { p.liveOCR.ClearSelection() },
 	)
-}
-
-func (p *overlayPane) renderOverlayColorDots(c *ui.Context, inks glasswork.InkColors) {
-	ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-		for i, sw := range canvas.DefaultPalette {
-			active := p.colorIdx == i
-			ring := ui.Box(c).Size(22, 22).Radius(11).Center().
-				Role(ui.RoleButton).Label(sw.Name).
-				Cursor(ui.CursorPointer).Tooltip(sw.Name)
-			glasswork.ApplyLiquidButton(ring, glasswork.CompactButtonOpts())
-			ring.Children(func() {
-				if active {
-					glasswork.SlidingRingLens(c, "qq-color", 11, inks.Accent)
-				}
-				ui.Box(c).Size(14, 14).Radius(7).Background(sw.Color).Border(1, canvas.PillBorderColor(sw.Color))
-			})
-			if ring.Clicked() {
-				p.colorIdx = i
-				if p.textEditing {
-					p.textEditNeedFocus = true
-				} else if p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
-					p.pushUndo()
-					p.annotations[p.selectedAnnIdx].Color = sw.Color
-				}
-			}
-		}
-	})
 }
 
 func glassStepBtn(c *ui.Context, inks glasswork.InkColors, glyph, label, tip string) bool {

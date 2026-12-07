@@ -23,12 +23,10 @@ import (
 type EditorState struct {
 	app *App
 
-	title       string
-	baseImg     *image.RGBA
-	basePNG     []byte // compressed backing copy so ParkForTray drops uncompressed RGBA cleanly
-	annotations []canvas.Annotation
-	nextAnnID   int
-	nextCounter int
+	title   string
+	baseImg *image.RGBA
+	basePNG []byte // compressed backing copy so ParkForTray drops uncompressed RGBA cleanly
+	annotSession
 
 	undoStack []canvas.Snapshot
 	redoStack []canvas.Snapshot
@@ -38,17 +36,8 @@ type EditorState struct {
 	rasterBmpOnBase bool
 	rasterDirty     bool
 
-	tool            canvas.Tool
-	mosaicStyle     canvas.MosaicStyle
-	colorIdx        int
-	strokeWidth     float32
-	filled          bool
-	rounded         bool
-	fontSize        float64
-	counterSize     float32
-	blockSize       float64
-	measureSens     float64
-	sliderUndoAnnID int
+	tool        canvas.Tool
+	measureSens float64
 
 	// Offline smart redaction & in-place Live Text OCR state (scoped to current document)
 	redactMu      sync.Mutex
@@ -58,31 +47,6 @@ type EditorState struct {
 	ocrLines      []winapi.OCRWord
 	pendingRedact *pendingEditorRedact
 	liveOCR       liveTextState
-
-	selectedIdx         int
-	drawing             bool
-	draftAnn            canvas.Annotation
-	movingAnn           bool
-	moveAnnUndoPushed   bool
-	moveAnnMoved        bool
-	moveAnnFromTextTool bool
-	moveAnnWasSelected  bool
-	moveStartImgX       float32
-	moveStartImgY       float32
-	moveLastImgX        float32
-	moveLastImgY        float32
-
-	// Inline WYSIWYG canvas text editor (sibling of viewport, mirrors overlay UX)
-	textEditing         bool
-	textEditIdx         int
-	textEditImg         canvas.PointF
-	textEditVal         string
-	textEditHandle      ui.Handle
-	textEditNeedFocus   bool
-	textEditDragging    bool
-	textEditDragStartX  float32
-	textEditDragStartY  float32
-	textEditDragOrigImg canvas.PointF
 
 	panning  bool
 	panLastX float32
@@ -142,26 +106,18 @@ type EditorState struct {
 // NewEditorState creates an initialized Glasswork Liquid Glass Studio editor.
 func NewEditorState(a *App) *EditorState {
 	brandBmp, _ := ui.DecodeBitmap(icons.AppIconPNG(128))
-	return &EditorState{
-		app:         a,
-		tool:        canvas.ToolArrow,
-		colorIdx:    0,
-		strokeWidth: 3,
-		filled:      false,
-		rounded:     true,
-		fontSize:    22,
-		counterSize: 14,
-		blockSize:   14,
-		measureSens: 28,
-		nextCounter: 1,
-		selectedIdx: -1,
-		textEditIdx: -1,
-		zoom:        1.0,
+	e := &EditorState{
+		app:              a,
+		tool:             canvas.ToolArrow,
+		measureSens:      28,
+		zoom:             1.0,
 		lastMeasX:        -1,
 		lastMeasY:        -1,
 		hotkeyRecHandles: make([]ui.Handle, len(hotkeyOrder)),
 		brandBmp:         brandBmp,
 	}
+	e.annotSession = newAnnotSession(36, e.pushUndo, func() { e.rasterDirty = true })
+	return e
 }
 
 // ActiveTool exposes the selected tool for automated testing.
@@ -178,65 +134,6 @@ func (e *EditorState) SelectedIdx() int { return e.selectedIdx }
 // TextEditing reports whether Studio's inline canvas text editor is open.
 func (e *EditorState) TextEditing() bool { return e.textEditing }
 
-func (e *EditorState) findPaletteIndex(col ui.Color) int {
-	for i, sw := range canvas.DefaultPalette {
-		if sw.Color == col {
-			return i
-		}
-	}
-	return e.colorIdx
-}
-
-func (e *EditorState) syncPropsFromAnnotation(ann canvas.Annotation) {
-	e.colorIdx = e.findPaletteIndex(ann.Color)
-	switch ann.Kind {
-	case canvas.ToolText:
-		e.fontSize = float64(canvas.ClampFontSize(ann.FontSize))
-		e.filled = ann.Filled
-	case canvas.ToolCounter:
-		e.counterSize = canvas.CounterRadius(ann)
-	case canvas.ToolPixelate, canvas.ToolBlur:
-		e.mosaicStyle = ann.MosaicStyle
-		if ann.Kind == canvas.ToolBlur {
-			e.mosaicStyle = canvas.MosaicBlur
-		}
-		if ann.BlockSize >= 6 {
-			e.blockSize = float64(ann.BlockSize)
-		}
-	case canvas.ToolRect, canvas.ToolEllipse:
-		if ann.StrokeWidth > 0 {
-			e.strokeWidth = ann.StrokeWidth
-		}
-		e.filled = ann.Filled
-		e.rounded = ann.Rounded
-	case canvas.ToolArrow, canvas.ToolLine, canvas.ToolPen, canvas.ToolHighlighter:
-		if ann.StrokeWidth > 0 {
-			e.strokeWidth = ann.StrokeWidth
-		}
-	}
-}
-
-func (e *EditorState) selectedAnn() *canvas.Annotation {
-	if e.selectedIdx < 0 || e.selectedIdx >= len(e.annotations) {
-		return nil
-	}
-	return &e.annotations[e.selectedIdx]
-}
-
-func (e *EditorState) deleteAnnotationAt(idx int) {
-	if idx < 0 || idx >= len(e.annotations) {
-		return
-	}
-	e.pushUndo()
-	e.annotations = append(e.annotations[:idx], e.annotations[idx+1:]...)
-	if e.selectedIdx == idx {
-		e.selectedIdx = -1
-	} else if e.selectedIdx > idx {
-		e.selectedIdx--
-	}
-	e.rasterDirty = true
-}
-
 func (e *EditorState) selectTool(t canvas.Tool) {
 	e.commitTextEdit()
 	e.exitLiveOCR()
@@ -246,182 +143,10 @@ func (e *EditorState) selectTool(t canvas.Tool) {
 	}
 }
 
-func (e *EditorState) pushUndoMaybeSlider(annID int, fromSlider bool) {
-	if fromSlider && e.sliderUndoAnnID == annID {
-		return
-	}
-	e.pushUndo()
-	if fromSlider {
-		e.sliderUndoAnnID = annID
-	} else {
-		e.sliderUndoAnnID = 0
-	}
-}
-
-func (e *EditorState) setSelectedAnnotation(idx int) {
-	if e.selectedIdx != idx {
-		e.sliderUndoAnnID = 0
-	}
-	e.selectedIdx = idx
-	if ann := e.selectedAnn(); ann != nil {
-		e.syncPropsFromAnnotation(*ann)
-	}
-}
-
-func (e *EditorState) applyFontSize(fs float32, fromSlider bool) {
-	fs = canvas.ClampFontSize(float32(math.Round(float64(fs))))
-	e.fontSize = float64(fs)
-	if ann := e.selectedAnn(); !e.textEditing && ann != nil && ann.Kind == canvas.ToolText && ann.FontSize != fs {
-		e.pushUndoMaybeSlider(ann.ID, fromSlider)
-		ann.FontSize = fs
-	}
-}
-
-func (e *EditorState) applyBlockSize(bs int, fromSlider bool) {
-	bs = winapi.ClampInt(bs, 6, 36)
-	e.blockSize = float64(bs)
-	if ann := e.selectedAnn(); ann != nil && (ann.Kind == canvas.ToolPixelate || ann.Kind == canvas.ToolBlur) && ann.BlockSize != bs {
-		e.pushUndoMaybeSlider(ann.ID, fromSlider)
-		ann.BlockSize = bs
-		e.rasterDirty = true
-	}
-}
-
-func (e *EditorState) applyStrokeWidth(sw float32) {
-	e.strokeWidth = sw
-	e.sliderUndoAnnID = 0
-	if ann := e.selectedAnn(); ann != nil {
-		switch ann.Kind {
-		case canvas.ToolRect, canvas.ToolEllipse, canvas.ToolArrow, canvas.ToolLine, canvas.ToolPen, canvas.ToolHighlighter:
-			if ann.StrokeWidth != sw {
-				e.pushUndo()
-				ann.StrokeWidth = sw
-			}
-		}
-	}
-}
-
-func (e *EditorState) applyCounterSize(r float32) {
-	e.counterSize = r
-	e.sliderUndoAnnID = 0
-	if ann := e.selectedAnn(); ann != nil && ann.Kind == canvas.ToolCounter && canvas.CounterRadius(*ann) != r {
-		e.pushUndo()
-		ann.FontSize = r
-	}
-}
-
-func (e *EditorState) stepActiveSize(delta int) {
-	targetTool := e.tool
-	if targetTool == canvas.ToolSelect {
-		if ann := e.selectedAnn(); ann != nil {
-			targetTool = ann.Kind
-		}
-	}
-	switch targetTool {
-	case canvas.ToolText:
-		e.applyFontSize(canvas.StepFontSize(float32(e.fontSize), delta), false)
-	case canvas.ToolCounter:
-		steps := canvas.CounterSizeSteps
-		curIdx := 1
-		for i, st := range steps {
-			if math.Abs(float64(e.counterSize-st.Radius)) < 1.5 {
-				curIdx = i
-				break
-			}
-		}
-		e.applyCounterSize(steps[winapi.ClampInt(curIdx+delta, 0, len(steps)-1)].Radius)
-	case canvas.ToolPixelate, canvas.ToolBlur:
-		e.applyBlockSize(int(math.Round(e.blockSize))+delta*2, false)
-	case canvas.ToolRect, canvas.ToolEllipse, canvas.ToolArrow, canvas.ToolLine, canvas.ToolPen, canvas.ToolHighlighter:
-		e.applyStrokeWidth(canvas.StepStrokeWidth(e.strokeWidth, delta))
-	}
-}
-
-func (e *EditorState) beginInlineTextNew(ix, iy float32) {
-	e.commitTextEdit()
-	e.setSelectedAnnotation(-1)
-	e.textEditing = true
-	e.textEditIdx = -1
-	e.textEditImg = canvas.PointF{X: ix, Y: iy}
-	e.textEditVal = ""
-	e.textEditNeedFocus = true
-	e.textEditDragging = false
-}
-
 func (e *EditorState) beginInlineTextEdit(idx int) {
-	if idx < 0 || idx >= len(e.annotations) || e.annotations[idx].Kind != canvas.ToolText {
-		return
+	if e.annotSession.beginInlineTextEdit(idx) {
+		e.tool = canvas.ToolText
 	}
-	e.commitTextEdit()
-	ann := e.annotations[idx]
-	e.tool = canvas.ToolText
-	e.setSelectedAnnotation(-1)
-	e.textEditing = true
-	e.textEditIdx = idx
-	e.textEditImg = ann.Start
-	e.textEditVal = ann.Text
-	e.syncPropsFromAnnotation(ann)
-	e.textEditNeedFocus = true
-	e.textEditDragging = false
-}
-
-func (e *EditorState) commitTextEdit() {
-	if !e.textEditing {
-		return
-	}
-	val := strings.TrimRight(e.textEditVal, "\r\n")
-	idx := e.textEditIdx
-	pos := e.textEditImg
-	fs := canvas.ClampFontSize(float32(math.Round(e.fontSize)))
-
-	e.textEditing = false
-	e.textEditIdx = -1
-	e.textEditVal = ""
-	e.textEditNeedFocus = false
-	e.textEditDragging = false
-
-	if strings.TrimSpace(val) == "" {
-		if idx >= 0 && idx < len(e.annotations) {
-			e.pushUndo()
-			e.annotations = append(e.annotations[:idx], e.annotations[idx+1:]...)
-			e.setSelectedAnnotation(-1)
-		}
-		return
-	}
-
-	e.pushUndo()
-	if idx >= 0 && idx < len(e.annotations) {
-		e.annotations[idx].Start = pos
-		e.annotations[idx].Text = val
-		e.annotations[idx].FontSize = fs
-		e.annotations[idx].Filled = e.filled
-		e.annotations[idx].Color = e.activeColor()
-		e.setSelectedAnnotation(idx)
-		return
-	}
-
-	e.nextAnnID++
-	e.annotations = append(e.annotations, canvas.Annotation{
-		ID:       e.nextAnnID,
-		Kind:     canvas.ToolText,
-		Start:    pos,
-		Color:    e.activeColor(),
-		FontSize: fs,
-		Filled:   e.filled,
-		Text:     val,
-	})
-	e.setSelectedAnnotation(len(e.annotations) - 1)
-}
-
-func (e *EditorState) cancelTextEdit() {
-	if !e.textEditing {
-		return
-	}
-	e.textEditing = false
-	e.textEditIdx = -1
-	e.textEditVal = ""
-	e.textEditNeedFocus = false
-	e.textEditDragging = false
 }
 
 // MosaicStyle returns the active mosaic visual style.
@@ -743,13 +468,6 @@ func (e *EditorState) RestoreFromTray() {
 func (e *EditorState) SetToast(msg string) {
 	e.toastMsg = msg
 	e.toastUntil = time.Now().Add(2200 * time.Millisecond)
-}
-
-func (e *EditorState) activeColor() ui.Color {
-	if e.colorIdx < 0 || e.colorIdx >= len(canvas.DefaultPalette) {
-		return canvas.DefaultPalette[0].Color
-	}
-	return canvas.DefaultPalette[e.colorIdx].Color
 }
 
 func (e *EditorState) pushUndo() {
@@ -1267,11 +985,11 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 	}
 
 	if c.Shortcut(0, ui.KeyBracketLeft) {
-		e.stepActiveSize(-1)
+		e.stepActiveSize(e.tool, -1)
 		return
 	}
 	if c.Shortcut(0, ui.KeyBracketRight) {
-		e.stepActiveSize(1)
+		e.stepActiveSize(e.tool, 1)
 		return
 	}
 	if c.Shortcut(ui.Shift, ui.KeyX) {

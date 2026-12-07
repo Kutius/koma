@@ -147,6 +147,23 @@ func (p *PinWindow) setClickThrough(on bool) {
 	}
 }
 
+func (p *PinWindow) recenterToScale() {
+	if p.win == nil {
+		return
+	}
+	b := p.win.Bounds()
+	nw := max(80, int(math.Round(p.baseW*p.scale)))
+	nh := max(54, int(math.Round(p.baseH*p.scale)))
+	cx, cy := b.X+b.Width/2, b.Y+b.Height/2
+	p.win.SetBounds(mygo.Rectangle{X: cx - nw/2, Y: cy - nh/2, Width: nw, Height: nh})
+}
+
+func (p *PinWindow) withDecodedImage(fn func(*image.RGBA)) {
+	if img := decodeImageRGBA(p.pngBytes); img != nil {
+		fn(img)
+	}
+}
+
 func (p *PinWindow) transformImage(fn func(*image.RGBA) *image.RGBA, hudLabel string) {
 	src := decodeImageRGBA(p.pngBytes)
 	if src == nil {
@@ -174,19 +191,7 @@ func (p *PinWindow) transformImage(fn func(*image.RGBA) *image.RGBA, hudLabel st
 	if math.Abs(newAspect-p.imgAspect) > 0.01 {
 		p.baseW, p.baseH = p.baseH, p.baseW
 		p.imgAspect = newAspect
-		if p.win != nil {
-			b := p.win.Bounds()
-			nw := max(80, int(math.Round(p.baseW*p.scale)))
-			nh := max(54, int(math.Round(p.baseH*p.scale)))
-			cx := b.X + b.Width/2
-			cy := b.Y + b.Height/2
-			p.win.SetBounds(mygo.Rectangle{
-				X:      cx - nw/2,
-				Y:      cy - nh/2,
-				Width:  nw,
-				Height: nh,
-			})
-		}
+		p.recenterToScale()
 	}
 	p.scrollY = 0
 	p.flashHUD(hudLabel)
@@ -217,68 +222,23 @@ func (p *PinWindow) popupContextMenu() {
 		clickThroughLabel = "关闭鼠标穿透"
 	}
 	menu := mygo.NewMenu([]*mygo.MenuItem{
-		{
-			Label:       "复制图片",
-			Accelerator: "Ctrl+C",
-			Click:       func(*mygo.MenuItem, *mygo.Window) { p.copyImage() },
-		},
-		{
-			Label:       "保存图片",
-			Accelerator: "Ctrl+S",
-			Click:       func(*mygo.MenuItem, *mygo.Window) { p.saveImage() },
-		},
-		{
-			Label: "提取文字 (OCR)",
-			Click: func(*mygo.MenuItem, *mygo.Window) {
-				if img := decodeImageRGBA(p.pngBytes); img != nil {
-					p.app.RecognizeTextFromImage(img)
-				}
-			},
-		},
-		{
-			Label: "在工作台编辑",
-			Click: func(*mygo.MenuItem, *mygo.Window) {
-				if img := decodeImageRGBA(p.pngBytes); img != nil {
-					p.app.OpenImageInEditor(img, "贴图编辑")
-				}
-			},
-		},
+		trayItem("复制图片", "Ctrl+C", p.copyImage),
+		trayItem("保存图片", "Ctrl+S", p.saveImage),
+		trayItem("提取文字 (OCR)", "", func() { p.withDecodedImage(p.app.RecognizeTextFromImage) }),
+		trayItem("在工作台编辑", "", func() { p.withDecodedImage(func(img *image.RGBA) { p.app.OpenImageInEditor(img, "贴图编辑") }) }),
 		mygo.Separator(),
-		{
-			Label: "向右旋转 90°",
-			Click: func(*mygo.MenuItem, *mygo.Window) { p.transformImage(rotateRGBA90CW, "已旋转 90°") },
-		},
-		{
-			Label: "水平翻转",
-			Click: func(*mygo.MenuItem, *mygo.Window) { p.transformImage(flipRGBAHorizontal, "已水平翻转") },
-		},
-		{
-			Label: clickThroughLabel,
-			Click: func(*mygo.MenuItem, *mygo.Window) { p.setClickThrough(!p.clickThrough) },
-		},
-		{
-			Label:       "重置 100%",
-			Accelerator: "0",
-			Click:       func(*mygo.MenuItem, *mygo.Window) { p.resetTransform() },
-		},
+		trayItem("向右旋转 90°", "", func() { p.transformImage(rotateRGBA90CW, "已旋转 90°") }),
+		trayItem("水平翻转", "", func() { p.transformImage(flipRGBAHorizontal, "已水平翻转") }),
+		trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.clickThrough) }),
+		trayItem("重置 100%", "0", p.resetTransform),
 		mygo.Separator(),
-		{
-			Label: "隐藏全部贴图",
-			Click: func(*mygo.MenuItem, *mygo.Window) { p.app.SetAllPinsVisible(false) },
-		},
-		{
-			Label:       "关闭当前贴图",
-			Accelerator: "Esc",
-			Click: func(*mygo.MenuItem, *mygo.Window) {
-				if p.win != nil {
-					p.win.Close()
-				}
-			},
-		},
-		{
-			Label: "关闭全部贴图",
-			Click: func(*mygo.MenuItem, *mygo.Window) { p.app.CloseAllPins() },
-		},
+		trayItem("隐藏全部贴图", "", func() { p.app.SetAllPinsVisible(false) }),
+		trayItem("关闭当前贴图", "Esc", func() {
+			if p.win != nil {
+				p.win.Close()
+			}
+		}),
+		trayItem("关闭全部贴图", "", p.app.CloseAllPins),
 	})
 	menu.Popup(p.win)
 }
@@ -355,12 +315,15 @@ func (a *App) AllPinsHidden() bool {
 	return true
 }
 
+func (a *App) snapshotPins() []*PinWindow {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]*PinWindow(nil), a.pins...)
+}
+
 // SetAllPinsVisible shows or hides every open pin window without destroying it.
 func (a *App) SetAllPinsVisible(visible bool) {
-	a.mu.Lock()
-	pins := append([]*PinWindow(nil), a.pins...)
-	a.mu.Unlock()
-	for _, p := range pins {
+	for _, p := range a.snapshotPins() {
 		p.hidden = !visible
 		if p.win != nil {
 			if visible {
@@ -375,10 +338,7 @@ func (a *App) SetAllPinsVisible(visible bool) {
 
 // RestoreAllPinsClickThrough re-enables mouse interaction on every click-through pin.
 func (a *App) RestoreAllPinsClickThrough() {
-	a.mu.Lock()
-	pins := append([]*PinWindow(nil), a.pins...)
-	a.mu.Unlock()
-	for _, p := range pins {
+	for _, p := range a.snapshotPins() {
 		if p.clickThrough {
 			p.clickThrough = false
 			if p.win != nil {
@@ -392,10 +352,7 @@ func (a *App) RestoreAllPinsClickThrough() {
 
 // CloseAllPins closes all open desktop pin windows.
 func (a *App) CloseAllPins() {
-	a.mu.Lock()
-	pins := append([]*PinWindow(nil), a.pins...)
-	a.mu.Unlock()
-	for _, p := range pins {
+	for _, p := range a.snapshotPins() {
 		if p.win != nil {
 			p.win.Close()
 		}
@@ -411,40 +368,17 @@ func (p *PinWindow) flashHUD(text string) {
 }
 
 func (p *PinWindow) applyZoom(factor float64) {
-	next := p.scale * factor
-	if next < 0.25 {
-		next = 0.25
-	} else if next > 4.0 {
-		next = 4.0
-	}
+	next := math.Max(0.25, math.Min(4.0, p.scale*factor))
 	if math.Abs(next-p.scale) < 0.005 {
 		return
 	}
 	p.scale = next
-	if p.win != nil {
-		b := p.win.Bounds()
-		nw := max(80, int(math.Round(p.baseW*p.scale)))
-		nh := max(54, int(math.Round(p.baseH*p.scale)))
-		cx := b.X + b.Width/2
-		cy := b.Y + b.Height/2
-		p.win.SetBounds(mygo.Rectangle{
-			X:      cx - nw/2,
-			Y:      cy - nh/2,
-			Width:  nw,
-			Height: nh,
-		})
-	}
+	p.recenterToScale()
 	p.flashHUD(fmt.Sprintf("%d%%", int(math.Round(p.scale*100))))
 }
 
 func (p *PinWindow) applyOpacityDelta(delta float64) {
-	next := p.opacity + delta
-	if next < 0.2 {
-		next = 0.2
-	} else if next > 1.0 {
-		next = 1.0
-	}
-	p.opacity = next
+	p.opacity = math.Max(0.2, math.Min(1.0, p.opacity+delta))
 	if p.win != nil {
 		p.win.SetOpacity(p.opacity)
 	}
@@ -610,14 +544,10 @@ func (p *PinWindow) view(c *ui.Context) {
 					p.saveImage()
 				}
 				if pinIconBtn(c, icons.OCR, "提取文字 (OCR)", false) {
-					if img := decodeImageRGBA(p.pngBytes); img != nil {
-						p.app.RecognizeTextFromImage(img)
-					}
+					p.withDecodedImage(p.app.RecognizeTextFromImage)
 				}
 				if pinIconBtn(c, icons.Pen, "在工作台编辑", false) {
-					if img := decodeImageRGBA(p.pngBytes); img != nil {
-						p.app.OpenImageInEditor(img, "贴图编辑")
-					}
+					p.withDecodedImage(func(img *image.RGBA) { p.app.OpenImageInEditor(img, "贴图编辑") })
 				}
 				if pinIconBtn(c, icons.Close, "关闭 (Esc / 右键菜单)", true) {
 					if p.win != nil {

@@ -542,6 +542,18 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 						})
 						return
 					}
+					subTheme := subBarTheme{
+						inks:        tk.inks,
+						textPrimary: tk.textPrimary,
+						textSec:     tk.textSecondary,
+						hoverFill:   tk.hoverFill,
+						hairline:    tk.hairline,
+						scopePrefix: "studio",
+						chip: func(c *ui.Context, label string, active bool, scope string) bool {
+							return appleSubChipScoped(c, tk, label, active, scope)
+						},
+						sep: func(c *ui.Context) { appleGlassDivider(c, tk) },
+					}
 					switch e.tool {
 					case canvas.ToolSelect:
 						if e.selectedAnn() != nil {
@@ -562,67 +574,12 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 						}
 
 					case canvas.ToolPixelate, canvas.ToolBlur:
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-							for _, st := range []canvas.MosaicStyle{canvas.MosaicCrystal, canvas.MosaicBlur, canvas.MosaicPixel, canvas.MosaicRedact} {
-								if appleSubChipScoped(c, tk, st.Name(), e.mosaicStyle == st, "studio-mosaic-style") {
-									e.tool = canvas.ToolPixelate
-									e.mosaicStyle = st
-									if ann := e.selectedAnn(); ann != nil && (ann.Kind == canvas.ToolPixelate || ann.Kind == canvas.ToolBlur) {
-										ann.Kind = canvas.ToolPixelate
-										ann.MosaicStyle = st
-										e.rasterDirty = true
-									}
-								}
-							}
-						})
-						if e.mosaicStyle != canvas.MosaicRedact {
-							appleGlassDivider(c, tk)
-							tip := "马赛克粒度"
-							if e.mosaicStyle == canvas.MosaicBlur {
-								tip = "模糊强度"
-							}
-							prevBS := int(math.Round(e.blockSize))
-							ui.Slider(c, &e.blockSize, 6, 36).Width(100).Label(tip).Tooltip(tip)
-							if curBS := int(math.Round(e.blockSize)); curBS != prevBS {
-								e.applyBlockSize(curBS, true)
-							}
-							ui.Textf(c, "%d px", int(math.Round(e.blockSize))).
-								FontSize(12).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0).
-								ContentTransition(glasswork.ContentNumeric)
-						}
-						appleGlassDivider(c, tk)
-						busy := e.isRedactBusy()
-						smartLabel := "智能打码"
-						if busy {
-							smartLabel = "扫描中…"
-						}
-						smartBtn := ui.Row(c.Key("studio-smart-redact")).
-							Height(26).Padding(0, 10, 0, 8).Gap(5).Radius(13).
-							AlignItems(ui.Center).Shrink(0).
-							Role(ui.RoleButton).Label("智能打码").
-							Cursor(ui.CursorPointer).Tooltip("离线识别并打码敏感信息 (Shift+X)")
-						sFg := tk.inks.Accent
-						if busy {
-							smartBtn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder).Opacity(0.75)
-						} else if smartBtn.Hovered() {
-							smartBtn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
-						} else {
-							smartBtn.Background(tk.hoverFill).Border(1, tk.hairline)
-							sFg = tk.textPrimary
-						}
-						smartBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
-						glasswork.ApplyLiquidButton(smartBtn, glasswork.CompactButtonOpts())
-						smartBtn.Children(func() {
-							ui.Icon(c, icons.SmartRedact.For(busy || smartBtn.Hovered() || smartBtn.Pressed())).
-								Size(14.5, 14.5).TextColor(sFg).Shrink(0).ContentTransition(glasswork.ContentIcon)
-							ui.Text(c, smartLabel).FontSize(11.5).FontWeight(600).TextColor(sFg).SingleLine().Shrink(0)
-						})
-						if smartBtn.Clicked() && !busy {
-							e.triggerSmartRedact()
-						}
+						e.renderMosaicControls(c, subTheme, 100, e.isRedactBusy(), func(_ canvas.MosaicStyle) {
+							e.tool = canvas.ToolPixelate
+						}, e.triggerSmartRedact)
 
 					case canvas.ToolMeasure:
-						e.renderAppleColorDots(c, tk)
+						e.renderColorDots(c, subTheme)
 						appleGlassDivider(c, tk)
 						ui.Slider(c, &e.measureSens, 10, 75).Width(110).Label("边缘灵敏度").Tooltip("边缘灵敏度").Shrink(0)
 						ui.Textf(c, "%d", int(math.Round(e.measureSens))).
@@ -642,107 +599,17 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 							e.hasCrop = false
 						}
 
+					case canvas.ToolText:
+						e.renderTextControls(c, subTheme, 88)
+
+					case canvas.ToolCounter:
+						e.renderCounterControls(c, subTheme)
+
 					default:
-						if e.tool == canvas.ToolText {
-							if glassStepBtn(c, tk.inks, "−", "减小字号", "减小字号 ([)") {
-								e.applyFontSize(canvas.StepFontSize(float32(e.fontSize), -1), false)
-								if e.textEditing {
-									e.textEditNeedFocus = true
-								}
-							}
-							prevFS := int(math.Round(e.fontSize))
-							ui.Slider(c, &e.fontSize, float64(canvas.MinFontSize), float64(canvas.MaxFontSize)).
-								Width(88).Label("字号").Tooltip("调整字号 (12–72 px，快捷键 [ / ])")
-							if curFS := int(math.Round(e.fontSize)); curFS != prevFS {
-								e.applyFontSize(float32(curFS), true)
-							}
-							if glassStepBtn(c, tk.inks, "+", "增大字号", "增大字号 (])") {
-								e.applyFontSize(canvas.StepFontSize(float32(e.fontSize), 1), false)
-								if e.textEditing {
-									e.textEditNeedFocus = true
-								}
-							}
-							ui.Textf(c, "%d px", int(math.Round(e.fontSize))).
-								FontSize(11.5).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0).
-								ContentTransition(glasswork.ContentNumeric)
-							appleGlassDivider(c, tk)
-							if appleSubChip(c, tk, "底色", e.filled) {
-								e.filled = !e.filled
-								if ann := e.selectedAnn(); !e.textEditing && ann != nil && ann.Kind == canvas.ToolText {
-									e.pushUndo()
-									ann.Filled = e.filled
-								}
-								if e.textEditing {
-									e.textEditNeedFocus = true
-								}
-							}
-							appleGlassDivider(c, tk)
-							e.renderAppleColorDots(c, tk)
-						} else if e.tool == canvas.ToolCounter {
-							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-								for _, st := range canvas.CounterSizeSteps {
-									active := math.Abs(float64(e.counterSize-st.Radius)) < 1.5
-									if appleSubChipScoped(c, tk, st.Label, active, "studio-counter-size") {
-										e.applyCounterSize(st.Radius)
-									}
-								}
-							})
-							appleGlassDivider(c, tk)
-							ui.Textf(c, "#%d", e.nextCounter).
-								FontSize(12).FontWeight(700).TextColor(tk.textPrimary).SingleLine().Shrink(0).
-								ContentTransition(glasswork.ContentNumeric)
-							if appleSubChip(c, tk, "重置", false) {
-								e.nextCounter = 1
-							}
-							appleGlassDivider(c, tk)
-							e.renderAppleColorDots(c, tk)
-						} else {
-							e.renderAppleColorDots(c, tk)
-							appleGlassDivider(c, tk)
-							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-								for _, s := range canvas.StrokeWidthSteps {
-									active := math.Abs(float64(e.strokeWidth-s.Width)) < 0.3
-									btn := ui.Box(c).Size(24, 24).Radius(12).Center().
-										Role(ui.RoleButton).Label(s.Label).
-										Cursor(ui.CursorPointer).Tooltip(fmt.Sprintf("%s (%.0fpx · [ / ])", s.Label, s.Width))
-									if !active && btn.Hovered() {
-										btn.Background(tk.hoverFill)
-									}
-									btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
-									glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
-									btn.Children(func() {
-										if active {
-											glasswork.SlidingAccentLens(c, "studio-stroke", 12, tk.inks.AccentFill, tk.inks.AccentBorder)
-										}
-										dotCol := tk.textSecondary
-										if active {
-											dotCol = tk.inks.Accent
-										}
-										ui.Box(c).Size(s.Dot, s.Dot).Radius(s.Dot / 2).Background(dotCol)
-									})
-									if btn.Clicked() {
-										e.applyStrokeWidth(s.Width)
-									}
-								}
-							})
-							if e.tool == canvas.ToolRect || e.tool == canvas.ToolEllipse {
-								appleGlassDivider(c, tk)
-								if appleSubChip(c, tk, "填充", e.filled) {
-									e.filled = !e.filled
-									if ann := e.selectedAnn(); ann != nil && (ann.Kind == canvas.ToolRect || ann.Kind == canvas.ToolEllipse) {
-										e.pushUndo()
-										ann.Filled = e.filled
-									}
-								}
-								if e.tool == canvas.ToolRect && appleSubChip(c, tk, "圆角", e.rounded) {
-									e.rounded = !e.rounded
-									if ann := e.selectedAnn(); ann != nil && ann.Kind == canvas.ToolRect {
-										e.pushUndo()
-										ann.Rounded = e.rounded
-									}
-								}
-							}
-						}
+						e.renderColorDots(c, subTheme)
+						appleGlassDivider(c, tk)
+						e.renderStrokeDots(c, subTheme)
+						e.renderShapeOptionChips(c, subTheme, e.tool)
 					}
 				})
 			})
@@ -820,33 +687,6 @@ func (e *EditorState) renderStudioLiveOCRSelectionPill(c *ui.Context, tk appleTo
 		c, "studio-ocr-copy-pill", selDip, viewW, viewH, avoid, tk.glass, tk.inks,
 		e.liveOCR.SelectedText(), e.copyLiveOCRText, e.liveOCR.ClearSelection,
 	)
-}
-
-func (e *EditorState) renderAppleColorDots(c *ui.Context, tk appleTokens) {
-	ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-		for i, sw := range canvas.DefaultPalette {
-			active := e.colorIdx == i
-			ring := ui.Box(c).Size(22, 22).Radius(11).Center().
-				Role(ui.RoleButton).Label(sw.Name).
-				Cursor(ui.CursorPointer).Tooltip(sw.Name)
-			glasswork.ApplyLiquidButton(ring, glasswork.CompactButtonOpts())
-			ring.Children(func() {
-				if active {
-					glasswork.SlidingRingLens(c, "studio-color", 11, tk.inks.Accent)
-				}
-				ui.Box(c).Size(14, 14).Radius(7).Background(sw.Color).Border(1, canvas.PillBorderColor(sw.Color))
-			})
-			if ring.Clicked() {
-				e.colorIdx = i
-				if e.textEditing {
-					e.textEditNeedFocus = true
-				} else if e.selectedIdx >= 0 && e.selectedIdx < len(e.annotations) {
-					e.pushUndo()
-					e.annotations[e.selectedIdx].Color = sw.Color
-				}
-			}
-		}
-	})
 }
 
 func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {

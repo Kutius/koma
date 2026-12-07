@@ -11,7 +11,6 @@ import (
 
 	"koma/internal/canvas"
 	"koma/internal/glasswork"
-	"koma/internal/redact"
 	"koma/internal/winapi"
 )
 
@@ -56,6 +55,76 @@ func (p *overlayPane) findHoveredWindow(mx, my float32) int {
 		}
 	}
 	return -1
+}
+
+var overlayToolKeys = []struct {
+	k ui.Key
+	t canvas.Tool
+}{
+	{ui.KeyR, canvas.ToolRect},
+	{ui.KeyO, canvas.ToolEllipse},
+	{ui.KeyA, canvas.ToolArrow},
+	{ui.KeyP, canvas.ToolPen},
+	{ui.KeyH, canvas.ToolHighlighter},
+	{ui.KeyX, canvas.ToolPixelate},
+	{ui.KeyT, canvas.ToolText},
+	{ui.KeyN, canvas.ToolCounter},
+	{ui.KeyM, canvas.ToolMeasure},
+}
+
+func (p *overlayPane) hitTolPx(dipTol, viewW float32) float32 {
+	iw := float32(max(1, p.capture.Image.Bounds().Dx()))
+	return dipTol * iw / max(1, viewW)
+}
+
+func resizeCursorForMode(m dragMode, fallback ui.Cursor) ui.Cursor {
+	switch m {
+	case dragResizeNW, dragResizeSE:
+		return ui.CursorResizeNWSE
+	case dragResizeNE, dragResizeSW:
+		return ui.CursorResizeNESW
+	case dragResizeN, dragResizeS:
+		return ui.CursorResizeNS
+	case dragResizeE, dragResizeW:
+		return ui.CursorResizeEW
+	default:
+		return fallback
+	}
+}
+
+func (p *overlayPane) startSelectionDrag(mode dragMode, mx, my float32) {
+	p.selectedIdx = -1
+	p.selX0, p.selY0, p.selX1, p.selY1 = p.normSel()
+	p.origX0, p.origY0, p.origX1, p.origY1 = p.selX0, p.selY0, p.selX1, p.selY1
+	p.dragStartX, p.dragStartY = mx, my
+	p.dragMode = mode
+}
+
+func (p *overlayPane) refreshHoverAfterRightClick(mx, my, viewW, viewH float32) {
+	p.mouseX, p.mouseY = mx, my
+	p.mouseInside = true
+	p.hadSnapTarget = false
+	if p.snapEnabled {
+		p.refreshSnapStack(mx, my, viewW, viewH)
+	} else {
+		p.hoveredWinIdx = -1
+		p.snapStack = nil
+	}
+}
+
+func (p *overlayPane) dispatchCaptureModeAction(viewW, viewH float32) {
+	switch p.session.captureMode {
+	case captureModeLong:
+		p.commitLongCapture(viewW, viewH)
+	case captureModeOCR:
+		p.toggleLiveOCR(viewW, viewH)
+	}
+}
+
+func drawSelectionHandle(pt *ui.Painter, hr ui.Rect, rad float32, stroke ui.Color, strokeW float32) {
+	pt.Shadow(hr, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.36))
+	pt.Fill(hr, ui.Hex("#FFFFFF"), rad)
+	pt.Stroke(hr, stroke, rad, strokeW)
 }
 
 func (p *overlayPane) view(c *ui.Context) {
@@ -192,28 +261,16 @@ func (p *overlayPane) view(c *ui.Context) {
 			p.cycleCleanWindowMode()
 		}
 		if !c.FocusTakesText() {
-			if (c.Shortcut(0, ui.KeyDelete) || c.Shortcut(0, ui.KeyBackspace)) && p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
-				p.pushUndo()
-				p.annotations = append(p.annotations[:p.selectedAnnIdx], p.annotations[p.selectedAnnIdx+1:]...)
-				p.selectedAnnIdx = -1
-				p.effectDirty = true
+			if (c.Shortcut(0, ui.KeyDelete) || c.Shortcut(0, ui.KeyBackspace)) && p.selectedAnn() != nil {
+				p.deleteAnnotationAt(p.selectedIdx)
 			}
 
 			// Pixel-precise keyboard nudging for selected annotation or selection box
-			nudgeDirs := []struct {
-				key    ui.Key
-				dx, dy int
-			}{
-				{ui.KeyLeft, -1, 0},
-				{ui.KeyRight, 1, 0},
-				{ui.KeyUp, 0, -1},
-				{ui.KeyDown, 0, 1},
-			}
-			for _, d := range nudgeDirs {
+			for _, d := range arrowNudgeDirs {
 				if c.Shortcut(0, d.key) {
-					if p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
+					if ann := p.selectedAnn(); ann != nil {
 						p.pushUndo()
-						p.annotations[p.selectedAnnIdx].Translate(float32(d.dx), float32(d.dy))
+						ann.Translate(float32(d.dx), float32(d.dy))
 						p.effectDirty = true
 					} else {
 						p.nudgeSelection(d.dx, d.dy, false, false, viewW, viewH)
@@ -221,28 +278,27 @@ func (p *overlayPane) view(c *ui.Context) {
 					break
 				}
 				if c.Shortcut(ui.Shift, d.key) {
-					if p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
+					if ann := p.selectedAnn(); ann != nil {
 						p.pushUndo()
-						p.annotations[p.selectedAnnIdx].Translate(float32(d.dx*10), float32(d.dy*10))
+						ann.Translate(float32(d.dx*10), float32(d.dy*10))
 						p.effectDirty = true
 					} else {
 						p.nudgeSelection(d.dx, d.dy, true, false, viewW, viewH)
 					}
 					break
 				}
-				if c.Shortcut(ui.Alt, d.key) && p.selectedAnnIdx < 0 {
+				if c.Shortcut(ui.Alt, d.key) && p.selectedIdx < 0 {
 					p.nudgeSelection(d.dx, d.dy, false, true, viewW, viewH)
 					break
 				}
 			}
 
 			if c.Shortcut(0, ui.KeyBracketLeft) {
-				p.stepActiveSize(-1)
+				p.stepActiveSize(p.activeTool, -1)
 			}
 			if c.Shortcut(0, ui.KeyBracketRight) {
-				p.stepActiveSize(1)
+				p.stepActiveSize(p.activeTool, 1)
 			}
-
 			if c.Shortcut(0, ui.KeyB) {
 				p.commitTextEdit()
 				p.exitLiveOCR()
@@ -251,34 +307,12 @@ func (p *overlayPane) view(c *ui.Context) {
 				} else {
 					p.activeTool = canvas.ToolPixelate
 					p.mosaicStyle = canvas.MosaicBlur
-					p.selectedAnnIdx = -1
+					p.selectedIdx = -1
 				}
 			}
-
-			shortcuts := []struct {
-				k ui.Key
-				t canvas.Tool
-			}{
-				{ui.KeyR, canvas.ToolRect},
-				{ui.KeyO, canvas.ToolEllipse},
-				{ui.KeyA, canvas.ToolArrow},
-				{ui.KeyP, canvas.ToolPen},
-				{ui.KeyH, canvas.ToolHighlighter},
-				{ui.KeyX, canvas.ToolPixelate},
-				{ui.KeyT, canvas.ToolText},
-				{ui.KeyN, canvas.ToolCounter},
-				{ui.KeyM, canvas.ToolMeasure},
-			}
-			for _, sk := range shortcuts {
+			for _, sk := range overlayToolKeys {
 				if c.Shortcut(0, sk.k) {
-					p.commitTextEdit()
-					p.exitLiveOCR()
-					if p.activeTool == sk.t {
-						p.activeTool = canvas.ToolSelect
-					} else {
-						p.activeTool = sk.t
-						p.selectedAnnIdx = -1
-					}
+					p.toggleTool(sk.t)
 					break
 				}
 			}
@@ -295,79 +329,47 @@ func (p *overlayPane) view(c *ui.Context) {
 
 	cur := ui.CursorCrosshair
 	if p.hasSelection && p.dragMode == dragNone {
-		if p.liveOCR.Active {
-			switch p.hitHandle(p.mouseX, p.mouseY) {
-			case dragResizeNW, dragResizeSE:
-				cur = ui.CursorResizeNWSE
-			case dragResizeNE, dragResizeSW:
-				cur = ui.CursorResizeNESW
-			case dragResizeN, dragResizeS:
-				cur = ui.CursorResizeNS
-			case dragResizeE, dragResizeW:
-				cur = ui.CursorResizeEW
-			case dragMove:
-				if p.liveOCR.Dragging || p.liveOCR.HoverValid {
-					cur = ui.CursorText
-				} else {
-					cur = ui.CursorDefault
-				}
-			default:
-				cur = ui.CursorDefault
+		switch {
+		case p.liveOCR.Active:
+			m := p.hitHandle(p.mouseX, p.mouseY)
+			fallback := ui.CursorDefault
+			if m == dragMove && (p.liveOCR.Dragging || p.liveOCR.HoverValid) {
+				fallback = ui.CursorText
 			}
-		} else if p.movingAnn {
+			cur = resizeCursorForMode(m, fallback)
+		case p.movingAnn:
 			cur = ui.CursorMove
-		} else if p.activeTool == canvas.ToolText {
+		case p.activeTool == canvas.ToolText:
 			cur = ui.CursorText
 			if !p.textEditing && p.mouseInside && len(p.annotations) > 0 {
 				mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
-				iw := float32(max(1, p.capture.Image.Bounds().Dx()))
-				tol := 10 * iw / max(1, viewW)
-				if canvas.HitTestAnnotationKind(p.annotations, canvas.ToolText, mpx, mpy, tol) >= 0 {
+				if canvas.HitTestAnnotationKind(p.annotations, canvas.ToolText, mpx, mpy, p.hitTolPx(10, viewW)) >= 0 {
 					cur = ui.CursorMove
 				}
 			}
-		} else if p.activeTool == canvas.ToolCounter {
-			cur = ui.CursorCrosshair
+		case p.activeTool == canvas.ToolCounter:
 			if p.mouseInside && len(p.annotations) > 0 {
 				mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
-				iw := float32(max(1, p.capture.Image.Bounds().Dx()))
-				tol := 10 * iw / max(1, viewW)
-				if canvas.HitTestAnnotationKind(p.annotations, canvas.ToolCounter, mpx, mpy, tol) >= 0 {
+				if canvas.HitTestAnnotationKind(p.annotations, canvas.ToolCounter, mpx, mpy, p.hitTolPx(10, viewW)) >= 0 {
 					cur = ui.CursorMove
 				}
 			}
-		} else if (p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolBlur) && !p.drawing && p.mouseInside {
+		case (p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolBlur) && !p.drawing && p.mouseInside:
 			mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
 			if hit := hitRedactionAnnotation(p.annotations, mpx, mpy); hit >= 0 {
 				hoverRemoveIdx = hit
 				cur = ui.CursorPointer
-			} else if altLineMode && len(p.ocrLines) > 0 {
-				if lineW, ok := redact.FindLineAt(p.ocrLines, mpx, mpy); ok {
-					hoverWord = lineW
-					hasHoverWord = true
-					hoverWordIsLine = true
-					cur = ui.CursorPointer
-				}
-			} else if len(p.ocrWords) > 0 {
-				if word, ok := redact.FindWordAt(p.ocrWords, mpx, mpy); ok {
-					hoverWord = word
-					hasHoverWord = true
-					cur = ui.CursorPointer
-				}
+			} else if w, ok, isLine := findRedactWordAt(p.ocrWords, p.ocrLines, altLineMode, mpx, mpy); ok {
+				hoverWord, hasHoverWord, hoverWordIsLine = w, true, isLine
+				cur = ui.CursorPointer
 			}
-		} else if p.activeTool == canvas.ToolSelect {
-			switch p.hitHandle(p.mouseX, p.mouseY) {
-			case dragResizeNW, dragResizeSE:
-				cur = ui.CursorResizeNWSE
-			case dragResizeNE, dragResizeSW:
-				cur = ui.CursorResizeNESW
-			case dragResizeN, dragResizeS:
-				cur = ui.CursorResizeNS
-			case dragResizeE, dragResizeW:
-				cur = ui.CursorResizeEW
-			case dragMove:
-				cur = ui.CursorMove
+		case p.activeTool == canvas.ToolSelect:
+			m := p.hitHandle(p.mouseX, p.mouseY)
+			fallback := ui.CursorCrosshair
+			if m == dragMove {
+				fallback = ui.CursorMove
 			}
+			cur = resizeCursorForMode(m, fallback)
 		}
 	}
 
@@ -453,69 +455,17 @@ func (p *overlayPane) view(c *ui.Context) {
 					return true
 				}
 
-				if p.movingAnn && p.selectedAnnIdx >= 0 && p.selectedAnnIdx < len(p.annotations) {
+				if p.movingAnn {
 					px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
-					if !p.moveAnnMoved {
-						iw := float32(max(1, p.capture.Image.Bounds().Dx()))
-						thresh := 3 * iw / max(1, viewW)
-						if float32(math.Hypot(float64(px-p.moveAnnStartPx.X), float64(py-p.moveAnnStartPx.Y))) < thresh {
-							return true
-						}
-						p.moveAnnMoved = true
+					if p.moveSelectedAnn(px, py, p.hitTolPx(3, viewW), true) {
+						return true
 					}
-					dx := px - p.moveAnnLastPx.X
-					dy := py - p.moveAnnLastPx.Y
-					if math.Abs(float64(dx)) >= 0.5 || math.Abs(float64(dy)) >= 0.5 {
-						if !p.moveAnnUndoPushed {
-							p.pushUndo()
-							p.moveAnnUndoPushed = true
-						}
-						p.annotations[p.selectedAnnIdx].Translate(dx, dy)
-						p.moveAnnLastPx = canvas.PointF{X: px, Y: py}
-						k := p.annotations[p.selectedAnnIdx].Kind
-						if k == canvas.ToolPixelate || k == canvas.ToolBlur || k == canvas.ToolSpotlight {
-							p.effectDirty = true
-						}
-					}
-					return true
 				}
 
 				if p.drawing {
 					x0, y0, x1, y1 := p.normSel()
-					cx := clamp32(ev.X, x0, x1)
-					cy := clamp32(ev.Y, y0, y1)
-					px, py := p.dipToPxF(cx, cy, viewW, viewH)
-					if ev.Mods&ui.Shift != 0 {
-						dx, dy := px-p.draftAnn.Start.X, py-p.draftAnn.Start.Y
-						switch p.draftAnn.Kind {
-						case canvas.ToolRect, canvas.ToolEllipse:
-							side := float32(math.Max(math.Abs(float64(dx)), math.Abs(float64(dy))))
-							if dx < 0 {
-								px = p.draftAnn.Start.X - side
-							} else {
-								px = p.draftAnn.Start.X + side
-							}
-							if dy < 0 {
-								py = p.draftAnn.Start.Y - side
-							} else {
-								py = p.draftAnn.Start.Y + side
-							}
-						case canvas.ToolArrow, canvas.ToolLine:
-							ang := math.Atan2(float64(dy), float64(dx))
-							snapped := math.Round(ang/(math.Pi/4)) * (math.Pi / 4)
-							dist := math.Hypot(float64(dx), float64(dy))
-							px = p.draftAnn.Start.X + float32(math.Cos(snapped)*dist)
-							py = p.draftAnn.Start.Y + float32(math.Sin(snapped)*dist)
-						}
-					}
-					p.draftAnn.End = canvas.PointF{X: px, Y: py}
-					if p.draftAnn.Kind == canvas.ToolPen || p.draftAnn.Kind == canvas.ToolHighlighter {
-						pts := p.draftAnn.Points
-						last := pts[len(pts)-1]
-						if math.Hypot(float64(px-last.X), float64(py-last.Y)) >= 2.0 {
-							p.draftAnn.Points = append(pts, canvas.PointF{X: px, Y: py})
-						}
-					}
+					px, py := p.dipToPxF(clamp32(ev.X, x0, x1), clamp32(ev.Y, y0, y1), viewW, viewH)
+					p.updateDraft(px, py, ev.Mods&ui.Shift != 0)
 					return true
 				}
 
@@ -603,26 +553,10 @@ func (p *overlayPane) view(c *ui.Context) {
 					}
 					if p.hasSelection {
 						p.resetSelection()
-						p.mouseX, p.mouseY = ev.X, ev.Y
-						p.mouseInside = true
-						p.hadSnapTarget = false
-						if p.snapEnabled {
-							p.refreshSnapStack(ev.X, ev.Y, viewW, viewH)
-						} else {
-							p.hoveredWinIdx = -1
-							p.snapStack = nil
-						}
+						p.refreshHoverAfterRightClick(ev.X, ev.Y, viewW, viewH)
 					} else if p.session != nil && p.session.clearOtherSelections(p) {
 						p.session.activateHoverPane(p)
-						p.mouseX, p.mouseY = ev.X, ev.Y
-						p.mouseInside = true
-						p.hadSnapTarget = false
-						if p.snapEnabled {
-							p.refreshSnapStack(ev.X, ev.Y, viewW, viewH)
-						} else {
-							p.hoveredWinIdx = -1
-							p.snapStack = nil
-						}
+						p.refreshHoverAfterRightClick(ev.X, ev.Y, viewW, viewH)
 					} else {
 						p.session.closeAll()
 					}
@@ -642,13 +576,7 @@ func (p *overlayPane) view(c *ui.Context) {
 				// Clicking anywhere on the canvas while inline text is open commits it first.
 				if p.textEditing {
 					p.commitTextEdit()
-					if p.activeTool != canvas.ToolText {
-						return true
-					}
-					// If the user clicked empty canvas, stop after committing instead of
-					// immediately spawning a second empty text box; if they clicked directly
-					// on a text annotation (e.g. to drag it), fall through to handle it.
-					if !p.hasSelection {
+					if p.activeTool != canvas.ToolText || !p.hasSelection {
 						return true
 					}
 					x0, y0, x1, y1 := p.normSel()
@@ -656,9 +584,7 @@ func (p *overlayPane) view(c *ui.Context) {
 						return true
 					}
 					px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
-					iw := float32(max(1, p.capture.Image.Bounds().Dx()))
-					tol := 10 * iw / max(1, viewW)
-					if canvas.HitTestAnnotationKind(p.annotations, canvas.ToolText, px, py, tol) < 0 {
+					if canvas.HitTestAnnotationKind(p.annotations, canvas.ToolText, px, py, p.hitTolPx(10, viewW)) < 0 {
 						return true
 					}
 				}
@@ -670,11 +596,7 @@ func (p *overlayPane) view(c *ui.Context) {
 					if p.liveOCR.Active {
 						mode := p.hitHandle(ev.X, ev.Y)
 						if mode != dragNone && mode != dragMove {
-							p.selectedAnnIdx = -1
-							p.selX0, p.selY0, p.selX1, p.selY1 = p.normSel()
-							p.origX0, p.origY0, p.origX1, p.origY1 = p.selX0, p.selY0, p.selX1, p.selY1
-							p.dragStartX, p.dragStartY = ev.X, ev.Y
-							p.dragMode = mode
+							p.startSelectionDrag(mode, ev.X, ev.Y)
 							return true
 						}
 						if insideSel {
@@ -686,58 +608,26 @@ func (p *overlayPane) view(c *ui.Context) {
 
 					if p.activeTool != canvas.ToolSelect && insideSel {
 						px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
+						tol := p.hitTolPx(10, viewW)
 						switch p.activeTool {
 						case canvas.ToolCounter:
-							iw := float32(max(1, p.capture.Image.Bounds().Dx()))
-							tol := 10 * iw / max(1, viewW)
 							if hit := canvas.HitTestAnnotationKind(p.annotations, canvas.ToolCounter, px, py, tol); hit >= 0 {
 								p.setSelectedAnnotation(hit)
-								p.movingAnn = true
-								p.moveAnnStartPx = canvas.PointF{X: px, Y: py}
-								p.moveAnnLastPx = canvas.PointF{X: px, Y: py}
-								p.moveAnnMoved = false
-								p.moveAnnUndoPushed = false
-								p.moveAnnFromTextTool = false
-								p.moveAnnWasSelected = false
+								p.startMovingAnn(false, false, false, px, py)
 								return true
 							}
-							p.pushUndo()
-							p.nextAnnID++
-							p.annotations = append(p.annotations, canvas.Annotation{
-								ID:         p.nextAnnID,
-								Kind:       canvas.ToolCounter,
-								Start:      canvas.PointF{X: px, Y: py},
-								Color:      p.activeColor(),
-								FontSize:   p.counterSize,
-								CounterNum: p.nextCounter,
-							})
-							p.nextCounter++
-							p.setSelectedAnnotation(len(p.annotations) - 1)
-							p.movingAnn = true
-							p.moveAnnStartPx = canvas.PointF{X: px, Y: py}
-							p.moveAnnLastPx = canvas.PointF{X: px, Y: py}
-							p.moveAnnMoved = false
-							p.moveAnnUndoPushed = true
-							p.moveAnnFromTextTool = false
-							p.moveAnnWasSelected = false
+							p.placeCounter(px, py)
 							return true
 
 						case canvas.ToolText:
-							iw := float32(max(1, p.capture.Image.Bounds().Dx()))
-							tol := 10 * iw / max(1, viewW)
 							if hit := canvas.HitTestAnnotationKind(p.annotations, canvas.ToolText, px, py, tol); hit >= 0 {
 								if ev.Clicks >= 2 {
 									p.beginInlineTextEdit(hit)
 									return true
 								}
-								p.moveAnnWasSelected = p.selectedAnnIdx == hit
+								wasSel := p.selectedIdx == hit
 								p.setSelectedAnnotation(hit)
-								p.movingAnn = true
-								p.moveAnnStartPx = canvas.PointF{X: px, Y: py}
-								p.moveAnnLastPx = canvas.PointF{X: px, Y: py}
-								p.moveAnnMoved = false
-								p.moveAnnUndoPushed = false
-								p.moveAnnFromTextTool = true
+								p.startMovingAnn(false, true, wasSel, px, py)
 							} else {
 								p.beginInlineTextNew(px, py)
 							}
@@ -745,44 +635,11 @@ func (p *overlayPane) view(c *ui.Context) {
 
 						case canvas.ToolMeasure:
 							ipx, ipy := p.dipToPx(ev.X, ev.Y, viewW, viewH)
-							m := winapi.MeasureEdges(p.capture.Image, ipx, ipy, 28)
-							if m.Valid {
-								p.pushUndo()
-								p.nextAnnID++
-								p.annotations = append(p.annotations, canvas.Annotation{
-									ID:         p.nextAnnID,
-									Kind:       canvas.ToolMeasure,
-									Start:      canvas.PointF{X: float32(m.OriginX), Y: float32(m.OriginY)},
-									Color:      p.activeColor(),
-									MeasLeft:   m.Left,
-									MeasRight:  m.Right,
-									MeasTop:    m.Top,
-									MeasBottom: m.Bottom,
-								})
-								p.selectedAnnIdx = len(p.annotations) - 1
-							}
+							p.placeMeasure(p.capture.Image, ipx, ipy, 28, true)
 							return true
 
 						default:
-							p.drawing = true
-							p.selectedAnnIdx = -1
-							p.nextAnnID++
-							pt := canvas.PointF{X: px, Y: py}
-							p.draftAnn = canvas.Annotation{
-								ID:          p.nextAnnID,
-								Kind:        p.activeTool,
-								Start:       pt,
-								End:         pt,
-								Color:       p.activeColor(),
-								StrokeWidth: p.strokeWidth,
-								Filled:      p.filled,
-								Rounded:     p.rounded,
-								BlockSize:   int(math.Round(p.blockSize)),
-								MosaicStyle: p.mosaicStyle,
-							}
-							if p.activeTool == canvas.ToolPen || p.activeTool == canvas.ToolHighlighter {
-								p.draftAnn.Points = []canvas.PointF{pt}
-							}
+							p.beginDraft(p.activeTool, px, py, true)
 							return true
 						}
 					}
@@ -792,24 +649,16 @@ func (p *overlayPane) view(c *ui.Context) {
 					// selecting/dragging/editing existing annotations directly on the overlay!
 					if p.activeTool == canvas.ToolSelect && mode == dragMove && len(p.annotations) > 0 {
 						px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
-						iw := float32(max(1, p.capture.Image.Bounds().Dx()))
-						tol := 10 * iw / max(1, viewW)
-						if hit := canvas.HitTestAnnotation(p.annotations, px, py, tol); hit >= 0 {
+						if hit := canvas.HitTestAnnotation(p.annotations, px, py, p.hitTolPx(10, viewW)); hit >= 0 {
 							if ev.Clicks >= 2 && p.annotations[hit].Kind == canvas.ToolText {
 								p.beginInlineTextEdit(hit)
 								return true
 							}
 							p.setSelectedAnnotation(hit)
-							p.movingAnn = true
-							p.moveAnnStartPx = canvas.PointF{X: px, Y: py}
-							p.moveAnnLastPx = canvas.PointF{X: px, Y: py}
-							p.moveAnnMoved = false
-							p.moveAnnUndoPushed = false
-							p.moveAnnFromTextTool = false
-							p.moveAnnWasSelected = false
+							p.startMovingAnn(false, false, false, px, py)
 							return true
 						}
-						p.selectedAnnIdx = -1
+						p.selectedIdx = -1
 					}
 
 					if mode == dragMove && ev.Clicks >= 2 && p.activeTool == canvas.ToolSelect {
@@ -817,11 +666,7 @@ func (p *overlayPane) view(c *ui.Context) {
 						return true
 					}
 					if mode != dragNone && (p.activeTool == canvas.ToolSelect || mode != dragMove) {
-						p.selectedAnnIdx = -1
-						p.selX0, p.selY0, p.selX1, p.selY1 = p.normSel()
-						p.origX0, p.origY0, p.origX1, p.origY1 = p.selX0, p.selY0, p.selX1, p.selY1
-						p.dragStartX, p.dragStartY = ev.X, ev.Y
-						p.dragMode = mode
+						p.startSelectionDrag(mode, ev.X, ev.Y)
 						return true
 					}
 				}
@@ -851,71 +696,13 @@ func (p *overlayPane) view(c *ui.Context) {
 					return true
 				}
 				if p.movingAnn {
-					moved := p.moveAnnMoved
-					fromText := p.moveAnnFromTextTool
-					wasSel := p.moveAnnWasSelected
-					idx := p.selectedAnnIdx
-					p.movingAnn = false
-					p.moveAnnMoved = false
-					p.moveAnnUndoPushed = false
-					p.moveAnnFromTextTool = false
-					p.moveAnnWasSelected = false
-					if !ev.Canceled && !moved && fromText && wasSel && idx >= 0 && idx < len(p.annotations) && p.annotations[idx].Kind == canvas.ToolText {
+					if idx := p.finishMovingAnn(ev.Canceled); idx >= 0 {
 						p.beginInlineTextEdit(idx)
 					}
 					return true
 				}
 				if p.drawing {
-					p.drawing = false
-					if !ev.Canceled {
-						minX, minY, maxX, maxY := p.draftAnn.Bounds()
-						isRedactTool := p.draftAnn.Kind == canvas.ToolPixelate || p.draftAnn.Kind == canvas.ToolBlur
-						clickTol := float32(3)
-						if isRedactTool {
-							clickTol = 5
-						}
-						if maxX-minX >= clickTol || maxY-minY >= clickTol || len(p.draftAnn.Points) >= 2 {
-							p.pushUndo()
-							p.annotations = append(p.annotations, p.draftAnn)
-							p.selectedAnnIdx = len(p.annotations) - 1
-							if isRedactTool || p.draftAnn.Kind == canvas.ToolSpotlight {
-								p.effectDirty = true
-							}
-						} else if isRedactTool {
-							// One-click toggle: clicking an existing mosaic/blur block removes it;
-							// otherwise clicking a recognized OCR word tightly redacts that token.
-							if hit := hitRedactionAnnotation(p.annotations, p.draftAnn.Start.X, p.draftAnn.Start.Y); hit >= 0 {
-								p.pushUndo()
-								p.annotations = append(p.annotations[:hit], p.annotations[hit+1:]...)
-								if p.selectedAnnIdx == hit {
-									p.selectedAnnIdx = -1
-								} else if p.selectedAnnIdx > hit {
-									p.selectedAnnIdx--
-								}
-								p.effectDirty = true
-							} else if (ev.Mods&ui.Alt != 0) && len(p.ocrLines) > 0 {
-								if lineW, ok := redact.FindLineAt(p.ocrLines, p.draftAnn.Start.X, p.draftAnn.Start.Y); ok {
-									p.nextAnnID++
-									if ann, valid := makeWordRedactionAnnotation(lineW, p.capture.Image.Bounds(), p.draftAnn.Kind, p.mosaicStyle, int(math.Round(p.blockSize)), p.nextAnnID); valid {
-										p.pushUndo()
-										p.annotations = append(p.annotations, ann)
-										p.selectedAnnIdx = len(p.annotations) - 1
-										p.effectDirty = true
-									}
-								}
-							} else if len(p.ocrWords) > 0 {
-								if word, ok := redact.FindWordAt(p.ocrWords, p.draftAnn.Start.X, p.draftAnn.Start.Y); ok {
-									p.nextAnnID++
-									if ann, valid := makeWordRedactionAnnotation(word, p.capture.Image.Bounds(), p.draftAnn.Kind, p.mosaicStyle, int(math.Round(p.blockSize)), p.nextAnnID); valid {
-										p.pushUndo()
-										p.annotations = append(p.annotations, ann)
-										p.selectedAnnIdx = len(p.annotations) - 1
-										p.effectDirty = true
-									}
-								}
-							}
-						}
-					}
+					p.finishDraftOrClickRedact(ev.Canceled, ev.Mods&ui.Alt != 0, p.capture.Image.Bounds(), p.ocrWords, p.ocrLines, true)
 					return true
 				}
 
@@ -931,12 +718,7 @@ func (p *overlayPane) view(c *ui.Context) {
 							p.selX0, p.selY0, p.selX1, p.selY1 = target.x0, target.y0, target.x1, target.y1
 							p.hasSelection = true
 							p.applyWindowCaptureStyleForSelection(target)
-							switch p.session.captureMode {
-							case captureModeLong:
-								p.commitLongCapture(viewW, viewH)
-							case captureModeOCR:
-								p.toggleLiveOCR(viewW, viewH)
-							}
+							p.dispatchCaptureModeAction(viewW, viewH)
 							return true
 						}
 						p.hasSelection = false
@@ -944,12 +726,7 @@ func (p *overlayPane) view(c *ui.Context) {
 					}
 					p.selX0, p.selY0, p.selX1, p.selY1 = x0, y0, x1, y1
 					p.hasSelection = true
-					switch p.session.captureMode {
-					case captureModeLong:
-						p.commitLongCapture(viewW, viewH)
-					case captureModeOCR:
-						p.toggleLiveOCR(viewW, viewH)
-					}
+					p.dispatchCaptureModeAction(viewW, viewH)
 				} else if mode != dragNone {
 					p.selX0, p.selY0, p.selX1, p.selY1 = p.normSel()
 					if mode != dragMove && p.cleanWindowAuto {
@@ -1014,35 +791,7 @@ func (p *overlayPane) view(c *ui.Context) {
 						}
 						pt.Image(p.selEffectBmp, dstR, ui.FillBox)
 					}
-					for i, a := range p.annotations {
-						if p.textEditing && i == p.textEditIdx {
-							continue
-						}
-						canvas.DrawAnnotationLive(pt, a, 0, 0, scale, i == p.selectedAnnIdx, false)
-					}
-					if p.drawing {
-						canvas.DrawAnnotationLive(pt, p.draftAnn, 0, 0, scale, false, true)
-					}
-					if !p.liveOCR.Active && !p.drawing && (p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolBlur) && p.mouseInside {
-						if hoverRemoveIdx >= 0 && hoverRemoveIdx < len(p.annotations) {
-							minX, minY, maxX, maxY := p.annotations[hoverRemoveIdx].Bounds()
-							hr := ui.Rect{
-								X: minX * pxToDipX,
-								Y: minY * pxToDipY,
-								W: (maxX - minX) * pxToDipX,
-								H: (maxY - minY) * pxToDipY,
-							}
-							drawRedactionRemoveHint(pt, hr)
-						} else if hasHoverWord {
-							wr := ui.Rect{
-								X: float32(hoverWord.Rect.Min.X-3) * pxToDipX,
-								Y: float32(hoverWord.Rect.Min.Y-2) * pxToDipY,
-								W: float32(hoverWord.Rect.Dx()+6) * pxToDipX,
-								H: float32(hoverWord.Rect.Dy()+4) * pxToDipY,
-							}
-							drawWordRedactHint(pt, wr, hoverWordIsLine)
-						}
-					}
+					p.drawAnnotationsAndRedactHints(pt, 0, 0, pxToDipX, pxToDipY, p.activeTool, p.liveOCR.Active, p.mouseInside, hoverRemoveIdx, hoverWord, hasHoverWord, hoverWordIsLine)
 					if p.liveOCR.Active {
 						p.liveOCR.Draw(pt, selRect, 0, 0, pxToDipX, pxToDipY, c.Preferences().ReduceMotion)
 					}
@@ -1148,46 +897,22 @@ func (p *overlayPane) view(c *ui.Context) {
 				if p.hasSelection && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Dragging {
 					cx, cy := (bx0+bx1)/2, (by0+by1)/2
 					handleStroke := ui.Hex("#141416").Alpha(0.85)
-					// Crisp machined ceramic corner handles
-					corners := [4][2]float32{
-						{bx0, by0}, {bx1, by0}, {bx1, by1}, {bx0, by1},
+					for _, hp := range [4][2]float32{{bx0, by0}, {bx1, by0}, {bx1, by1}, {bx0, by1}} {
+						drawSelectionHandle(pt, ui.Rect{X: hp[0] - 4.25, Y: hp[1] - 4.25, W: 8.5, H: 8.5}, 4.25, handleStroke, 1.45)
 					}
-					for _, hp := range corners {
-						hr := ui.Rect{X: hp[0] - 4.25, Y: hp[1] - 4.25, W: 8.5, H: 8.5}
-						pt.Shadow(hr, 4.25, 0, 1.5, 4.5, 0, ui.RGBA(0, 0, 0, 0.38))
-						pt.Fill(hr, ui.Hex("#FFFFFF"), 4.25)
-						pt.Stroke(hr, handleStroke, 4.25, 1.45)
-					}
-					// Sleek machined edge pill grips (or compact pearls on narrow selections)
+					ew, eh, erad := float32(7), float32(7), float32(3.5)
 					if selRect.W >= 56 {
-						for _, ey := range [2]float32{by0, by1} {
-							hr := ui.Rect{X: cx - 7, Y: ey - 2.6, W: 14, H: 5.2}
-							pt.Shadow(hr, 2.6, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.36))
-							pt.Fill(hr, ui.Hex("#FFFFFF"), 2.6)
-							pt.Stroke(hr, handleStroke, 2.6, 1.35)
-						}
-					} else {
-						for _, ey := range [2]float32{by0, by1} {
-							hr := ui.Rect{X: cx - 3.5, Y: ey - 3.5, W: 7, H: 7}
-							pt.Shadow(hr, 3.5, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.36))
-							pt.Fill(hr, ui.Hex("#FFFFFF"), 3.5)
-							pt.Stroke(hr, handleStroke, 3.5, 1.35)
-						}
+						ew, eh, erad = 14, 5.2, 2.6
 					}
+					for _, ey := range [2]float32{by0, by1} {
+						drawSelectionHandle(pt, ui.Rect{X: cx - ew/2, Y: ey - eh/2, W: ew, H: eh}, erad, handleStroke, 1.35)
+					}
+					vw, vh, vrad := float32(7), float32(7), float32(3.5)
 					if selRect.H >= 56 {
-						for _, ex := range [2]float32{bx0, bx1} {
-							hr := ui.Rect{X: ex - 2.6, Y: cy - 7, W: 5.2, H: 14}
-							pt.Shadow(hr, 2.6, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.36))
-							pt.Fill(hr, ui.Hex("#FFFFFF"), 2.6)
-							pt.Stroke(hr, handleStroke, 2.6, 1.35)
-						}
-					} else {
-						for _, ex := range [2]float32{bx0, bx1} {
-							hr := ui.Rect{X: ex - 3.5, Y: cy - 3.5, W: 7, H: 7}
-							pt.Shadow(hr, 3.5, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.36))
-							pt.Fill(hr, ui.Hex("#FFFFFF"), 3.5)
-							pt.Stroke(hr, handleStroke, 3.5, 1.35)
-						}
+						vw, vh, vrad = 5.2, 14, 2.6
+					}
+					for _, ex := range [2]float32{bx0, bx1} {
+						drawSelectionHandle(pt, ui.Rect{X: ex - vw/2, Y: cy - vh/2, W: vw, H: vh}, vrad, handleStroke, 1.35)
 					}
 				}
 
