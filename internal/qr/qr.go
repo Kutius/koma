@@ -18,28 +18,20 @@ type Result struct {
 }
 
 // IsURL reports whether the decoded payload is a safe http/https URL.
-func (r Result) IsURL() bool {
-	return r.URL != ""
-}
+func (r Result) IsURL() bool { return r.URL != "" }
 
-// DisplayText returns a compact single-line preview of the payload suitable for
-// floating glass pills.
+// DisplayText returns a compact single-line preview of the payload suitable for floating glass pills.
 func (r Result) DisplayText(maxRunes int) string {
 	s := r.Text
 	if r.URL != "" {
-		s = strings.TrimPrefix(s, "https://")
-		s = strings.TrimPrefix(s, "http://")
-		s = strings.TrimSuffix(s, "/")
+		s = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://"), "/")
 	}
 	s = strings.Join(strings.Fields(s), " ")
-	if maxRunes <= 0 {
-		return s
-	}
 	runes := []rune(s)
-	if len(runes) <= maxRunes {
+	if maxRunes <= 0 || len(runes) <= maxRunes {
 		return s
 	}
-	if maxRunes <= 1 {
+	if maxRunes == 1 {
 		return "…"
 	}
 	return string(runes[:maxRunes-1]) + "…"
@@ -52,77 +44,48 @@ const (
 )
 
 // Decode detects and decodes a QR code inside img completely offline using pure Go.
-func Decode(img image.Image) (Result, bool) {
-	return DecodeContext(context.Background(), img)
-}
+func Decode(img image.Image) (Result, bool) { return DecodeContext(context.Background(), img) }
 
-// DecodeContext detects and decodes a QR code inside img using piglig/go-qr/v2
-// (zero external dependencies, native inverted/styled/soft-decision support) and
-// stops promptly when ctx is canceled. If the first pass misses (for example on a
-// zero-margin tightly cropped screenshot), it retries with a synthetic quiet zone.
+// DecodeContext detects and decodes a QR code inside img and stops promptly when ctx is canceled.
+// If the direct pass misses (e.g. tight crop missing quiet zone), it retries with light then dark borders.
 func DecodeContext(ctx context.Context, img image.Image) (Result, bool) {
 	if img == nil || ctx.Err() != nil {
 		return Result{}, false
 	}
 	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w < minQRDim || h < minQRDim {
+	if b.Dx() < minQRDim || b.Dy() < minQRDim {
 		return Result{}, false
 	}
 
-	// Fast path: decode directly (downscaled only if oversized) with zero extra border copy.
 	scanImg := maybeDownscale(img)
-	if res, err := goqr.DecodeContext(ctx, scanImg); err == nil && res != nil {
-		if text := strings.TrimSpace(res.Text); text != "" {
-			return classifyResult(text), true
+	borders := []*color.RGBA{nil, {R: 255, G: 255, B: 255, A: 255}, {R: 18, G: 18, B: 22, A: 255}}
+	for _, border := range borders {
+		if ctx.Err() != nil {
+			return Result{}, false
 		}
-	}
-	if ctx.Err() != nil {
-		return Result{}, false
-	}
-
-	// Fallback for tight crops that clipped the QR quiet zone: pad a light border
-	// (normal dark-on-light QR) and, if needed, a dark border (inverted dark-mode QR).
-	paddedLight := padBorder(scanImg, color.RGBA{255, 255, 255, 255})
-	if res, err := goqr.DecodeContext(ctx, paddedLight); err == nil && res != nil {
-		if text := strings.TrimSpace(res.Text); text != "" {
-			return classifyResult(text), true
+		cand := scanImg
+		if border != nil {
+			cand = padBorder(scanImg, *border)
 		}
-	}
-	if ctx.Err() != nil {
-		return Result{}, false
-	}
-
-	paddedDark := padBorder(scanImg, color.RGBA{18, 18, 22, 255})
-	if res, err := goqr.DecodeContext(ctx, paddedDark); err == nil && res != nil {
-		if text := strings.TrimSpace(res.Text); text != "" {
-			return classifyResult(text), true
+		if res, err := goqr.DecodeContext(ctx, cand); err == nil && res != nil {
+			if text := strings.TrimSpace(res.Text); text != "" {
+				return Result{Text: text, URL: safeHTTPURL(text)}, true
+			}
 		}
 	}
 	return Result{}, false
 }
 
-func classifyResult(text string) Result {
-	return Result{
-		Text: text,
-		URL:  safeHTTPURL(text),
-	}
-}
-
-// safeHTTPURL returns text if and only if it is a well-formed http/https URL
-// with a non-empty host. All other schemes (file, javascript, custom protocols)
-// are rejected so opening a scanned QR link can never execute local commands.
 func safeHTTPURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || strings.ContainsAny(s, "\r\n\t ") {
 		return ""
 	}
 	u, err := url.Parse(s)
-	if err != nil {
+	if err != nil || u.Host == "" {
 		return ""
 	}
-	scheme := strings.ToLower(u.Scheme)
-	if (scheme != "http" && scheme != "https") || u.Host == "" {
+	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" {
 		return ""
 	}
 	return s
@@ -140,21 +103,17 @@ func maybeDownscale(img image.Image) image.Image {
 	dstH := max(minQRDim, int(float64(h)*scale+0.5))
 	out := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
 	rgbaSrc, isRGBA := img.(*image.RGBA)
-	for y := 0; y < dstH; y++ {
+	for y := range dstH {
 		sy := b.Min.Y + y*h/dstH
 		dOff := y * out.Stride
-		if isRGBA {
-			sRow := (sy - rgbaSrc.Rect.Min.Y) * rgbaSrc.Stride
-			for x := 0; x < dstW; x++ {
-				sx := b.Min.X + x*w/dstW
-				sOff := sRow + (sx-rgbaSrc.Rect.Min.X)*4
-				copy(out.Pix[dOff+x*4:dOff+x*4+4], rgbaSrc.Pix[sOff:sOff+4])
-			}
-		} else {
-			for x := 0; x < dstW; x++ {
-				sx := b.Min.X + x*w/dstW
+		for x := range dstW {
+			sx := b.Min.X + x*w/dstW
+			p := dOff + x*4
+			if isRGBA {
+				sOff := (sy-rgbaSrc.Rect.Min.Y)*rgbaSrc.Stride + (sx-rgbaSrc.Rect.Min.X)*4
+				copy(out.Pix[p:p+4], rgbaSrc.Pix[sOff:sOff+4])
+			} else {
 				c := color.RGBAModel.Convert(img.At(sx, sy)).(color.RGBA)
-				p := dOff + x*4
 				out.Pix[p], out.Pix[p+1], out.Pix[p+2], out.Pix[p+3] = c.R, c.G, c.B, c.A
 			}
 		}
@@ -164,9 +123,8 @@ func maybeDownscale(img image.Image) image.Image {
 
 func padBorder(img image.Image, border color.RGBA) *image.RGBA {
 	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	out := image.NewRGBA(image.Rect(0, 0, w+quietZonePx*2, h+quietZonePx*2))
+	out := image.NewRGBA(image.Rect(0, 0, b.Dx()+quietZonePx*2, b.Dy()+quietZonePx*2))
 	draw.Draw(out, out.Bounds(), &image.Uniform{C: border}, image.Point{}, draw.Src)
-	draw.Draw(out, image.Rect(quietZonePx, quietZonePx, quietZonePx+w, quietZonePx+h), img, b.Min, draw.Src)
+	draw.Draw(out, image.Rect(quietZonePx, quietZonePx, quietZonePx+b.Dx(), quietZonePx+b.Dy()), img, b.Min, draw.Src)
 	return out
 }

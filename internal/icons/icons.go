@@ -274,9 +274,18 @@ var (
 	)
 )
 
+type rgb [3]float64
+
+func (c rgb) mix(to rgb, t float64) rgb {
+	return rgb{c[0] + (to[0]-c[0])*t, c[1] + (to[1]-c[1])*t, c[2] + (to[2]-c[2])*t}
+}
+
+func (c rgb) add(d rgb) rgb     { return rgb{c[0] + d[0], c[1] + d[1], c[2] + d[2]} }
+func (c rgb) scale(s float64) rgb { return rgb{c[0] * s, c[1] * s, c[2] * s} }
+func (c rgb) clamp() rgb        { return rgb{clamp01(c[0]), clamp01(c[1]), clamp01(c[2])} }
+
 // AppIconPNG generates Koma's Liquid Glass + Solar squircle app icon PNG (size×size)
-// with 2×2 supersampling, true superellipse curvature, 3D glass meniscus bevel,
-// warm bottom caustic, and Solar-style curved viewfinder + frosted glass lens.
+// with 2×2 supersampling and straight-alpha NRGBA encoding.
 func AppIconPNG(size int) []byte {
 	if size <= 0 {
 		size = 128
@@ -284,40 +293,28 @@ func AppIconPNG(size int) []byte {
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 	fs := float64(size)
 	invSize := 1.0 / fs
+	sub := [4][2]float64{{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}}
 
-	// 2×2 supersampling offsets for silky-smooth curves at both 32px tray and 512px desktop sizes.
-	sub := [4][2]float64{
-		{0.25, 0.25},
-		{0.75, 0.25},
-		{0.25, 0.75},
-		{0.75, 0.75},
-	}
-
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
-			var accR, accG, accB, accA float64
+	for y := range size {
+		for x := range size {
+			var acc rgb
+			var accA float64
 			for _, o := range sub {
-				// Normalized coordinates u, v in [-1, 1]
 				u := ((float64(x)+o[0])*invSize - 0.5) * 2.0
 				v := ((float64(y)+o[1])*invSize - 0.5) * 2.0
-				r, g, b, a := evalKomaIconSample(u, v, fs)
-				accR += r * a
-				accG += g * a
-				accB += b * a
+				c, a := evalKomaIconSample(u, v, fs)
+				acc = acc.add(c.scale(a))
 				accA += a
 			}
 			a := accA * 0.25
 			if a <= 0.0005 {
 				continue
 			}
-			// Convert premultiplied average back to straight NRGBA so png.Encode never overflows
-			r := clamp01(accR / accA)
-			g := clamp01(accG / accA)
-			b := clamp01(accB / accA)
+			c := acc.scale(1.0 / accA).clamp()
 			img.SetNRGBA(x, y, color.NRGBA{
-				R: uint8(math.Round(r * 255)),
-				G: uint8(math.Round(g * 255)),
-				B: uint8(math.Round(b * 255)),
+				R: uint8(math.Round(c[0] * 255)),
+				G: uint8(math.Round(c[1] * 255)),
+				B: uint8(math.Round(c[2] * 255)),
 				A: uint8(math.Round(clamp01(a) * 255)),
 			})
 		}
@@ -328,19 +325,13 @@ func AppIconPNG(size int) []byte {
 	return buf.Bytes()
 }
 
-// squircleSDF evaluates a smooth macOS-style superellipse SDF (radius ~0.94 in [-1,1]).
 func squircleSDF(u, v, radius, power float64) float64 {
-	ax := math.Abs(u) / radius
-	ay := math.Abs(v) / radius
-	m := math.Pow(math.Pow(ax, power)+math.Pow(ay, power), 1.0/power)
-	return (m - 1.0) * radius
+	return (math.Pow(math.Pow(math.Abs(u)/radius, power)+math.Pow(math.Abs(v)/radius, power), 1.0/power) - 1.0) * radius
 }
 
-// roundedRectSDF evaluates a signed distance to a rounded square centered at origin.
 func roundedRectSDF(u, v, half, r float64) float64 {
-	qx := math.Abs(u) - (half - r)
-	qy := math.Abs(v) - (half - r)
-	return math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - r
+	qx, qy := math.Abs(u)-(half-r), math.Abs(v)-(half-r)
+	return math.Hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - r
 }
 
 func smoothstep(e0, e1, x float64) float64 {
@@ -348,174 +339,76 @@ func smoothstep(e0, e1, x float64) float64 {
 	return t * t * (3 - 2*t)
 }
 
-func evalKomaIconSample(u, v, sizePx float64) (r, g, b, a float64) {
-	aa := 2.4 / math.Max(sizePx, 16)
-
-	// 1. Continuous machined superellipse monolith body (n = 4.6)
-	const bodyR = 0.94
-	const bodyN = 4.6
+func evalKomaIconSample(u, v, sizePx float64) (rgb, float64) {
+	aa := 2.4 / max(sizePx, 16)
+	const bodyR, bodyN = 0.94, 4.6
 	sd := squircleSDF(u, v, bodyR, bodyN)
 	bodyMask := 1.0 - smoothstep(-aa, aa, sd)
 	if bodyMask <= 0.0005 {
-		return 0, 0, 0, 0
+		return rgb{}, 0
 	}
 
-	// Analytical outward normal of the squircle housing
 	gx := math.Copysign(math.Pow(math.Abs(u)/bodyR+1e-6, bodyN-1), u)
 	gy := math.Copysign(math.Pow(math.Abs(v)/bodyR+1e-6, bodyN-1), v)
 	glen := math.Hypot(gx, gy)
 	nx, ny := gx/glen, gy/glen
 
-	// 2. Machined Space-Black Anodized Magnesium/Aluminum Housing (Leica M11 / Hasselblad X2D feel)
-	diag := clamp01(0.5 + 0.42*v + 0.22*u)
-	r = lerp(0.145, 0.055, diag)
-	g = lerp(0.147, 0.056, diag)
-	b = lerp(0.155, 0.062, diag)
+	// Machined Space-Black housing + top sheen + beveled chamfer rim
+	col := rgb{0.145, 0.147, 0.155}.mix(rgb{0.055, 0.056, 0.062}, clamp01(0.5+0.42*v+0.22*u))
+	sheen := (1.0 - smoothstep(-0.90, 0.15, v)) * (1.0 - math.Abs(u)*0.22) * 0.085
+	col = col.add(rgb{sheen, sheen, sheen * 1.04})
+	col = col.scale(1.0 - smoothstep(-0.042, -0.004, sd)*0.42)
 
-	// Subtle overhead brushed-anodized studio light reflection along upper housing shoulder
-	topSheen := (1.0 - smoothstep(-0.90, 0.15, v)) * (1.0 - math.Abs(u)*0.22) * 0.085
-	r += topSheen
-	g += topSheen
-	b += topSheen * 1.04
-
-	// Crisp dark outer bevel edge & precision diamond-cut titanium hairline chamfer
-	outerEdge := smoothstep(-0.042, -0.004, sd)
-	r *= 1.0 - outerEdge*0.42
-	g *= 1.0 - outerEdge*0.42
-	b *= 1.0 - outerEdge*0.42
-
-	rimW := math.Max(0.016, aa*1.55)
+	rimW := max(0.016, aa*1.55)
 	rimLine := 1.0 - smoothstep(0.0, rimW*1.35, math.Abs(sd+rimW*1.35))
-	up := math.Max(0, -ny)
-	down := math.Max(0, ny)
-	left := math.Max(0, -nx)
-	right := math.Max(0, nx)
-	// Hard-edged diagonal specular chamfer: brightest top-left & subtle bottom-right exit catchlight
-	tlDot := math.Max(0, -nx*0.72-ny*0.69)
-	brDot := math.Max(0, nx*0.72+ny*0.69)
-	rimAmt := rimLine * (0.14 + tlDot*tlDot*0.62 + brDot*brDot*0.26 + up*0.14) * 0.72
-	r = clamp01(r + rimAmt*0.95)
-	g = clamp01(g + rimAmt*0.96)
-	b = clamp01(b + rimAmt*0.98)
+	tlDot, brDot := max(0.0, -nx*0.72-ny*0.69), max(0.0, nx*0.72+ny*0.69)
+	rimAmt := rimLine * (0.14 + tlDot*tlDot*0.62 + brDot*brDot*0.26 + max(0.0, -ny)*0.14) * 0.72
+	col = col.add(rgb{0.95, 0.96, 0.98}.scale(rimAmt)).clamp()
 
-	// 3. Recessed Multi-Coated Optical Lens Barrel & Aperture Ring
+	// Recessed optical lens barrel & aperture ring
 	distC := math.Hypot(u, v)
-
-	// Machined dark barrel recess ring (r = 0.62)
-	barrelMask := 1.0 - smoothstep(-aa, aa, distC-0.61)
-	if barrelMask > 0.001 {
-		// Recessed graphite-obsidian cavity
-		cavR := lerp(0.042, 0.088, clamp01(0.5+0.5*v))
-		cavG := lerp(0.044, 0.090, clamp01(0.5+0.5*v))
-		cavB := lerp(0.050, 0.098, clamp01(0.5+0.5*v))
-		r = lerp(r, cavR, barrelMask*0.85)
-		g = lerp(g, cavG, barrelMask*0.85)
-		b = lerp(b, cavB, barrelMask*0.85)
-
-		// Crisp machined titanium barrel lip (bottom catches light from overhead, top casts recess shadow)
-		lipSD := math.Abs(distC-0.60) - 0.014
-		lipMask := 1.0 - smoothstep(-aa, aa, lipSD)
-		lipLight := lerp(0.08, 0.42, clamp01(0.5+0.55*v+0.25*u))
-		r = lerp(r, lipLight, lipMask*0.85)
-		g = lerp(g, lipLight, lipMask*0.85)
-		b = lerp(b, lipLight*1.02, lipMask*0.85)
+	if barrelMask := 1.0 - smoothstep(-aa, aa, distC-0.61); barrelMask > 0.001 {
+		cav := rgb{0.042, 0.044, 0.050}.mix(rgb{0.088, 0.090, 0.098}, clamp01(0.5+0.5*v))
+		col = col.mix(cav, barrelMask*0.85)
+		lipMask := 1.0 - smoothstep(-aa, aa, math.Abs(distC-0.60)-0.014)
+		lipL := lerp(0.08, 0.42, clamp01(0.5+0.55*v+0.25*u))
+		col = col.mix(rgb{lipL, lipL, lipL * 1.02}, lipMask*0.85)
 	}
 
-	// Inner multi-coated optical glass element (r = 0.34): subtle deep Zeiss sapphire/emerald coating sheen
-	lensMask := 1.0 - smoothstep(-aa, aa, distC-0.34)
-	if lensMask > 0.001 {
-		// Deep smoked-crystal lens core
-		lr := 0.030
-		lg := 0.036
-		lb := 0.052
-		// Upper-left multi-coated electric royal-cobalt lens anti-reflective reflection
-		dCoat1 := math.Hypot(u+0.13, v+0.14)
-		coat1 := math.Exp(-dCoat1 * dCoat1 * 24.0)
-		lr += 0.16 * coat1
-		lg += 0.42 * coat1
-		lb += 0.98 * coat1
-		// Lower-right subtle deep sapphire-indigo optical coating reflection
-		dCoat2 := math.Hypot(u-0.14, v-0.15)
-		coat2 := math.Exp(-dCoat2 * dCoat2 * 26.0)
-		lr += 0.14 * coat2
-		lg += 0.24 * coat2
-		lb += 0.72 * coat2
-
-		r = lerp(r, lr, lensMask*0.96)
-		g = lerp(g, lg, lensMask*0.96)
-		b = lerp(b, lb, lensMask*0.96)
-
-		// Fine optical glass rim around lens element
+	// Inner multi-coated optical glass element
+	if lensMask := 1.0 - smoothstep(-aa, aa, distC-0.34); lensMask > 0.001 {
+		d1, d2 := math.Hypot(u+0.13, v+0.14), math.Hypot(u-0.14, v-0.15)
+		lens := rgb{0.030, 0.036, 0.052}.
+			add(rgb{0.16, 0.42, 0.98}.scale(math.Exp(-d1 * d1 * 24.0))).
+			add(rgb{0.14, 0.24, 0.72}.scale(math.Exp(-d2 * d2 * 26.0)))
+		col = col.mix(lens, lensMask*0.96)
 		lRim := 1.0 - smoothstep(-aa, aa, math.Abs(distC-0.335)-0.012)
 		rimL := lerp(0.52, 0.16, clamp01(0.5+0.5*v))
-		r = lerp(r, rimL, lRim*0.78)
-		g = lerp(g, rimL*1.02, lRim*0.78)
-		b = lerp(b, rimL*1.06, lRim*0.78)
+		col = col.mix(rgb{rimL, rimL * 1.02, rimL * 1.06}, lRim*0.78)
 	}
 
-	// Crisp pure-ceramic center optical pupil & tiny razor specular catchlight
-	pupilMask := 1.0 - smoothstep(-aa, aa, distC-0.115)
-	r = lerp(r, 0.96, pupilMask*0.96)
-	g = lerp(g, 0.955, pupilMask*0.96)
-	b = lerp(b, 0.94, pupilMask*0.96)
+	// Center optical pupil & specular catchlight
+	col = col.mix(rgb{0.96, 0.955, 0.94}, (1.0-smoothstep(-aa, aa, distC-0.115))*0.96)
+	glintMask := (1.0 - smoothstep(-aa, aa, math.Hypot(u+0.155, v+0.155)-0.030)) * 0.85
+	col = col.mix(rgb{1, 1, 1}, glintMask)
 
-	glintD := math.Hypot(u+0.155, v+0.155) - 0.030
-	glintMask := (1.0 - smoothstep(-aa, aa, glintD)) * 0.85
-	r = lerp(r, 1.0, glintMask)
-	g = lerp(g, 1.0, glintMask)
-	b = lerp(b, 1.0, glintMask)
-
-	// 4. Precision Pure-Ceramic Viewfinder Corner Framing Brackets (sharp architectural geometry)
-	const halfB = 0.49
-	const radB = 0.14
-	const thickB = 0.048
-	bracketLineSD := math.Abs(roundedRectSDF(u, v, halfB, radB)) - thickB
-	const gap = 0.20
-	inArm := math.Abs(u) >= gap && math.Abs(v) >= gap
-	var bracketSD float64
-	if inArm {
-		bracketSD = bracketLineSD
-	} else {
-		d1 := math.Hypot(math.Abs(u)-gap, math.Abs(v)-halfB) - thickB
-		d2 := math.Hypot(math.Abs(u)-halfB, math.Abs(v)-gap) - thickB
-		bracketSD = math.Min(d1, d2)
+	// Corner framing brackets
+	const halfB, radB, thickB, gap = 0.49, 0.14, 0.048, 0.20
+	au, av := math.Abs(u), math.Abs(v)
+	bracketSD := math.Abs(roundedRectSDF(u, v, halfB, radB)) - thickB
+	if au < gap || av < gap {
+		bracketSD = min(math.Hypot(au-gap, av-halfB), math.Hypot(au-halfB, av-gap)) - thickB
 	}
-	bracketMask := 1.0 - smoothstep(-aa, aa, bracketSD)
 	brTone := lerp(0.98, 0.88, clamp01(0.5+0.5*v))
-	r = lerp(r, brTone, bracketMask*0.98)
-	g = lerp(g, brTone*0.995, bracketMask*0.98)
-	b = lerp(b, brTone*0.985, bracketMask*0.98)
+	col = col.mix(rgb{brTone, brTone * 0.995, brTone * 0.985}, (1.0-smoothstep(-aa, aa, bracketSD))*0.98)
 
-	// 5. Iconic Koma Electric Royal-Cobalt Optical Ready Jewel Dot (top-right housing shoulder)
-	dotDist := math.Hypot(u-0.635, v+0.635)
-	dotMask := 1.0 - smoothstep(-aa, aa, dotDist-0.072)
-	if dotMask > 0.001 {
-		// Rich electric royal-cobalt optical jewel (#3B7BFF) with subtle top catchlight
-		dotTop := clamp01(1.0 - (v+0.635)/0.08)
-		dr := lerp(0.16, 0.44, dotTop*0.55)
-		dg := lerp(0.42, 0.68, dotTop*0.55)
-		db := lerp(0.96, 1.00, dotTop*0.55)
-		r = lerp(r, dr, dotMask)
-		g = lerp(g, dg, dotMask)
-		b = lerp(b, db, dotMask)
+	// Top-right royal-cobalt ready jewel dot
+	if dotMask := 1.0 - smoothstep(-aa, aa, math.Hypot(u-0.635, v+0.635)-0.072); dotMask > 0.001 {
+		dotCol := rgb{0.16, 0.42, 0.96}.mix(rgb{0.44, 0.68, 1.00}, clamp01(1.0-(v+0.635)/0.08)*0.55)
+		col = col.mix(dotCol, dotMask)
 	}
-
-	_ = down
-	_ = left
-	_ = right
-	return clamp01(r), clamp01(g), clamp01(b), bodyMask
+	return col.clamp(), bodyMask
 }
 
-func clamp01(v float64) float64 {
-	if v < 0 {
-		return 0
-	}
-	if v > 1 {
-		return 1
-	}
-	return v
-}
-
-func lerp(a, b, t float64) float64 {
-	return a + (b-a)*t
-}
+func clamp01(v float64) float64   { return min(1, max(0, v)) }
+func lerp(a, b, t float64) float64 { return a + (b-a)*t }

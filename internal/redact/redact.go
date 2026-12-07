@@ -1,12 +1,14 @@
 package redact
 
 import (
+	"cmp"
 	"image"
 	"math"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"koma/internal/ocr"
 	"koma/internal/winapi"
@@ -32,300 +34,202 @@ type Finding struct {
 	Rect     image.Rectangle
 }
 
+type ruleSpec struct {
+	cat    Category
+	re     *regexp.Regexp
+	group  int  // 0 = full match, 1 = first capture group
+	atomic bool // keep intact as a single interactive token
+	accept func(line string, b0, b1 int) bool
+}
+
 var (
-	// Explicit high-signal API tokens & secrets.
-	reAPIKey = regexp.MustCompile(`(?i)\b(?:sk-(?:proj-|ant-|live-|test-|or-v1-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{24,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|LTAI[A-Za-z0-9]{12,}|AKID[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35})\b`)
-	// JWT (3 base64url segments starting with eyJ).
-	reJWT = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	// Authorization Bearer token (group 1 = secret value only).
-	reBearer = regexp.MustCompile(`(?i)\bBearer\s+([A-Za-z0-9._~+/=-]{12,})`)
-	// URL credentials scheme://user:pass@host (group 1 = user:pass).
-	reURLCred = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]{1,12}://([^\s/@:]+:[^\s/@]+)@`)
-	// PEM private key header.
-	rePrivKey = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
-	// Contextual key-value secrets: mask only the value (group 1) so labels remain readable.
-	reKVSecret = regexp.MustCompile("(?i)(?:密码|口令|密钥|私钥|令牌|订单号|运单号|银行卡号?|身份证号?|password|passwd|pwd|api[_ -]?key|app[_ -]?secret|client[_ -]?secret|access[_ -]?key|secret[_ -]?key|access[_ -]?token|refresh[_ -]?token|private[_ -]?key|token|secret|cookie)\\s*[:：=]\\s*[\"'`]?([^\\s\"'`,;；，]{4,})[\"'`]?")
+	reAtomicURL = regexp.MustCompile(`(?i)\bhttps?://[^\s"'` + "`" + `<>()\[\]{}，。；、]+`)
 
-	// Email addresses.
-	reEmail = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,128}\.[A-Za-z]{2,12}\b`)
-
-	// Chinese mainland mobile numbers (supports optional +86 and space/hyphen separators).
-	reCNPhone = regexp.MustCompile(`(?:(?:\+?86[\s\-]?)?1[3-9]\d[\s\-]?\d{4}[\s\-]?\d{4})`)
-
-	// 18-digit Chinese national ID (validated with GB 11643-1999 checksum).
-	reCNID = regexp.MustCompile(`\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b`)
-
-	// 16-19 digit payment card candidates (validated with Luhn + BIN prefix).
-	reBankCard = regexp.MustCompile(`\b[3-6]\d{3}(?:[\s\-]?\d{4}){3}(?:[\s\-]?\d{1,3})?\b`)
-
-	// IPv4 addresses (version strings like v1.2.3.4 are filtered out).
-	reIPv4 = regexp.MustCompile(`\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b`)
+	// Shared detection & atomic-entity rules.
+	sensitiveRules = []ruleSpec{
+		{CategorySecret, regexp.MustCompile(`(?i)\b(?:sk-(?:proj-|ant-|live-|test-|or-v1-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{24,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|LTAI[A-Za-z0-9]{12,}|AKID[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35})\b`), 0, true, nil},
+		{CategorySecret, regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`), 0, true, nil},
+		{CategorySecret, regexp.MustCompile(`(?i)\bBearer\s+([A-Za-z0-9._~+/=-]{12,})`), 1, false, nil},
+		{CategorySecret, regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]{1,12}://([^\s/@:]+:[^\s/@]+)@`), 1, false, nil},
+		{CategorySecret, regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`), 0, false, nil},
+		{CategorySecret, regexp.MustCompile("(?i)(?:密码|口令|密钥|私钥|令牌|订单号|运单号|银行卡号?|身份证号?|password|passwd|pwd|api[_ -]?key|app[_ -]?secret|client[_ -]?secret|access[_ -]?key|secret[_ -]?key|access[_ -]?token|refresh[_ -]?token|private[_ -]?key|token|secret|cookie)\\s*[:：=]\\s*[\"'`]?([^\\s\"'`,;；，]{4,})[\"'`]?"), 1, false, acceptKVValue},
+		{CategoryEmail, regexp.MustCompile(`\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,128}\.[A-Za-z]{2,12}\b`), 0, true, nil},
+		{CategoryPhone, regexp.MustCompile(`(?:(?:\+?86[\s\-]?)?1[3-9]\d[\s\-]?\d{4}[\s\-]?\d{4})`), 0, true, isDigitBoundary},
+		{CategoryIDCard, regexp.MustCompile(`\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b`), 0, true, func(s string, a, b int) bool { return validCNIDChecksum(s[a:b]) }},
+		{CategoryBankCard, regexp.MustCompile(`\b[3-6]\d{3}(?:[\s\-]?\d{4}){3}(?:[\s\-]?\d{1,3})?\b`), 0, true, func(s string, a, b int) bool { return isDigitBoundary(s, a, b) && validLuhnDigits(s[a:b]) }},
+		{CategoryIP, regexp.MustCompile(`\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b`), 0, true, acceptIPv4},
+	}
 )
 
-// ParseKeywords splits a user-configured keyword string (comma, Chinese comma,
-// enumeration comma, semicolon, or newline separated) into normalized terms.
+func acceptKVValue(line string, a, b int) bool {
+	switch strings.ToLower(line[a:b]) {
+	case "true", "false", "null", "none", "required":
+		return false
+	}
+	return true
+}
+
+func acceptIPv4(line string, a, b int) bool {
+	return line[a:b] != "0.0.0.0" && (a == 0 || (line[a-1] != 'v' && line[a-1] != 'V'))
+}
+
+// ParseKeywords splits a user-configured keyword string into deduplicated normalized terms.
 func ParseKeywords(raw string) []string {
-	parts := strings.FieldsFunc(raw, func(r rune) bool {
-		switch r {
-		case ',', '，', '、', ';', '；', '\n', '\r':
-			return true
-		default:
-			return false
-		}
-	})
+	parts := strings.FieldsFunc(raw, func(r rune) bool { return strings.ContainsRune(",，、;；\n\r", r) })
 	seen := make(map[string]struct{}, len(parts))
 	out := make([]string, 0, len(parts))
 	for _, p := range parts {
-		t := strings.TrimSpace(p)
-		if t == "" {
-			continue
+		if t := strings.TrimSpace(p); t != "" {
+			if k := strings.ToLower(t); func() bool { _, ok := seen[k]; seen[k] = struct{}{}; return !ok }() {
+				out = append(out, t)
+			}
 		}
-		key := strings.ToLower(t)
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, t)
 	}
 	return out
 }
 
-// Detect scans OCR words (grouped into visual reading lines) for sensitive
-// information and custom keywords, returning merged pixel bounding boxes.
+// Detect scans OCR words (grouped into visual reading lines) for sensitive information and custom keywords.
 func Detect(words []winapi.OCRWord, imgBounds image.Rectangle, customKeywords []string) []Finding {
 	if len(words) == 0 || imgBounds.Empty() {
 		return nil
 	}
-
-	lines := ocr.GroupWordsIntoLines(words)
 	var rawFindings []Finding
-
-	for _, ln := range lines {
+	for _, ln := range ocr.GroupWordsIntoLines(words) {
 		if len(ln.Runes) == 0 {
 			continue
 		}
-		spans := detectSpansInLine(ln.Text, customKeywords)
-		for _, sp := range spans {
-			rect, ok := runeSpanToRect(ln, sp.startRune, sp.endRune, imgBounds)
-			if !ok {
-				continue
+		for _, sp := range detectSpansInLine(ln.Text, customKeywords) {
+			if rect, ok := spanRect(ln, sp.r0, sp.r1, imgBounds, true); ok {
+				rawFindings = append(rawFindings, Finding{Category: sp.cat, Text: string(ln.Runes[sp.r0:sp.r1]), Rect: rect})
 			}
-			rawFindings = append(rawFindings, Finding{
-				Category: sp.cat,
-				Text:     string(ln.Runes[sp.startRune:sp.endRune]),
-				Rect:     rect,
-			})
 		}
 	}
-
 	return mergeFindings(rawFindings, imgBounds)
 }
 
-// FindWordAt locates a tight word/token rectangle under pixel point (px, py)
-// for one-click "Point-to-Redact" after OCR has run. If the OCR word is a wide
-// multi-token line (as produced by PP-OCRv6), it narrows the hit to the exact
-// space/separator-delimited token around (px, py).
+// FindWordAt locates a tight word/token rectangle under pixel point (px, py) for one-click redaction.
 func FindWordAt(words []winapi.OCRWord, px, py float32) (winapi.OCRWord, bool) {
-	if len(words) == 0 {
-		return winapi.OCRWord{}, false
-	}
-	const tol float32 = 4.0
-	bestIdx := -1
-	bestArea := math.MaxInt
+	bestIdx, bestArea := -1, math.MaxInt
 	for i, w := range words {
 		if w.Rect.Empty() || strings.TrimSpace(w.Text) == "" {
 			continue
 		}
-		if px >= float32(w.Rect.Min.X)-tol && px <= float32(w.Rect.Max.X)+tol &&
-			py >= float32(w.Rect.Min.Y)-tol && py <= float32(w.Rect.Max.Y)+tol {
-			area := w.Rect.Dx() * w.Rect.Dy()
-			if area < bestArea {
-				bestArea = area
-				bestIdx = i
+		if hitRect(w.Rect, px, py, 4) {
+			if area := w.Rect.Dx() * w.Rect.Dy(); area < bestArea {
+				bestArea, bestIdx = area, i
 			}
 		}
 	}
 	if bestIdx < 0 {
 		return winapi.OCRWord{}, false
 	}
-	w := words[bestIdx]
-	return narrowWordTokenAt(w, float64(px)), true
+	return narrowWordTokenAt(words[bestIdx], float64(px)), true
+}
+
+func hitRect(r image.Rectangle, px, py, tol float32) bool {
+	return px >= float32(r.Min.X)-tol && px <= float32(r.Max.X)+tol &&
+		py >= float32(r.Min.Y)-tol && py <= float32(r.Max.Y)+tol
 }
 
 func narrowWordTokenAt(w winapi.OCRWord, px float64) winapi.OCRWord {
-	// Zero-alloc fast path: interactive tokens produced by BuildInteractiveTokens
-	// are already split on spaces/colons/equals, so avoid []rune allocation on every
-	// 60-144Hz pointer-move frame.
-	hasBreak := false
-	for _, r := range w.Text {
-		if unicode.IsSpace(r) || r == ':' || r == '：' || r == '=' {
-			hasBreak = true
-			break
-		}
-	}
-	if !hasBreak {
+	// Zero-alloc fast path: interactive tokens already split on spaces/colons/equals.
+	if !strings.ContainsAny(w.Text, " \t\r\n:：=") {
 		return w
 	}
-
 	runes := []rune(w.Text)
 	if len(runes) <= 2 {
 		return w
 	}
-
 	boxes := ocr.InterpolateRuneBoxes(runes, w.Rect)
-	hitIdx := -1
-	for i, b := range boxes {
-		if px >= b.X0 && px <= b.X1 {
-			hitIdx = i
-			break
+	hit := len(boxes) - 1
+	if px < boxes[0].X0 {
+		hit = 0
+	} else {
+		for i, b := range boxes {
+			if px >= b.X0 && px <= b.X1 {
+				hit = i
+				break
+			}
 		}
 	}
-	if hitIdx < 0 {
-		if px < boxes[0].X0 {
-			hitIdx = 0
-		} else {
-			hitIdx = len(boxes) - 1
-		}
-	}
-
-	isSep := func(r rune) bool {
-		return unicode.IsSpace(r) || r == ':' || r == '：' || r == '=' || r == ',' || r == '，' || r == ';' || r == '；'
-	}
-	if isSep(runes[hitIdx]) {
+	isSep := func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(":：=,，;；", r) }
+	if isSep(runes[hit]) {
 		return w
 	}
-	lo, hi := hitIdx, hitIdx+1
+	lo, hi := hit, hit+1
 	for lo > 0 && !isSep(runes[lo-1]) {
 		lo--
 	}
 	for hi < len(runes) && !isSep(runes[hi]) {
 		hi++
 	}
-	x0 := int(math.Floor(boxes[lo].X0))
-	x1 := int(math.Ceil(boxes[hi-1].X1))
+	x0, x1 := int(math.Floor(boxes[lo].X0)), int(math.Ceil(boxes[hi-1].X1))
 	if x1 <= x0 {
 		return w
 	}
-	return winapi.OCRWord{
-		Text: string(runes[lo:hi]),
-		Rect: image.Rect(x0, w.Rect.Min.Y, x1, w.Rect.Max.Y),
-	}
+	return winapi.OCRWord{Text: string(runes[lo:hi]), Rect: image.Rect(x0, w.Rect.Min.Y, x1, w.Rect.Max.Y)}
 }
 
 type lineSpan struct {
-	cat       Category
-	startRune int
-	endRune   int
+	cat    Category
+	r0, r1 int
+}
+
+func byteRangeToRunes(s string, b0, b1 int) (int, int) {
+	r0 := utf8.RuneCountInString(s[:b0])
+	return r0, r0 + utf8.RuneCountInString(s[b0:b1])
+}
+
+func matchRule(line string, rule ruleSpec, applyFilter bool, emit func(b0, b1 int)) {
+	if rule.group == 0 {
+		for _, m := range rule.re.FindAllStringIndex(line, -1) {
+			if !applyFilter || rule.accept == nil || rule.accept(line, m[0], m[1]) {
+				emit(m[0], m[1])
+			}
+		}
+		return
+	}
+	for _, m := range rule.re.FindAllStringSubmatchIndex(line, -1) {
+		if len(m) >= 4 && m[2] >= 0 && (!applyFilter || rule.accept == nil || rule.accept(line, m[2], m[3])) {
+			emit(m[2], m[3])
+		}
+	}
 }
 
 func detectSpansInLine(line string, customKeywords []string) []lineSpan {
 	var spans []lineSpan
-	addBytes := func(cat Category, b0, b1 int) {
-		if b0 < 0 || b1 <= b0 || b1 > len(line) {
-			return
-		}
-		r0 := len([]rune(line[:b0]))
-		r1 := r0 + len([]rune(line[b0:b1]))
-		if r1 > r0 {
-			spans = append(spans, lineSpan{cat: cat, startRune: r0, endRune: r1})
-		}
-	}
-
-	for _, loc := range reAPIKey.FindAllStringIndex(line, -1) {
-		addBytes(CategorySecret, loc[0], loc[1])
-	}
-	for _, loc := range reJWT.FindAllStringIndex(line, -1) {
-		addBytes(CategorySecret, loc[0], loc[1])
-	}
-	for _, m := range reBearer.FindAllStringSubmatchIndex(line, -1) {
-		if len(m) >= 4 {
-			addBytes(CategorySecret, m[2], m[3])
-		}
-	}
-	for _, m := range reURLCred.FindAllStringSubmatchIndex(line, -1) {
-		if len(m) >= 4 {
-			addBytes(CategorySecret, m[2], m[3])
-		}
-	}
-	for _, loc := range rePrivKey.FindAllStringIndex(line, -1) {
-		addBytes(CategorySecret, loc[0], loc[1])
-	}
-	for _, m := range reKVSecret.FindAllStringSubmatchIndex(line, -1) {
-		if len(m) >= 4 {
-			val := line[m[2]:m[3]]
-			// Skip trivial placeholder values like "true", "false", "null", "none".
-			lower := strings.ToLower(val)
-			if lower == "true" || lower == "false" || lower == "null" || lower == "none" || lower == "required" {
-				continue
+	for _, rule := range sensitiveRules {
+		matchRule(line, rule, true, func(b0, b1 int) {
+			if r0, r1 := byteRangeToRunes(line, b0, b1); r1 > r0 {
+				spans = append(spans, lineSpan{rule.cat, r0, r1})
 			}
-			addBytes(CategorySecret, m[2], m[3])
-		}
+		})
 	}
-	for _, loc := range reEmail.FindAllStringIndex(line, -1) {
-		addBytes(CategoryEmail, loc[0], loc[1])
-	}
-	for _, loc := range reCNPhone.FindAllStringIndex(line, -1) {
-		if isDigitBoundary(line, loc[0], loc[1]) {
-			addBytes(CategoryPhone, loc[0], loc[1])
-		}
-	}
-	for _, loc := range reCNID.FindAllStringIndex(line, -1) {
-		if validCNIDChecksum(line[loc[0]:loc[1]]) {
-			addBytes(CategoryIDCard, loc[0], loc[1])
-		}
-	}
-	for _, loc := range reBankCard.FindAllStringIndex(line, -1) {
-		if isDigitBoundary(line, loc[0], loc[1]) && validLuhnDigits(line[loc[0]:loc[1]]) {
-			addBytes(CategoryBankCard, loc[0], loc[1])
-		}
-	}
-	for _, loc := range reIPv4.FindAllStringIndex(line, -1) {
-		ip := line[loc[0]:loc[1]]
-		if ip == "0.0.0.0" {
-			continue
-		}
-		// Avoid false positives on software version tags like "v1.2.3.4" or "V2.0.1.0".
-		if loc[0] > 0 && (line[loc[0]-1] == 'v' || line[loc[0]-1] == 'V') {
-			continue
-		}
-		addBytes(CategoryIP, loc[0], loc[1])
-	}
-
 	if len(customKeywords) > 0 {
 		lowerLine := strings.ToLower(line)
-		lineRunes := []rune(lowerLine)
 		for _, kw := range customKeywords {
-			kwRunes := []rune(strings.ToLower(strings.TrimSpace(kw)))
-			if len(kwRunes) == 0 || len(kwRunes) > len(lineRunes) {
+			q := strings.ToLower(strings.TrimSpace(kw))
+			if q == "" {
 				continue
 			}
-			for i := 0; i <= len(lineRunes)-len(kwRunes); i++ {
-				matched := true
-				for j := 0; j < len(kwRunes); j++ {
-					if lineRunes[i+j] != kwRunes[j] {
-						matched = false
-						break
-					}
+			for off := 0; off <= len(lowerLine)-len(q); {
+				idx := strings.Index(lowerLine[off:], q)
+				if idx < 0 {
+					break
 				}
-				if matched {
-					spans = append(spans, lineSpan{cat: CategoryKeyword, startRune: i, endRune: i + len(kwRunes)})
-					i += len(kwRunes) - 1
+				b0, b1 := off+idx, off+idx+len(q)
+				if r0, r1 := byteRangeToRunes(lowerLine, b0, b1); r1 > r0 {
+					spans = append(spans, lineSpan{CategoryKeyword, r0, r1})
 				}
+				off = b1
 			}
 		}
 	}
-
 	return spans
 }
 
 func isDigitBoundary(s string, b0, b1 int) bool {
-	if b0 > 0 && s[b0-1] >= '0' && s[b0-1] <= '9' {
-		return false
-	}
-	if b1 < len(s) && s[b1] >= '0' && s[b1] <= '9' {
-		return false
-	}
-	return true
+	return (b0 == 0 || s[b0-1] < '0' || s[b0-1] > '9') && (b1 >= len(s) || s[b1] < '0' || s[b1] > '9')
 }
 
 func validCNIDChecksum(id string) bool {
@@ -333,83 +237,57 @@ func validCNIDChecksum(id string) bool {
 		return false
 	}
 	weights := [17]int{7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2}
-	checkMap := [11]byte{'1', '0', 'X', '9', '8', '7', '6', '5', '4', '3', '2'}
+	const checkMap = "10X98765432"
 	sum := 0
-	for i := 0; i < 17; i++ {
-		c := id[i]
-		if c < '0' || c > '9' {
+	for i, w := range weights {
+		if id[i] < '0' || id[i] > '9' {
 			return false
 		}
-		sum += int(c-'0') * weights[i]
+		sum += int(id[i]-'0') * w
 	}
-	last := id[17]
-	if last == 'x' {
-		last = 'X'
-	}
-	return last == checkMap[sum%11]
+	return strings.ToUpper(id[17:18])[0] == checkMap[sum%11]
 }
 
 func validLuhnDigits(s string) bool {
-	var digits []int
-	for i := 0; i < len(s); i++ {
-		if s[i] >= '0' && s[i] <= '9' {
-			digits = append(digits, int(s[i]-'0'))
-		}
-	}
-	if len(digits) < 16 || len(digits) > 19 {
-		return false
-	}
-	sum := 0
+	var sum, n int
 	alt := false
-	for i := len(digits) - 1; i >= 0; i-- {
-		d := digits[i]
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] < '0' || s[i] > '9' {
+			continue
+		}
+		d := int(s[i] - '0')
 		if alt {
-			d *= 2
-			if d > 9 {
+			if d *= 2; d > 9 {
 				d -= 9
 			}
 		}
 		sum += d
 		alt = !alt
+		n++
 	}
-	return sum%10 == 0
+	return n >= 16 && n <= 19 && sum%10 == 0
 }
 
-func runeSpanToRect(ln ocr.TextLine, r0, r1 int, bounds image.Rectangle) (image.Rectangle, bool) {
+func spanRect(ln ocr.TextLine, r0, r1 int, bounds image.Rectangle, pad bool) (image.Rectangle, bool) {
 	if r0 < 0 || r1 <= r0 || r1 > len(ln.Boxes) {
 		return image.Rectangle{}, false
 	}
-	minX := ln.Boxes[r0].X0
-	maxX := ln.Boxes[r0].X1
-	minY := ln.Boxes[r0].Y0
-	maxY := ln.Boxes[r0].Y1
-	for i := r0 + 1; i < r1; i++ {
-		b := ln.Boxes[i]
-		if b.X0 < minX {
-			minX = b.X0
-		}
-		if b.X1 > maxX {
-			maxX = b.X1
-		}
-		if b.Y0 < minY {
-			minY = b.Y0
-		}
-		if b.Y1 > maxY {
-			maxY = b.Y1
-		}
+	b := ln.Boxes[r0]
+	minX, maxX, minY, maxY := b.X0, b.X1, b.Y0, b.Y1
+	for _, bx := range ln.Boxes[r0+1 : r1] {
+		minX, maxX = min(minX, bx.X0), max(maxX, bx.X1)
+		minY, maxY = min(minY, bx.Y0), max(maxY, bx.Y1)
 	}
-
-	// Add comfortable breathing padding so anti-aliased glyph ascenders/descenders never peek out.
-	h := max(1, maxY-minY)
-	padX := max(4, h/5)
-	padY := max(2, h/8)
-	rc := image.Rect(
-		int(math.Floor(minX))-padX,
-		minY-padY,
-		int(math.Ceil(maxX))+padX,
-		maxY+padY,
-	).Intersect(bounds)
-	if rc.Dx() < 4 || rc.Dy() < 4 {
+	padX, padY, minDim := 0, 0, 2
+	if pad {
+		h := max(1, maxY-minY)
+		padX, padY, minDim = max(4, h/5), max(2, h/8), 4
+	}
+	rc := image.Rect(int(math.Floor(minX))-padX, minY-padY, int(math.Ceil(maxX))+padX, maxY+padY)
+	if !bounds.Empty() {
+		rc = rc.Intersect(bounds)
+	}
+	if rc.Dx() < minDim || rc.Dy() < minDim {
 		return image.Rectangle{}, false
 	}
 	return rc, true
@@ -419,28 +297,20 @@ func mergeFindings(in []Finding, bounds image.Rectangle) []Finding {
 	if len(in) <= 1 {
 		return in
 	}
-	sort.Slice(in, func(i, j int) bool {
-		if in[i].Rect.Min.Y != in[j].Rect.Min.Y {
-			return in[i].Rect.Min.Y < in[j].Rect.Min.Y
+	slices.SortFunc(in, func(a, b Finding) int {
+		if c := cmp.Compare(a.Rect.Min.Y, b.Rect.Min.Y); c != 0 {
+			return c
 		}
-		return in[i].Rect.Min.X < in[j].Rect.Min.X
+		return cmp.Compare(a.Rect.Min.X, b.Rect.Min.X)
 	})
-
 	var merged []Finding
 	for _, f := range in {
-		combined := false
-		for i := range merged {
-			a := merged[i].Rect
-			b := f.Rect
-			// Merge overlapping or nearly touching boxes on the same line.
-			expA := image.Rect(a.Min.X-3, a.Min.Y-2, a.Max.X+3, a.Max.Y+2)
-			if expA.Overlaps(b) {
-				merged[i].Rect = a.Union(b).Intersect(bounds)
-				combined = true
-				break
-			}
-		}
-		if !combined {
+		idx := slices.IndexFunc(merged, func(m Finding) bool {
+			return image.Rect(m.Rect.Min.X-3, m.Rect.Min.Y-2, m.Rect.Max.X+3, m.Rect.Max.Y+2).Overlaps(f.Rect)
+		})
+		if idx >= 0 {
+			merged[idx].Rect = merged[idx].Rect.Union(f.Rect).Intersect(bounds)
+		} else {
 			merged = append(merged, f)
 		}
 	}
