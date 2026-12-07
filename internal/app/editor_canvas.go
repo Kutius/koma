@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"math"
 	"sync"
 
@@ -35,7 +36,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 func snapConstrainedEndpoint(kind canvas.Tool, start canvas.PointF, ex, ey float32) (float32, float32) {
 	dx, dy := ex-start.X, ey-start.Y
 	switch kind {
-	case canvas.ToolRect, canvas.ToolEllipse:
+	case canvas.ToolRect, canvas.ToolEllipse, canvas.ToolLoupe:
 		side := float32(math.Max(math.Abs(float64(dx)), math.Abs(float64(dy))))
 		if dx < 0 {
 			ex = start.X - side
@@ -93,6 +94,10 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 	switch {
 	case e.panning:
 		cur = ui.CursorGrabbing
+	case e.eyedropperActive:
+		cur = ui.CursorCrosshair
+	case e.isResizingAnn():
+		cur = canvas.HandleCursor(e.resizingHandle)
 	case e.liveOCR.Active:
 		if e.liveOCR.Dragging || e.liveOCR.HoverValid {
 			cur = ui.CursorText
@@ -101,28 +106,44 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 		}
 	case e.movingAnn:
 		cur = ui.CursorMove
-	case e.tool == canvas.ToolSelect:
-		cur = ui.CursorDefault
-		if e.hoverValid && len(e.annotations) > 0 && canvas.HitTestAnnotation(e.annotations, float32(e.hoverImgX), float32(e.hoverImgY), 8/e.zoom) >= 0 {
-			cur = ui.CursorMove
+	default:
+		if e.hoverValid && !e.drawing && e.selectedAnn() != nil {
+			if hk := e.selectedHandleAt(float32(e.hoverImgX), float32(e.hoverImgY), 10/max(float32(0.15), e.zoom)); hk != canvas.HandleNone {
+				cur = canvas.HandleCursor(hk)
+				break
+			}
 		}
-	case e.tool == canvas.ToolText:
-		cur = ui.CursorText
-		if !e.textEditing && e.hoverValid && len(e.annotations) > 0 && canvas.HitTestAnnotationKind(e.annotations, canvas.ToolText, float32(e.hoverImgX), float32(e.hoverImgY), 10/e.zoom) >= 0 {
-			cur = ui.CursorMove
-		}
-	case e.tool == canvas.ToolCounter:
-		if e.hoverValid && len(e.annotations) > 0 && canvas.HitTestAnnotationKind(e.annotations, canvas.ToolCounter, float32(e.hoverImgX), float32(e.hoverImgY), 10/e.zoom) >= 0 {
-			cur = ui.CursorMove
-		}
-	case (e.tool == canvas.ToolPixelate || e.tool == canvas.ToolBlur) && !e.drawing && e.hoverValid:
-		hx, hy := float32(e.hoverImgX), float32(e.hoverImgY)
-		if hit := hitRedactionAnnotation(e.annotations, hx, hy); hit >= 0 {
-			hoverRemoveIdx = hit
-			cur = ui.CursorPointer
-		} else if w, ok, isLine := findRedactWordAt(e.ocrWords, e.ocrLines, altLineMode, hx, hy); ok {
-			hoverWord, hasHoverWord, hoverWordIsLine = w, true, isLine
-			cur = ui.CursorPointer
+		switch {
+		case e.tool == canvas.ToolSelect:
+			cur = ui.CursorDefault
+			if e.hoverValid && len(e.annotations) > 0 && canvas.HitTestAnnotation(e.annotations, float32(e.hoverImgX), float32(e.hoverImgY), 8/e.zoom) >= 0 {
+				cur = ui.CursorMove
+			}
+		case e.tool == canvas.ToolText:
+			cur = ui.CursorText
+			if !e.textEditing && e.hoverValid && len(e.annotations) > 0 && canvas.HitTestAnnotationKind(e.annotations, canvas.ToolText, float32(e.hoverImgX), float32(e.hoverImgY), 10/e.zoom) >= 0 {
+				cur = ui.CursorMove
+			}
+		case e.tool == canvas.ToolCounter:
+			if e.hoverValid && len(e.annotations) > 0 && canvas.HitTestAnnotationKind(e.annotations, canvas.ToolCounter, float32(e.hoverImgX), float32(e.hoverImgY), 10/e.zoom) >= 0 {
+				cur = ui.CursorMove
+			}
+		case e.tool == canvas.ToolCrop && e.hasCrop && e.hoverValid:
+			m := e.hitCropHandle(float32(e.hoverImgX), float32(e.hoverImgY), 10/max(float32(0.15), e.zoom))
+			if m == dragMove {
+				cur = ui.CursorMove
+			} else if m != dragNone {
+				cur = resizeCursorForMode(m, ui.CursorCrosshair)
+			}
+		case (e.tool == canvas.ToolPixelate || e.tool == canvas.ToolBlur) && !e.drawing && e.hoverValid:
+			hx, hy := float32(e.hoverImgX), float32(e.hoverImgY)
+			if hit := hitRedactionAnnotation(e.annotations, hx, hy); hit >= 0 {
+				hoverRemoveIdx = hit
+				cur = ui.CursorPointer
+			} else if w, ok, isLine := findRedactWordAt(e.ocrWords, e.ocrLines, altLineMode, hx, hy); ok {
+				hoverWord, hasHoverWord, hoverWordIsLine = w, true, isLine
+				cur = ui.CursorPointer
+			}
 		}
 	}
 	vp.Cursor(cur)
@@ -160,6 +181,10 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			return true
 
 		case ui.InputPointerDown:
+			if ev.Button == 1 && e.eyedropperActive {
+				e.cancelEyedropper()
+				return true
+			}
 			if ev.Button == 1 && e.textEditing {
 				e.cancelTextEdit()
 				return true
@@ -187,6 +212,17 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				return true
 			}
 
+			if e.eyedropperActive {
+				px, py := int(math.Floor(float64(ix))), int(math.Floor(float64(iy)))
+				if r, g, b, ok := winapi.ColorAt(e.baseImg, px, py); ok {
+					e.setCustomColor(ui.RGB(r, g, b))
+					e.SetToast(fmt.Sprintf("已吸取色号 #%02X%02X%02X", r, g, b))
+				} else {
+					e.cancelEyedropper()
+				}
+				return true
+			}
+
 			if e.textEditing {
 				e.commitTextEdit()
 				if e.tool != canvas.ToolText || canvas.HitTestAnnotationKind(e.annotations, canvas.ToolText, ix, iy, 10/e.zoom) < 0 {
@@ -194,16 +230,29 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				}
 			}
 
+			if e.tool != canvas.ToolCrop && e.selectedAnn() != nil {
+				if e.tryStartSelectedHandleDrag(ix, iy, 10/max(float32(0.15), e.zoom)) {
+					return true
+				}
+			}
+
 			switch e.tool {
 			case canvas.ToolSelect:
 				hit := canvas.HitTestAnnotation(e.annotations, ix, iy, 8/e.zoom)
-				e.setSelectedAnnotation(hit)
 				if hit >= 0 {
 					if e.annotations[hit].Kind == canvas.ToolText && ev.Clicks >= 2 {
+						e.setSelectedAnnotation(hit)
 						e.beginInlineTextEdit(hit)
 						return true
 					}
+					if ev.Mods&ui.Alt != 0 {
+						e.cloneAndStartMovingAnn(hit, ix, iy)
+						return true
+					}
+					e.setSelectedAnnotation(hit)
 					e.startMovingAnn(false, false, false, ix, iy)
+				} else {
+					e.setSelectedAnnotation(-1)
 				}
 				return true
 
@@ -235,9 +284,22 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				return true
 
 			case canvas.ToolCrop:
-				e.cropDrag = true
-				e.hasCrop = true
 				cx, cy := clamp32(ix, 0, bw), clamp32(iy, 0, bh)
+				if e.hasCrop {
+					if mode := e.hitCropHandle(ix, iy, 10/max(float32(0.15), e.zoom)); mode != dragNone {
+						x0, y0, x1, y1 := normRectF(e.cropX0, e.cropY0, e.cropX1, e.cropY1)
+						e.cropX0, e.cropY0, e.cropX1, e.cropY1 = x0, y0, x1, y1
+						e.cropOrigX0, e.cropOrigY0, e.cropOrigX1, e.cropOrigY1 = x0, y0, x1, y1
+						e.cropDragStartX, e.cropDragStartY = cx, cy
+						e.cropDragMode = mode
+						e.cropDrag = true
+						return true
+					}
+				}
+				e.cropDrag = true
+				e.cropDragMode = dragCreate
+				e.cropDragStartX, e.cropDragStartY = cx, cy
+				e.hasCrop = true
 				e.cropX0, e.cropY0 = cx, cy
 				e.cropX1, e.cropY1 = cx, cy
 				return true
@@ -282,12 +344,15 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			}
 
 			// Defer expensive CPU blur/pixelate re-bake until pointer-up so dragging stays 60-144fps!
+			if e.updateHandleResize(clamp32(ix, 0, bw), clamp32(iy, 0, bh), ev.Mods&ui.Shift != 0, ev.Mods&ui.Alt != 0, false) {
+				return true
+			}
 			if e.moveSelectedAnn(ix, iy, 3/max(float32(0.15), e.zoom), false) {
 				return true
 			}
 
 			if e.cropDrag {
-				e.cropX1, e.cropY1 = clamp32(ix, 0, bw), clamp32(iy, 0, bh)
+				e.updateCropDrag(clamp32(ix, 0, bw), clamp32(iy, 0, bh), bw, bh, ev.Mods&ui.Shift != 0)
 				return true
 			}
 
@@ -307,6 +372,10 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				e.liveOCR.PointerUp(clamp32(ix, 0, bw), clamp32(iy, 0, bh), ev.Mods, ev.Canceled)
 				return true
 			}
+			if e.isResizingAnn() {
+				e.finishHandleResize(ev.Canceled)
+				return true
+			}
 			if e.movingAnn {
 				if idx := e.finishMovingAnn(ev.Canceled); idx >= 0 {
 					e.beginInlineTextEdit(idx)
@@ -315,13 +384,15 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			}
 			if e.cropDrag {
 				e.cropDrag = false
-				if math.Abs(float64(e.cropX1-e.cropX0)) < 6 || math.Abs(float64(e.cropY1-e.cropY0)) < 6 {
+				e.cropDragMode = dragNone
+				e.cropX0, e.cropY0, e.cropX1, e.cropY1 = normRectF(e.cropX0, e.cropY0, e.cropX1, e.cropY1)
+				if e.cropX1-e.cropX0 < 6 || e.cropY1-e.cropY0 < 6 {
 					e.hasCrop = false
 				}
 				return true
 			}
 			if e.drawing {
-				e.finishDraftOrClickRedact(ev.Canceled, ev.Mods&ui.Alt != 0, e.baseImg.Bounds(), e.ocrWords, e.ocrLines, false)
+				e.finishDraftOrClickRedact(ev.Canceled, ev.Mods&ui.Alt != 0, e.baseImg.Bounds(), e.ocrWords, e.ocrLines, true)
 				return true
 			}
 		}
@@ -391,7 +462,34 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				pt.Fill(ui.Rect{X: docRect.X, Y: cr.Y + cr.H, W: docRect.W, H: docRect.Y + docRect.H - (cr.Y + cr.H)}, veil, 0)
 				pt.Fill(ui.Rect{X: docRect.X, Y: cr.Y, W: cr.X - docRect.X, H: cr.H}, veil, 0)
 				pt.Fill(ui.Rect{X: cr.X + cr.W, Y: cr.Y, W: docRect.X + docRect.W - (cr.X + cr.W), H: cr.H}, veil, 0)
-				pt.Stroke(cr, tk.accent, 0, 2)
+
+				// Quiet optical rule-of-thirds viewfinder grid inside crop frame
+				if cr.W >= 48 && cr.H >= 48 {
+					thirdCol := ui.RGBA(255, 255, 255, 0.28)
+					for _, f := range [2]float32{1.0 / 3.0, 2.0 / 3.0} {
+						pt.Line(cr.X+cr.W*f, cr.Y, cr.X+cr.W*f, cr.Y+cr.H, 1, thirdCol)
+						pt.Line(cr.X, cr.Y+cr.H*f, cr.X+cr.W, cr.Y+cr.H*f, 1, thirdCol)
+					}
+				}
+				pt.Stroke(ui.Rect{X: cr.X - 1, Y: cr.Y - 1, W: cr.W + 2, H: cr.H + 2}, ui.RGBA(0, 0, 0, 0.45), 0, 1.5)
+				pt.Stroke(cr, ui.Hex("#FFFFFF").Alpha(0.96), 0, 1.5)
+
+				// 8-way precision resize handles
+				cx, cy := cr.X+cr.W*0.5, cr.Y+cr.H*0.5
+				hStroke := tk.accent
+				for _, hp := range [4][2]float32{{cr.X, cr.Y}, {cr.X + cr.W, cr.Y}, {cr.X + cr.W, cr.Y + cr.H}, {cr.X, cr.Y + cr.H}} {
+					drawSelectionHandle(pt, ui.Rect{X: hp[0] - 4.25, Y: hp[1] - 4.25, W: 8.5, H: 8.5}, 4.25, hStroke, 1.5)
+				}
+				if cr.W >= 44 {
+					for _, ey := range [2]float32{cr.Y, cr.Y + cr.H} {
+						drawSelectionHandle(pt, ui.Rect{X: cx - 7, Y: ey - 2.6, W: 14, H: 5.2}, 2.6, hStroke, 1.4)
+					}
+				}
+				if cr.H >= 44 {
+					for _, ex := range [2]float32{cr.X, cr.X + cr.W} {
+						drawSelectionHandle(pt, ui.Rect{X: ex - 2.6, Y: cy - 7, W: 5.2, H: 14}, 2.6, hStroke, 1.4)
+					}
+				}
 			}
 		})
 	})
@@ -446,5 +544,85 @@ func drawSubtleDotGrid(pt *ui.Painter, r ui.Rect, col ui.Color) {
 		for x := r.X + 12; x < r.X+r.W; x += step {
 			pt.Fill(ui.Rect{X: x, Y: y, W: 1.35, H: 1.35}, col, 0.7)
 		}
+	}
+}
+
+func (e *EditorState) hitCropHandle(ix, iy, tol float32) dragMode {
+	if !e.hasCrop {
+		return dragNone
+	}
+	x0, y0, x1, y1 := normRectF(e.cropX0, e.cropY0, e.cropX1, e.cropY1)
+	cx, cy := (x0+x1)*0.5, (y0+y1)*0.5
+	near := func(ax, ay float32) bool {
+		return math.Abs(float64(ix-ax)) <= float64(tol) && math.Abs(float64(iy-ay)) <= float64(tol)
+	}
+	switch {
+	case near(x0, y0):
+		return dragResizeNW
+	case near(x1, y0):
+		return dragResizeNE
+	case near(x0, y1):
+		return dragResizeSW
+	case near(x1, y1):
+		return dragResizeSE
+	case near(cx, y0):
+		return dragResizeN
+	case near(cx, y1):
+		return dragResizeS
+	case near(x0, cy):
+		return dragResizeW
+	case near(x1, cy):
+		return dragResizeE
+	case ix >= x0 && ix <= x1 && iy >= y0 && iy <= y1:
+		return dragMove
+	default:
+		return dragNone
+	}
+}
+
+func (e *EditorState) updateCropDrag(ix, iy, bw, bh float32, shift bool) {
+	switch e.cropDragMode {
+	case dragCreate:
+		nx, ny := ix, iy
+		if shift {
+			dx, dy := nx-e.cropDragStartX, ny-e.cropDragStartY
+			side := float32(math.Max(math.Abs(float64(dx)), math.Abs(float64(dy))))
+			if dx < 0 {
+				nx = clamp32(e.cropDragStartX-side, 0, bw)
+			} else {
+				nx = clamp32(e.cropDragStartX+side, 0, bw)
+			}
+			if dy < 0 {
+				ny = clamp32(e.cropDragStartY-side, 0, bh)
+			} else {
+				ny = clamp32(e.cropDragStartY+side, 0, bh)
+			}
+		}
+		e.cropX0, e.cropY0 = e.cropDragStartX, e.cropDragStartY
+		e.cropX1, e.cropY1 = nx, ny
+
+	case dragMove:
+		dx, dy := ix-e.cropDragStartX, iy-e.cropDragStartY
+		w, h := e.cropOrigX1-e.cropOrigX0, e.cropOrigY1-e.cropOrigY0
+		nx0 := clamp32(e.cropOrigX0+dx, 0, max(0, bw-w))
+		ny0 := clamp32(e.cropOrigY0+dy, 0, max(0, bh-h))
+		e.cropX0, e.cropY0, e.cropX1, e.cropY1 = nx0, ny0, nx0+w, ny0+h
+
+	case dragResizeNW:
+		e.cropX0, e.cropY0 = ix, iy
+	case dragResizeNE:
+		e.cropX1, e.cropY0 = ix, iy
+	case dragResizeSW:
+		e.cropX0, e.cropY1 = ix, iy
+	case dragResizeSE:
+		e.cropX1, e.cropY1 = ix, iy
+	case dragResizeN:
+		e.cropY0 = iy
+	case dragResizeS:
+		e.cropY1 = iy
+	case dragResizeW:
+		e.cropX0 = ix
+	case dragResizeE:
+		e.cropX1 = ix
 	}
 }

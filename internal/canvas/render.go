@@ -87,14 +87,14 @@ func CloneRGBA(src *image.RGBA) *image.RGBA {
 // HasRasterAnnotations reports whether anns contains any pixel-modifying effect.
 func HasRasterAnnotations(anns []Annotation) bool {
 	for _, a := range anns {
-		if a.Kind == ToolPixelate || a.Kind == ToolBlur || a.Kind == ToolSpotlight {
+		if a.Kind == ToolPixelate || a.Kind == ToolBlur || a.Kind == ToolSpotlight || a.Kind == ToolLoupe {
 			return true
 		}
 	}
 	return false
 }
 
-// RenderRasterEffects applies all pixel-level annotations (Pixelate, Blur, Spotlight) onto a copy of base.
+// RenderRasterEffects applies all pixel-level annotations (Pixelate, Blur, Spotlight, Loupe) onto a copy of base.
 func RenderRasterEffects(base *image.RGBA, anns []Annotation) *image.RGBA {
 	if base == nil {
 		return nil
@@ -102,8 +102,13 @@ func RenderRasterEffects(base *image.RGBA, anns []Annotation) *image.RGBA {
 	out := CloneRGBA(base)
 	bounds := image.Rect(0, 0, out.Bounds().Dx(), out.Bounds().Dy())
 	var spotlights []image.Rectangle
+	var loupes []Annotation
 
 	for _, a := range anns {
+		if a.Kind == ToolLoupe {
+			loupes = append(loupes, a)
+			continue
+		}
 		minX, minY, maxX, maxY := a.Bounds()
 		r := image.Rect(
 			int(math.Floor(float64(minX))),
@@ -133,6 +138,9 @@ func RenderRasterEffects(base *image.RGBA, anns []Annotation) *image.RGBA {
 	}
 	if len(spotlights) > 0 {
 		applySpotlights(out, spotlights)
+	}
+	for _, lp := range loupes {
+		applyLoupe(out, base, lp)
 	}
 	return out
 }
@@ -827,6 +835,8 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 		case ToolText:
 			writeTextAnnotationSVG(&sb, a, col)
 
+		case ToolLoupe:
+			writeLoupeAnnotationSVG(&sb, a, col)
 		case ToolMeasure:
 			writeMeasureAnnotationSVG(&sb, a, w, col, halo, hasHalo, writeLine)
 		}
@@ -834,6 +844,186 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 
 	sb.WriteString(`</svg>`)
 	return []byte(sb.String())
+}
+
+func clamp01(v float64) float64 { return min(1.0, max(0.0, v)) }
+
+// applyLoupe rasterizes an optical magnified lens callout directly from unmodified src into dst.
+func applyLoupe(dst, src *image.RGBA, a Annotation) {
+	if dst == nil || src == nil {
+		return
+	}
+	minX, minY, maxX, maxY := a.Bounds()
+	w := maxX - minX
+	h := maxY - minY
+	if w < 6 || h < 6 {
+		return
+	}
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw <= 0 || sh <= 0 {
+		return
+	}
+	bounds := image.Rect(0, 0, dst.Bounds().Dx(), dst.Bounds().Dy())
+	r := image.Rect(
+		int(math.Floor(float64(minX))),
+		int(math.Floor(float64(minY))),
+		int(math.Ceil(float64(maxX))),
+		int(math.Ceil(float64(maxY))),
+	).Intersect(bounds)
+	if r.Empty() {
+		return
+	}
+
+	zoom := float64(ClampLoupeZoom(a.LoupeZoom))
+	invZoom := 1.0 / zoom
+	lcx, lcy := float64(minX+maxX)*0.5, float64(minY+maxY)*0.5
+	lrx, lry := max(1.0, float64(w)*0.5), max(1.0, float64(h)*0.5)
+	fc := LoupeFocusCenter(a)
+	fx, fy := float64(fc.X), float64(fc.Y)
+
+	rad := float64(loupeCornerRadius(w, h, a.LoupeRect))
+	pix, stride := dst.Pix, dst.Stride
+	spix, sstride := src.Pix, src.Stride
+
+	sampleNearest := func(sx, sy float64) (float64, float64, float64) {
+		ix := int(math.Floor(sx))
+		iy := int(math.Floor(sy))
+		if ix < 0 {
+			ix = 0
+		} else if ix >= sw {
+			ix = sw - 1
+		}
+		if iy < 0 {
+			iy = 0
+		} else if iy >= sh {
+			iy = sh - 1
+		}
+		o := iy*sstride + ix*4
+		return float64(spix[o]), float64(spix[o+1]), float64(spix[o+2])
+	}
+
+	sampleBilinear := func(sx, sy float64) (float64, float64, float64) {
+		sx = min(float64(sw-1), max(0.0, sx-0.5))
+		sy = min(float64(sh-1), max(0.0, sy-0.5))
+		x0 := int(math.Floor(sx))
+		y0 := int(math.Floor(sy))
+		x1 := min(sw-1, x0+1)
+		y1 := min(sh-1, y0+1)
+		tx, ty := sx-float64(x0), sy-float64(y0)
+		w00 := (1 - tx) * (1 - ty)
+		w10 := tx * (1 - ty)
+		w01 := (1 - tx) * ty
+		w11 := tx * ty
+		o00 := y0*sstride + x0*4
+		o10 := y0*sstride + x1*4
+		o01 := y1*sstride + x0*4
+		o11 := y1*sstride + x1*4
+		cr := float64(spix[o00])*w00 + float64(spix[o10])*w10 + float64(spix[o01])*w01 + float64(spix[o11])*w11
+		cg := float64(spix[o00+1])*w00 + float64(spix[o10+1])*w10 + float64(spix[o01+1])*w01 + float64(spix[o11+1])*w11
+		cb := float64(spix[o00+2])*w00 + float64(spix[o10+2])*w10 + float64(spix[o01+2])*w01 + float64(spix[o11+2])*w11
+		return cr, cg, cb
+	}
+
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		dy := float64(y) + 0.5 - lcy
+		row := y * stride
+		for x := r.Min.X; x < r.Max.X; x++ {
+			dx := float64(x) + 0.5 - lcx
+			var sd float64
+			if !a.LoupeRect {
+				// Approximate Euclidean SDF for ellipse/circle
+				nx, ny := dx/lrx, dy/lry
+				ell := math.Hypot(nx, ny)
+				if ell <= 1e-6 {
+					sd = -min(lrx, lry)
+				} else {
+					grad := math.Hypot(nx/lrx, ny/lry)
+					sd = (ell - 1.0) / max(1e-6, grad)
+				}
+			} else {
+				qx := math.Abs(dx) - (lrx - rad)
+				qy := math.Abs(dy) - (lry - rad)
+				sd = math.Hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - rad
+			}
+			if sd >= 0.75 {
+				continue
+			}
+			cov := 1.0
+			if sd > -0.75 {
+				cov = clamp01((0.75 - sd) / 1.5)
+			}
+
+			sx := fx + dx*invZoom
+			sy := fy + dy*invZoom
+			var cr, cg, cb float64
+			if a.LoupePixelated {
+				cr, cg, cb = sampleNearest(sx, sy)
+				if zoom >= 3.0 {
+					// Subtle optical pixel-grid etching when inspecting at >= 3x
+					fxFrac := sx - math.Floor(sx)
+					fyFrac := sy - math.Floor(sy)
+					if fxFrac < invZoom || fyFrac < invZoom {
+						cr = cr*0.88 + 255*0.06
+						cg = cg*0.88 + 255*0.06
+						cb = cb*0.88 + 255*0.06
+					}
+				}
+			} else {
+				cr, cg, cb = sampleBilinear(sx, sy)
+			}
+			// Subtle top-left glass specular sheen near inner rim
+			if sd > -2.4 && sd < -0.2 && dy < 0 {
+				rim := (1.0 - math.Abs(sd+1.3)/1.1) * clamp01(-dy/lry) * 26.0
+				cr, cg, cb = min(255, cr+rim), min(255, cg+rim), min(255, cb+rim)
+			}
+			writeMaskedPixel(pix, row+x*4, cr, cg, cb, cov)
+		}
+	}
+}
+
+func writeLoupeAnnotationSVG(sb *strings.Builder, a Annotation, col string) {
+	minX, minY, maxX, maxY := a.Bounds()
+	w, h := maxX-minX, maxY-minY
+	if w < 6 || h < 6 {
+		return
+	}
+	z := ClampLoupeZoom(a.LoupeZoom)
+	if a.HasLoupeTarget {
+		lcx, lcy := (minX+maxX)*0.5, (minY+maxY)*0.5
+		fx, fy := a.LoupeTarget.X, a.LoupeTarget.Y
+		if math.Hypot(float64(fx-lcx), float64(fy-lcy)) > 8 {
+			tw, th := w/z, h/z
+			if x0, y0, x1, y1, ok := loupeLeaderSegment(minX, minY, maxX, maxY, fx, fy, z, a.LoupeRect); ok {
+				fmt.Fprintf(sb, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="rgba(0,0,0,0.34)" stroke-width="3.2" stroke-linecap="round"/>`, x0, y0, x1, y1)
+				fmt.Fprintf(sb, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="1.8" stroke-linecap="round"/>`, x0, y0, x1, y1, col)
+			}
+			if !a.LoupeRect {
+				fmt.Fprintf(sb, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="none" stroke="rgba(0,0,0,0.36)" stroke-width="3.0"/>`, fx, fy, tw*0.5, th*0.5)
+				fmt.Fprintf(sb, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="none" stroke="%s" stroke-width="1.6"/>`, fx, fy, tw*0.5, th*0.5, col)
+			} else {
+				tRad := loupeCornerRadius(tw, th, true)
+				fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="rgba(0,0,0,0.36)" stroke-width="3.0"/>`, fx-tw*0.5, fy-th*0.5, tw, th, tRad)
+				fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="%s" stroke-width="1.6"/>`, fx-tw*0.5, fy-th*0.5, tw, th, tRad, col)
+			}
+		}
+	}
+	if !a.LoupeRect {
+		cx, cy := (minX+maxX)*0.5, (minY+maxY)*0.5
+		rx, ry := w*0.5, h*0.5
+		fmt.Fprintf(sb, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="none" stroke="rgba(0,0,0,0.28)" stroke-width="4.2"/>`, cx, cy+1.5, rx+0.5, ry+0.5)
+		fmt.Fprintf(sb, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="none" stroke="%s" stroke-width="2.4"/>`, cx, cy, rx, ry, col)
+		if rx > 6 && ry > 6 {
+			fmt.Fprintf(sb, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="none" stroke="rgba(255,255,255,0.42)" stroke-width="1.0"/>`, cx, cy, rx-1.5, ry-1.5)
+		}
+	} else {
+		rad := loupeCornerRadius(w, h, true)
+		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="rgba(0,0,0,0.28)" stroke-width="4.2"/>`, minX-0.5, minY+1.0, w+1, h+1, rad+0.5)
+		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="%s" stroke-width="2.4"/>`, minX, minY, w, h, rad, col)
+		if w > 12 && h > 12 {
+			fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="rgba(255,255,255,0.42)" stroke-width="1.0"/>`, minX+1.5, minY+1.5, w-3, h-3, max(0, rad-1.5))
+		}
+	}
 }
 
 func writeTextAnnotationSVG(sb *strings.Builder, a Annotation, col string) {

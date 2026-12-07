@@ -26,6 +26,7 @@ const (
 	ToolPixelate
 	ToolBlur
 	ToolSpotlight
+	ToolLoupe
 	ToolMeasure
 	ToolCrop
 )
@@ -46,6 +47,7 @@ var toolMeta = [...]struct {
 	ToolPixelate:    {"马赛克", "X"},
 	ToolBlur:        {"模糊", "B"},
 	ToolSpotlight:   {"聚光灯", "S"},
+	ToolLoupe:       {"放大镜", "Z"},
 	ToolMeasure:     {"测距", "M"},
 	ToolCrop:        {"裁剪", "C"},
 }
@@ -107,13 +109,38 @@ type Annotation struct {
 	Text        string      // ToolText
 	FontSize    float32     // ToolText / ToolCounter radius
 	CounterNum  int         // ToolCounter
-	BlockSize   int         // ToolPixelate / ToolBlur intensity (px)
-	MosaicStyle MosaicStyle // ToolPixelate visual finish
-	MeasLeft    int
-	MeasRight   int
-	MeasTop     int
-	MeasBottom  int
+	BlockSize      int         // ToolPixelate / ToolBlur intensity (px)
+	MosaicStyle    MosaicStyle // ToolPixelate visual finish
+	LoupeZoom      float32     // ToolLoupe magnification (2.0 / 3.0 / 4.0)
+	LoupeRect      bool        // ToolLoupe: false = circular lens, true = rounded rect
+	LoupePixelated bool        // ToolLoupe: nearest-neighbor pixel grid vs smooth
+	LoupeTarget    PointF      // ToolLoupe detached focal center when HasLoupeTarget is true
+	HasLoupeTarget bool        // ToolLoupe detached callout mode
+	MeasLeft       int
+	MeasRight      int
+	MeasTop        int
+	MeasBottom     int
 }
+
+// ClampLoupeZoom normalizes a ToolLoupe magnification factor to [1.5, 6.0] (default 2.0).
+func ClampLoupeZoom(z float32) float32 {
+	if z <= 0 {
+		return 2.0
+	}
+	return min(float32(6.0), max(float32(1.5), z))
+}
+
+// LoupeFocusCenter returns the image-pixel center point magnified by a ToolLoupe annotation.
+func LoupeFocusCenter(a Annotation) PointF {
+	if a.HasLoupeTarget {
+		return a.LoupeTarget
+	}
+	minX, minY, maxX, maxY := a.Bounds()
+	return PointF{X: (minX + maxX) * 0.5, Y: (minY + maxY) * 0.5}
+}
+
+// LoupeZoomSteps lists the curated optical magnification stops.
+var LoupeZoomSteps = []float32{2.0, 3.0, 4.0}
 
 // Bounds returns the normalized bounding box of the annotation in image pixel coordinates.
 func (a Annotation) Bounds() (minX, minY, maxX, maxY float32) {
@@ -161,6 +188,10 @@ func (a *Annotation) Translate(dx, dy float32) {
 	for i := range a.Points {
 		a.Points[i].X += dx
 		a.Points[i].Y += dy
+	}
+	if a.Kind == ToolLoupe && a.HasLoupeTarget {
+		a.LoupeTarget.X += dx
+		a.LoupeTarget.Y += dy
 	}
 	if a.Kind == ToolMeasure {
 		a.MeasLeft += int(dx)

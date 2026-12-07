@@ -349,18 +349,36 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 						Role(ui.RoleButton).Label(tip).Tooltip(tip).
 						Material(tk.glass).Cursor(ui.CursorPointer).
 						Transition(glasswork.StaggeredEnterTransition(i))
-					if card.Hovered() {
+					hov := card.Hovered()
+					if hov {
 						card.Border(1, tk.accent.Alpha(0.65))
 					}
 					glasswork.ApplyLiquidButton(card, glasswork.CardHoverOpts())
+					actionClicked := false
 					card.Children(func() {
 						e.renderHistoryThumb(c, tk, it, 88, 10)
-						ui.Row(c).Padding(0, 4, 0, 4).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).Height(20).Padding(0, 4, 0, 4).Gap(3).AlignItems(ui.Center).Children(func() {
 							ui.Textf(c, "%d × %d", it.Width, it.Height).FontSize(10.5).FontWeight(600).TextColor(tk.textSecondary).Grow(1)
-							ui.Text(c, it.CapturedAt.Format("15:04")).FontSize(10.5).TextColor(tk.textTertiary)
+							if hov {
+								if appleMiniBtn(c, tk, icons.Copy, "复制") {
+									actionClicked = true
+									if len(it.PNG) > 0 {
+										_ = e.app.writeClipboardImage(it.PNG)
+										e.SetToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", it.Width, it.Height))
+									}
+								}
+								if appleMiniBtn(c, tk, icons.Pin, "贴图") {
+									actionClicked = true
+									if img := it.DecodeImage(); img != nil {
+										e.app.OpenPinWithPNG(img, it.PNG, 0, 0, 0)
+									}
+								}
+							} else {
+								ui.Text(c, it.CapturedAt.Format("15:04")).FontSize(10.5).TextColor(tk.textTertiary)
+							}
 						})
 					})
-					if card.Clicked() {
+					if card.Clicked() && !actionClicked {
 						if img := it.DecodeImage(); img != nil {
 							e.loadOwnedImage(img, it.PNG, it.Title)
 						}
@@ -538,6 +556,9 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 					switch e.tool {
 					case canvas.ToolSelect:
 						if e.selectedAnn() != nil {
+							if appleSubChip(c, tk, "复制", false) {
+								e.duplicateSelectedAnn(16, 16)
+							}
 							if appleSubChip(c, tk, "删除", false) {
 								e.deleteAnnotationAt(e.selectedIdx)
 							}
@@ -580,6 +601,9 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 							e.hasCrop = false
 						}
 
+					case canvas.ToolLoupe:
+						e.renderLoupeControls(c, subTheme)
+
 					case canvas.ToolText:
 						e.renderTextControls(c, subTheme, 88)
 
@@ -610,7 +634,7 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 			dock.Clicked()
 			dock.Children(func() {
 				for idx, item := range studioDockTools {
-					if idx == 1 || idx == 9 || idx == 11 {
+					if idx == 1 || idx == 9 || idx == 12 {
 						appleGlassDivider(c, tk)
 					}
 					active := !e.liveOCR.Active && e.tool == item.tool
@@ -638,6 +662,7 @@ var studioDockTools = []struct {
 	{canvas.ToolCounter, icons.Counter},
 	{canvas.ToolPixelate, icons.Pixelate},
 	{canvas.ToolSpotlight, icons.Spotlight},
+	{canvas.ToolLoupe, icons.Loupe},
 	{canvas.ToolMeasure, icons.Measure},
 	{canvas.ToolCrop, icons.Crop},
 }
@@ -667,6 +692,10 @@ func (e *EditorState) renderStudioLiveOCRSelectionPill(c *ui.Context, tk appleTo
 	renderLiveOCRQuickCopyPill(
 		c, "studio-ocr-copy-pill", selDip, viewW, viewH, avoid, tk.glass, tk.inks,
 		e.liveOCR.SelectedText(), e.copyLiveOCRText, e.liveOCR.ClearSelection,
+		liveOCRQuickPillActions{
+			OnOpenURL: e.openLiveOCRURL,
+			OnRedact:  e.redactLiveOCRSelection,
+		},
 	)
 }
 
@@ -885,24 +914,34 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 					card.Border(1, tk.accent.Alpha(0.72))
 				}
 				glasswork.ApplyLiquidButton(card, glasswork.CardHoverOpts())
+				actionClicked := false
 				card.Children(func() {
 					e.renderHistoryThumb(c, tk, it, 96, 9)
 					ui.Row(c).Height(22).Padding(0, 3, 0, 3).AlignItems(ui.Center).Gap(4).Children(func() {
 						ui.Textf(c, "%d×%d · %s", it.Width, it.Height, it.CapturedAt.Format("15:04")).
 							FontSize(10.5).FontWeight(500).TextColor(tk.textSecondary).Grow(1)
 						if hov {
+							if appleMiniBtn(c, tk, icons.Copy, "复制") {
+								actionClicked = true
+								if len(it.PNG) > 0 {
+									_ = e.app.writeClipboardImage(it.PNG)
+									e.SetToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", it.Width, it.Height))
+								}
+							}
 							if appleMiniBtn(c, tk, icons.Pin, "贴图") {
+								actionClicked = true
 								if img := it.DecodeImage(); img != nil {
 									e.app.OpenPinWithPNG(img, it.PNG, 0, 0, 0)
 								}
 							}
 							if appleMiniBtn(c, tk, icons.Trash, "移除") {
+								actionClicked = true
 								e.app.DeleteHistoryEntry(it.ID)
 							}
 						}
 					})
 				})
-				if card.Clicked() {
+				if card.Clicked() && !actionClicked {
 					if img := it.DecodeImage(); img != nil {
 						e.loadOwnedImage(img, it.PNG, it.Title)
 					}

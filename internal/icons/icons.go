@@ -272,6 +272,21 @@ var (
 		`<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.85"><path d="M18 13.5V17.5C18 19.16 16.66 20.5 15 20.5H6.5C4.84 20.5 3.5 19.16 3.5 17.5V9C3.5 7.34 4.84 6 6.5 6H10.5" opacity=".5"/><path d="M14 4H20V10M20 4L11.5 12.5"/></g>`,
 		`<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.15"><path d="M18 13.5V17.5C18 19.16 16.66 20.5 15 20.5H6.5C4.84 20.5 3.5 19.16 3.5 17.5V9C3.5 7.34 4.84 6 6.5 6H10.5" opacity=".55"/><path d="M14 4H20V10M20 4L11.5 12.5"/></g>`,
 	)
+	// Pipette: Solar-matched duotone eyedropper for sampling colors directly from the capture
+	Pipette = pair(
+		`<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.72"><path d="M14.2 6.3L17.7 9.8" opacity=".5"/><path d="M15.6 4.9L17.3 3.2C18.2 2.3 19.7 2.3 20.6 3.2C21.5 4.1 21.5 5.6 20.6 6.5L18.9 8.2"/><path d="M16.3 8.4L9.2 15.5C8.5 16.2 7.6 16.7 6.6 16.9L4.2 17.4L4.7 15C4.9 14 5.4 13.1 6.1 12.4L13.2 5.3"/><path d="M4 20.2C4 20.2 5.4 18.8 6.4 18.8C7.4 18.8 8.2 19.5 8.2 20.3C8.2 21.1 7.4 21.7 6.4 21.7C5.4 21.7 4 20.2 4 20.2Z" opacity=".5"/></g>`,
+		`<path fill="currentColor" d="M20.6 3.2C19.7 2.3 18.2 2.3 17.3 3.2L15.6 4.9L14.8 4.1C14.4 3.7 13.7 3.7 13.3 4.1C12.9 4.5 12.9 5.2 13.3 5.6L18.2 10.5C18.6 10.9 19.3 10.9 19.7 10.5C20.1 10.1 20.1 9.4 19.7 9L18.9 8.2L20.6 6.5C21.5 5.6 21.5 4.1 20.6 3.2Z"/><path fill="currentColor" d="M13.6 6.4L6.2 13.8C5.6 14.4 5.2 15.2 5 16.1L4.4 18.6C4.3 19.1 4.7 19.5 5.2 19.4L7.7 18.8C8.6 18.6 9.4 18.2 10 17.6L17.4 10.2L13.6 6.4Z" opacity=".55"/>`,
+	)
+	// Loupe: Solar-matched duotone optical magnifier lens for detail callout annotations
+	Loupe = pair(
+		`<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.72"><circle cx="11.2" cy="11.2" r="7.7" opacity=".55"/><path d="M11.2 8.2V14.2M8.2 11.2H14.2"/><path d="M17.1 17.1L21 21"/></g>`,
+		`<circle cx="11.2" cy="11.2" r="8" fill="currentColor" opacity=".46"/><path fill="currentColor" d="M11.2 7.4C11.64 7.4 12 7.76 12 8.2V10.4H14.2C14.64 10.4 15 10.76 15 11.2C15 11.64 14.64 12 14.2 12H12V14.2C12 14.64 11.64 15 11.2 15C10.76 15 10.4 14.64 10.4 14.2V12H8.2C7.76 12 7.4 11.64 7.4 11.2C7.4 10.76 7.76 10.4 8.2 10.4H10.4V8.2C10.4 7.76 10.76 7.4 11.2 7.4Z"/><path fill="currentColor" d="M16.5 16.5C16.9 16.1 17.55 16.1 17.95 16.5L21.5 20.05C21.9 20.45 21.9 21.1 21.5 21.5C21.1 21.9 20.45 21.9 20.05 21.5L16.5 17.95C16.1 17.55 16.1 16.9 16.5 16.5Z"/>`,
+	)
+	// Collapse: Solar-matched duotone shade/collapse window into a compact glass capsule
+	Collapse = pair(
+		`<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.72"><rect x="3" y="4.5" width="18" height="4.5" rx="2" opacity=".55"/><path d="M8.5 15.5L12 12L15.5 15.5"/><path d="M12 12V19.5"/></g>`,
+		`<rect x="3" y="4" width="18" height="5" rx="2.2" fill="currentColor" opacity=".5"/><path fill="currentColor" d="M11.25 13.8V19.5C11.25 19.91 11.59 20.25 12 20.25C12.41 20.25 12.75 19.91 12.75 19.5V13.8L14.97 16.03C15.26 16.32 15.74 16.32 16.03 16.03C16.32 15.74 16.32 15.26 16.03 14.97L12.53 11.47C12.24 11.18 11.76 11.18 11.47 11.47L7.97 14.97C7.68 15.26 7.68 15.74 7.97 16.03C8.26 16.32 8.74 16.32 9.03 16.03L11.25 13.8Z"/>`,
+	)
 )
 
 type rgb [3]float64

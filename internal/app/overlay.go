@@ -25,6 +25,7 @@ const (
 	captureModeArea overlayCaptureMode = iota
 	captureModeLong
 	captureModeOCR
+	captureModeRepeatLast
 )
 
 type overlaySession struct {
@@ -584,6 +585,16 @@ func (a *App) StartOCRCapture(hideEditorFirst bool) {
 	a.startAreaCaptureMode(hideEditorFirst, captureModeOCR)
 }
 
+// RepeatLastAreaCapture launches the capture overlay pre-framed to the exact last committed
+// pixel selection so repeated before/after comparisons take a single keystroke.
+func (a *App) RepeatLastAreaCapture(hideEditorFirst bool) {
+	if !a.HasLastCaptureRegion() {
+		a.StartAreaCapture(hideEditorFirst)
+		return
+	}
+	a.startAreaCaptureMode(hideEditorFirst, captureModeRepeatLast)
+}
+
 func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode) {
 	a.mu.Lock()
 	if a.activeOverlay != nil || a.activeScroll != nil {
@@ -659,9 +670,27 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 		// so Frame 0 already renders the snapped selection frame and pixel loupe without
 		// waiting for a follow-up WM_MOUSEMOVE, and open the active monitor first.
 		active := nearestOverlayPane(session.panes, cur)
+		if mode == captureModeRepeatLast {
+			if lastRect, lastMon, ok := a.LastCaptureRegion(); ok {
+				target := active
+				if lastMon != "" {
+					for _, pane := range session.panes {
+						if pane.capture.Monitor.DeviceName == lastMon {
+							target = pane
+							break
+						}
+					}
+				}
+				if target != nil && target.applyPixelSelection(lastRect, float32(target.display.Bounds.Width), float32(target.display.Bounds.Height)) {
+					active = target
+				}
+			}
+		}
 		if active != nil {
 			session.hoverPane = active
-			active.seedInitialCursorFromScreen(cur, physPt, hasPhys)
+			if !active.hasSelection {
+				active.seedInitialCursorFromScreen(cur, physPt, hasPhys)
+			}
 		}
 
 		openPane := func(p *overlayPane, inactive bool) {
@@ -1104,7 +1133,9 @@ func (p *overlayPane) beginInlineTextEdit(idx int) {
 func (p *overlayPane) toggleTool(t canvas.Tool) {
 	p.commitTextEdit()
 	p.exitLiveOCR()
-	if p.activeTool == t {
+	p.cancelEyedropper()
+	p.resetResizeState()
+	if p.activeTool == t || (t == canvas.ToolArrow && p.activeTool == canvas.ToolLine) {
 		p.activeTool = canvas.ToolSelect
 	} else {
 		p.activeTool = t
@@ -1224,8 +1255,8 @@ func (p *overlayPane) ensureRasterCache(viewW, viewH float32) {
 		return
 	}
 	// Avoid thrashing full-selection CropRGBA + blur/pixelate allocations on every
-	// pointer-move frame while dragging/resizing the selection or moving a raster annotation.
-	if p.dragMode != dragNone || p.movingAnn {
+	// pointer-move frame while dragging/resizing the selection or moving/resizing a raster annotation.
+	if p.dragMode != dragNone || p.movingAnn || p.isResizingAnn() {
 		return
 	}
 	r := p.selectionPxRect(viewW, viewH)
@@ -1301,8 +1332,61 @@ func (p *overlayPane) applyHistoryStep(from, to *[][]canvas.Annotation) {
 func (p *overlayPane) undo() { p.applyHistoryStep(&p.undoStack, &p.redoStack) }
 func (p *overlayPane) redo() { p.applyHistoryStep(&p.redoStack, &p.undoStack) }
 
+func (p *overlayPane) rememberSelection(viewW, viewH float32) {
+	if app := p.sessionApp(); app != nil {
+		if r := p.selectionPxRect(viewW, viewH); r.Dx() >= 4 && r.Dy() >= 4 {
+			app.RecordLastCaptureRegion(p.capture.Monitor.DeviceName, r)
+		}
+	}
+}
+
+func (p *overlayPane) applyPixelSelection(pxRect image.Rectangle, viewW, viewH float32) bool {
+	if p.capture.Image == nil || viewW <= 0 || viewH <= 0 {
+		return false
+	}
+	imgB := p.capture.Image.Bounds()
+	clamped := pxRect.Intersect(image.Rect(0, 0, imgB.Dx(), imgB.Dy()))
+	if clamped.Dx() < 4 || clamped.Dy() < 4 {
+		return false
+	}
+	iw := float32(max(1, imgB.Dx()))
+	ih := float32(max(1, imgB.Dy()))
+	sx, sy := viewW/iw, viewH/ih
+	p.selX0 = clamp32(float32(clamped.Min.X)*sx, 0, viewW)
+	p.selY0 = clamp32(float32(clamped.Min.Y)*sy, 0, viewH)
+	p.selX1 = clamp32(float32(clamped.Max.X)*sx, 0, viewW)
+	p.selY1 = clamp32(float32(clamped.Max.Y)*sy, 0, viewH)
+	if p.selX1-p.selX0 < 4 || p.selY1-p.selY0 < 4 {
+		return false
+	}
+	p.hasSelection = true
+	p.dragMode = dragNone
+	p.effectDirty = true
+	return true
+}
+
+func (p *overlayPane) applyLastCaptureRegion(viewW, viewH float32) bool {
+	app := p.sessionApp()
+	if app == nil {
+		return false
+	}
+	rect, mon, ok := app.LastCaptureRegion()
+	if !ok {
+		return false
+	}
+	if mon != "" && p.capture.Monitor.DeviceName != "" && mon != p.capture.Monitor.DeviceName {
+		// Different monitor than last capture; still allow if rect fits cleanly inside this monitor.
+		b := p.capture.Image.Bounds()
+		if rect.Max.X > b.Dx() || rect.Max.Y > b.Dy() {
+			return false
+		}
+	}
+	return p.applyPixelSelection(rect, viewW, viewH)
+}
+
 func (p *overlayPane) commitCopy(viewW, viewH float32) {
 	p.commitTextEdit()
+	p.rememberSelection(viewW, viewH)
 	finalImg := p.renderFinalSelection(viewW, viewH)
 	if finalImg == nil {
 		return
@@ -1319,6 +1403,7 @@ func (p *overlayPane) commitCopy(viewW, viewH float32) {
 
 func (p *overlayPane) commitEdit(viewW, viewH float32) {
 	p.commitTextEdit()
+	p.rememberSelection(viewW, viewH)
 	r := p.selectionPxRect(viewW, viewH)
 	if r.Dx() < 2 || r.Dy() < 2 {
 		return
@@ -1342,6 +1427,7 @@ func (p *overlayPane) commitEdit(viewW, viewH float32) {
 
 func (p *overlayPane) commitPin(viewW, viewH float32) {
 	p.commitTextEdit()
+	p.rememberSelection(viewW, viewH)
 	// Pin windows already supply their own frameless rounded card and native shadow.
 	finalImg := p.renderFinalSelectionOpts(viewW, viewH, false)
 	if finalImg == nil {
@@ -1363,6 +1449,7 @@ func (p *overlayPane) commitPin(viewW, viewH float32) {
 
 func (p *overlayPane) commitSave(viewW, viewH float32) {
 	p.commitTextEdit()
+	p.rememberSelection(viewW, viewH)
 	finalImg := p.renderFinalSelection(viewW, viewH)
 	if finalImg == nil {
 		return
@@ -1379,6 +1466,7 @@ func (p *overlayPane) commitSaveHDR(viewW, viewH float32) {
 		return
 	}
 	p.commitTextEdit()
+	p.rememberSelection(viewW, viewH)
 	r := p.selectionPxRect(viewW, viewH)
 	if r.Dx() < 2 || r.Dy() < 2 {
 		return
@@ -1483,6 +1571,41 @@ func (p *overlayPane) copyLiveOCRTextOpts(closeAfter, autoCopy bool) {
 	p.setRedactNotice(fmt.Sprintf("已复制 %d 字", n))
 }
 
+func (p *overlayPane) openLiveOCRURL(u string) {
+	if u == "" {
+		return
+	}
+	app := p.sessionApp()
+	if err := mygo.Shell.OpenExternal(u); err != nil {
+		if app != nil {
+			app.writeClipboardText(u)
+		} else {
+			mygo.Clipboard.WriteText(u)
+		}
+		p.session.closeAll()
+		if app != nil {
+			app.NotifyToast("打开链接失败，已复制链接")
+		}
+		return
+	}
+	p.session.closeAll()
+	if app != nil {
+		app.NotifyToast("已打开链接")
+	}
+}
+
+func (p *overlayPane) redactLiveOCRSelection() {
+	if p.capture.Image == nil {
+		return
+	}
+	rects := p.liveOCR.SelectedRectsPx()
+	if n := p.redactPixelRects(rects, p.capture.Image.Bounds()); n > 0 {
+		p.exitLiveOCR()
+		p.activeTool = canvas.ToolPixelate
+		p.setRedactNotice(fmt.Sprintf("已打码 %d 处", n))
+	}
+}
+
 func (p *overlayPane) openLiveOCRTextWindow(viewW, viewH float32) {
 	txt := p.liveOCR.AllText()
 	lines := p.liveOCR.LineCount()
@@ -1550,6 +1673,8 @@ func (p *overlayPane) resetSelection() {
 	p.dragMode = dragNone
 	p.drawing = false
 	p.resetMoveState()
+	p.resetResizeState()
+	p.cancelEyedropper()
 	p.selectedIdx = -1
 	p.activeTool = canvas.ToolSelect
 	p.cleanWindow = false

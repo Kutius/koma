@@ -115,12 +115,19 @@ type App struct {
 	checkUpdatesHook func()
 
 	// Optional test hooks (nil in production)
-	clipboardWriteHook func(string)
-	clipboardImageHook func([]byte)
+	clipboardWriteHook         func(string)
+	clipboardImageHook         func([]byte)
+	clipboardReadTextHook      func() string
+	clipboardReadImageHook     func() []byte
+	skipPinNativeWindowForTest bool
 
 	// Global hotkey accelerators ("" means disabled) and in-app action shortcuts
 	hotkeys        map[HotkeyAction]string
 	localShortcuts map[LocalAction]string
+
+	// Last committed capture selection in monitor-local physical pixels for instant repeat
+	lastCaptureRect image.Rectangle
+	lastCaptureMon  string
 }
 
 // New creates and initializes a Koma application state.
@@ -148,6 +155,39 @@ func New() *App {
 	a.delayHUD = newDelayCountdownHUD(a)
 	a.editor = NewEditorState(a)
 	return a
+}
+
+// RecordLastCaptureRegion remembers the most recently committed monitor-local pixel selection
+// so users can instantly re-capture the exact same frame via tray, hotkey, or pressing R.
+func (a *App) RecordLastCaptureRegion(monDevice string, rect image.Rectangle) {
+	rect = rect.Canon()
+	if rect.Dx() < 4 || rect.Dy() < 4 {
+		return
+	}
+	a.mu.Lock()
+	had := !a.lastCaptureRect.Empty()
+	a.lastCaptureRect = rect
+	a.lastCaptureMon = monDevice
+	a.mu.Unlock()
+	if !had {
+		a.refreshTrayMenu()
+	}
+}
+
+// LastCaptureRegion returns the remembered monitor-local pixel rectangle and monitor key.
+func (a *App) LastCaptureRegion() (image.Rectangle, string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lastCaptureRect.Empty() {
+		return image.Rectangle{}, "", false
+	}
+	return a.lastCaptureRect, a.lastCaptureMon, true
+}
+
+// HasLastCaptureRegion reports whether a previous capture selection is available to repeat.
+func (a *App) HasLastCaptureRegion() bool {
+	_, _, ok := a.LastCaptureRegion()
+	return ok
 }
 
 // IsDarkMode reports whether Koma is currently using dark appearance (resolving system mode).
@@ -239,13 +279,18 @@ func trayItem(label, acc string, fn func()) *mygo.MenuItem {
 func (a *App) buildTrayMenu() *mygo.Menu {
 	items := []*mygo.MenuItem{
 		trayItem("区域截图", a.Hotkey(HotkeyArea), func() { a.StartAreaCapture(true) }),
+	}
+	if a.HasLastCaptureRegion() {
+		items = append(items, trayItem("重复上次区域", a.Hotkey(HotkeyRepeat), func() { a.RepeatLastAreaCapture(true) }))
+	}
+	items = append(items,
 		trayItem("长截图", a.Hotkey(HotkeyLong), func() { a.StartLongCapture(true) }),
 		trayItem("文字识别", a.Hotkey(HotkeyOCR), func() { a.StartOCRCapture(true) }),
 		trayItem("全屏截图", a.Hotkey(HotkeyFull), func() { a.CaptureFullscreen(true) }),
 		trayItem("延时截图 (3 秒)", a.Hotkey(HotkeyDelay), func() { a.StartDelayedCapture(3) }),
 		mygo.Separator(),
 		trayItem("贴图剪贴板内容", a.Hotkey(HotkeyPin), a.PinFromClipboard),
-	}
+	)
 
 	if a.HasPins() {
 		if a.HasClickThroughPins() {
@@ -910,14 +955,34 @@ func (a *App) PasteFromClipboard() bool {
 	return true
 }
 
-// PinFromClipboard pins whatever image is on the clipboard (or the active Studio composite).
+// PinFromClipboard pins whatever image, CSS color value, or text snippet is on the
+// clipboard (falling back to the active Studio composite if clipboard is empty).
 func (a *App) PinFromClipboard() {
-	data := mygo.Clipboard.ReadImage()
+	var data []byte
+	if a.clipboardReadImageHook != nil {
+		data = a.clipboardReadImageHook()
+	} else {
+		data = mygo.Clipboard.ReadImage()
+	}
 	if len(data) > 0 {
 		if rgba := decodeImageRGBA(data); rgba != nil {
 			a.OpenPin(rgba, 0, 0, 0)
 			return
 		}
+	}
+	var txt string
+	if a.clipboardReadTextHook != nil {
+		txt = a.clipboardReadTextHook()
+	} else {
+		txt = mygo.Clipboard.ReadText()
+	}
+	if strings.TrimSpace(txt) != "" {
+		if col, ok := ParseClipboardColor(txt); ok {
+			a.OpenColorPin(col)
+			return
+		}
+		a.OpenTextPin(txt)
+		return
 	}
 	if comp := a.editor.ExportComposite(); comp != nil {
 		a.OpenPin(comp, 0, 0, 0)

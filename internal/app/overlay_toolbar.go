@@ -165,7 +165,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 
 	mainBar.Children(func() {
 		for _, item := range overlayToolbarTools {
-			active := p.activeTool == item.t
+			active := p.activeTool == item.t || (item.t == canvas.ToolArrow && p.activeTool == canvas.ToolLine)
 			tip := fmt.Sprintf("%s (%s)", item.t.Name(), item.t.Shortcut())
 			if glassToolBtnScoped(c, inks, item.ic, item.t.Name(), tip, active, false, "qq-tool") {
 				p.toggleTool(item.t)
@@ -289,6 +289,9 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 				hairline:       inks.Hairline,
 				scopePrefix:    "qq",
 				smartRedactAcc: p.sessionApp().LocalShortcut(LocalActionSmartRedact),
+				onSwitchTool: func(next canvas.Tool) {
+					p.activeTool = next
+				},
 				chip: func(c *ui.Context, label string, active bool, scope string) bool {
 					return glassChipScoped(c, inks, label, active, scope)
 				},
@@ -301,6 +304,16 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 				}, func() {
 					p.triggerSmartRedact(viewW, viewH)
 				})
+			case canvas.ToolSpotlight:
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, icons.Spotlight.Active).Size(14, 14).TextColor(inks.Accent).Shrink(0)
+					ui.Text(c, "聚光灯").FontSize(11.5).FontWeight(600).TextColor(inks.Primary).SingleLine().Shrink(0)
+				})
+				if glassChip(c, inks, "马赛克", false) {
+					p.activeTool = canvas.ToolPixelate
+				}
+			case canvas.ToolLoupe:
+				p.renderLoupeControls(c, subTheme)
 			case canvas.ToolText:
 				p.renderTextControls(c, subTheme, 84)
 			case canvas.ToolCounter:
@@ -327,6 +340,7 @@ var overlayToolbarTools = []struct {
 	{canvas.ToolPen, icons.Pen},
 	{canvas.ToolHighlighter, icons.Highlighter},
 	{canvas.ToolPixelate, icons.Pixelate},
+	{canvas.ToolLoupe, icons.Loupe},
 	{canvas.ToolText, icons.Text},
 	{canvas.ToolCounter, icons.Counter},
 	{canvas.ToolMeasure, icons.Measure},
@@ -381,6 +395,10 @@ func (p *overlayPane) renderLiveOCRSelectionPill(c *ui.Context, viewW, viewH flo
 		p.liveOCR.SelectedText(),
 		func() { p.copyLiveOCRText(true) },
 		func() { p.liveOCR.ClearSelection() },
+		liveOCRQuickPillActions{
+			OnOpenURL: func(u string) { p.openLiveOCRURL(u) },
+			OnRedact:  func() { p.redactLiveOCRSelection() },
+		},
 	)
 }
 

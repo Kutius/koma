@@ -82,7 +82,7 @@ func TestNoDragWindowClickableConflict(t *testing.T) {
 				switch sel.Sel.Name {
 				case "DragWindow":
 					hasDrag = true
-				case "Clicked", "RightClicked":
+				case "Clicked", "RightClicked", "Material", "PointerPosition", "Pressed":
 					hasClick = true
 				}
 				cur = sel.X
@@ -119,11 +119,11 @@ func TestNoDragWindowClickableConflict(t *testing.T) {
 					}
 				case *ast.CallExpr:
 					if sel, ok := s.Fun.(*ast.SelectorExpr); ok {
-						if root := chainRootIdent(sel.X); root != "" {
+						if root := chainRootIdent(sel.X); root != "" && root != "ui" {
 							switch sel.Sel.Name {
 							case "DragWindow":
 								dragVars[root] = sel.Pos()
-							case "Clicked", "RightClicked":
+							case "Clicked", "RightClicked", "Material", "PointerPosition", "Pressed":
 								clickVars[root] = sel.Pos()
 							}
 						}

@@ -46,12 +46,19 @@ type EditorState struct {
 	panLastX float32
 	panLastY float32
 
-	hasCrop  bool
-	cropX0   float32
-	cropY0   float32
-	cropX1   float32
-	cropY1   float32
-	cropDrag bool
+	hasCrop        bool
+	cropX0         float32
+	cropY0         float32
+	cropX1         float32
+	cropY1         float32
+	cropDrag       bool
+	cropDragMode   dragMode
+	cropDragStartX float32
+	cropDragStartY float32
+	cropOrigX0     float32
+	cropOrigY0     float32
+	cropOrigX1     float32
+	cropOrigY1     float32
 
 	zoom       float32
 	panX, panY float32
@@ -135,6 +142,8 @@ func (e *EditorState) TextEditing() bool { return e.textEditing }
 func (e *EditorState) selectTool(t canvas.Tool) {
 	e.commitTextEdit()
 	e.exitLiveOCR()
+	e.cancelEyedropper()
+	e.resetResizeState()
 	e.tool = t
 	if t != canvas.ToolSelect {
 		e.setSelectedAnnotation(-1)
@@ -268,6 +277,34 @@ func (e *EditorState) copyLiveOCRTextOpts(autoCopy bool) {
 		e.SetToast(fmt.Sprintf("已识别并复制 %d 字到剪贴板", n))
 	} else {
 		e.SetToast(fmt.Sprintf("已复制 %d 字到剪贴板", n))
+	}
+}
+
+func (e *EditorState) openLiveOCRURL(u string) {
+	if u == "" {
+		return
+	}
+	if err := mygo.Shell.OpenExternal(u); err != nil {
+		if e.app != nil {
+			e.app.writeClipboardText(u)
+		} else {
+			mygo.Clipboard.WriteText(u)
+		}
+		e.SetToast("打开链接失败，已复制链接")
+		return
+	}
+	e.SetToast("已打开链接")
+}
+
+func (e *EditorState) redactLiveOCRSelection() {
+	if e.baseImg == nil {
+		return
+	}
+	rects := e.liveOCR.SelectedRectsPx()
+	if n := e.redactPixelRects(rects, e.baseImg.Bounds()); n > 0 {
+		e.exitLiveOCR()
+		e.tool = canvas.ToolPixelate
+		e.SetToast(fmt.Sprintf("已打码 %d 处", n))
 	}
 }
 
@@ -822,6 +859,10 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		return
 	}
 	if c.Shortcut(0, ui.KeyEscape) {
+		if e.eyedropperActive {
+			e.cancelEyedropper()
+			return
+		}
 		if e.textEditing {
 			e.cancelTextEdit()
 			return
@@ -909,6 +950,14 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		e.applyCrop()
 		return
 	}
+	if c.Shortcut(ui.Ctrl, ui.KeyD) && e.selectedAnn() != nil {
+		e.duplicateSelectedAnn(16, 16)
+		return
+	}
+	if c.Shortcut(0, ui.KeyI) && !e.liveOCR.Active && e.tool != canvas.ToolSelect && e.tool != canvas.ToolCrop {
+		e.toggleEyedropper()
+		return
+	}
 	if (c.Shortcut(0, ui.KeyDelete) || c.Shortcut(0, ui.KeyBackspace)) && e.selectedAnn() != nil {
 		e.deleteAnnotationAt(e.selectedIdx)
 		return
@@ -989,6 +1038,7 @@ var editorToolKeys = []struct {
 	{ui.KeyN, canvas.ToolCounter},
 	{ui.KeyX, canvas.ToolPixelate},
 	{ui.KeyS, canvas.ToolSpotlight},
+	{ui.KeyZ, canvas.ToolLoupe},
 	{ui.KeyM, canvas.ToolMeasure},
 	{ui.KeyC, canvas.ToolCrop},
 }

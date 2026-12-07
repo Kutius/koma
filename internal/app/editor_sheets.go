@@ -739,17 +739,17 @@ type shortcutRefRow struct {
 }
 
 var shortcutRefLeftRows = []shortcutRefRow{
-	{"双击 / Enter", "完成并复制"},
-	{"方向键 / Shift+方向键", "1px 微调 / 调边"},
+	{"双击 / Enter · R", "完成并复制 · 重复上次区域"},
+	{"方向键 / Shift+方向键", "1px 微调 / 调边 · Ctrl+D 克隆"},
 	{"滚轮 / Tab", "细选控件 / 返回窗口"},
 	{"Space / C / Shift", "吸附 / 复制色号 / 切格式"},
 }
 
 var shortcutRefRightRows = []shortcutRefRow{
 	{"R / O / A / P / H", "矩形 / 椭圆 / 箭头 / 画笔 / 荧光"},
-	{"X / B / S / C", "马赛克 / 模糊 / 聚光 / 裁剪"},
-	{"T / N / M · [ ]", "文字 / 序号 / 测距 / 调尺寸"},
-	{"Ctrl+Z / Y · 滚轮", "撤销重做 · 贴图缩放 / Alt 透明"},
+	{"X / B / S / Z / I", "马赛克 / 模糊 / 聚光 / 放大镜 / 吸管"},
+	{"T / N / M · [ ]", "文字 / 序号 / 测距 / 调尺寸与倍率"},
+	{"Ctrl+Z / Y · H / 滚轮", "撤销重做 · 贴图折叠 / 缩放 / Alt 透明"},
 }
 
 func (e *EditorState) renderSettingsShortcutsTab(c *ui.Context, tk appleTokens) {

@@ -46,6 +46,9 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 	case ToolSpotlight:
 		p.Stroke(boundsRect(), ui.RGBA(255, 255, 255, 0.85), 6*zoom, max(1.5, 2*zoom))
 
+	case ToolLoupe:
+		drawLoupeAnnotationLive(p, a, ox, oy, zoom, selected, isPreview)
+
 	case ToolLine:
 		strokePathWithHalo((&ui.Path{}).MoveTo(tx(a.Start.X), ty(a.Start.Y)).LineTo(tx(a.End.X), ty(a.End.Y)))
 
@@ -119,19 +122,62 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 	}
 
 	if selected {
+		drawSelectionOverlay(p, a, ox, oy, zoom, boundsRect)
+	}
+}
+
+func drawSelectionOverlay(p *ui.Painter, a Annotation, ox, oy, zoom float32, boundsRect func() ui.Rect) {
+	accentStroke := ui.Hex("#1E62F0")
+	drawHandleDot := func(cx, cy, r float32) {
+		hr := ui.Rect{X: cx - r, Y: cy - r, W: r * 2, H: r * 2}
+		p.Shadow(hr, r, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.34))
+		p.Fill(hr, ui.Hex("#FFFFFF"), r)
+		p.Stroke(hr, accentStroke, r, 1.5)
+	}
+
+	switch a.Kind {
+	case ToolArrow, ToolLine:
+		sx, sy := ox+a.Start.X*zoom, oy+a.Start.Y*zoom
+		ex, ey := ox+a.End.X*zoom, oy+a.End.Y*zoom
+		drawHandleDot(sx, sy, 4.5)
+		drawHandleDot(ex, ey, 4.5)
+
+	case ToolRect, ToolEllipse, ToolPixelate, ToolBlur, ToolSpotlight, ToolLoupe:
 		sr := boundsRect()
-		sr = ui.Rect{X: sr.X - 5, Y: sr.Y - 5, W: sr.W + 10, H: sr.H + 10}
-		p.StrokeDashed(sr, ui.Hex("#38BDF8"), 4, 1.5)
+		p.StrokeDashed(sr, ui.Hex("#38BDF8"), 3, 1.4)
 		for _, pt := range [4][2]float32{
 			{sr.X, sr.Y},
 			{sr.X + sr.W, sr.Y},
 			{sr.X, sr.Y + sr.H},
 			{sr.X + sr.W, sr.Y + sr.H},
 		} {
-			hRect := ui.Rect{X: pt[0] - 4, Y: pt[1] - 4, W: 8, H: 8}
-			p.Fill(hRect, ui.Hex("#FFFFFF"), 4)
-			p.Stroke(hRect, ui.Hex("#0EA5E9"), 4, 1.5)
+			drawHandleDot(pt[0], pt[1], 4.25)
 		}
+		if sr.W >= 28 {
+			cx := sr.X + sr.W*0.5
+			drawHandleDot(cx, sr.Y, 3.5)
+			drawHandleDot(cx, sr.Y+sr.H, 3.5)
+		}
+		if sr.H >= 28 {
+			cy := sr.Y + sr.H*0.5
+			drawHandleDot(sr.X, cy, 3.5)
+			drawHandleDot(sr.X+sr.W, cy, 3.5)
+		}
+		if a.Kind == ToolLoupe {
+			fc := LoupeFocusCenter(a)
+			fx, fy := ox+fc.X*zoom, oy+fc.Y*zoom
+			// Distinct optical focal target handle (draggable to detach/re-aim loupe callout)
+			hr := ui.Rect{X: fx - 5.5, Y: fy - 5.5, W: 11, H: 11}
+			p.Shadow(hr, 5.5, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.36))
+			p.Fill(hr, accentStroke, 5.5)
+			p.Stroke(hr, ui.Hex("#FFFFFF"), 5.5, 1.6)
+			p.Fill(ui.Rect{X: fx - 1.6, Y: fy - 1.6, W: 3.2, H: 3.2}, ui.Hex("#FFFFFF"), 1.6)
+		}
+
+	default:
+		sr := boundsRect()
+		sr = ui.Rect{X: sr.X - 5, Y: sr.Y - 5, W: sr.W + 10, H: sr.H + 10}
+		p.StrokeDashed(sr, ui.Hex("#38BDF8"), 4, 1.4)
 	}
 }
 
@@ -191,6 +237,115 @@ func drawTextAnnotationLive(p *ui.Painter, a Annotation, sx, sy, zoom float32) {
 		}
 		p.RichText(sx, ly, 0, ui.Span{Text: line, Size: fs * zoom, Weight: 700, Color: a.Color})
 	}
+}
+
+func drawLoupeAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selected, isPreview bool) {
+	minX, minY, maxX, maxY := a.Bounds()
+	r := ui.Rect{X: ox + minX*zoom, Y: oy + minY*zoom, W: (maxX - minX) * zoom, H: (maxY - minY) * zoom}
+	if r.W < 4 || r.H < 4 {
+		return
+	}
+	z := ClampLoupeZoom(a.LoupeZoom)
+	rimCol := a.Color
+	if rimCol.A == 0 {
+		rimCol = ui.Hex("#FFFFFF")
+	}
+	rad := loupeCornerRadius(r.W, r.H, a.LoupeRect)
+
+	// Draw detached target reticle & crisp optical leader line first so lens rim sits cleanly above.
+	if a.HasLoupeTarget {
+		lcx, lcy := (minX+maxX)*0.5, (minY+maxY)*0.5
+		fx, fy := a.LoupeTarget.X, a.LoupeTarget.Y
+		if math.Hypot(float64(fx-lcx), float64(fy-lcy)) > 8 {
+			tw, th := (maxX-minX)/z, (maxY-minY)/z
+			tr := ui.Rect{
+				X: ox + (fx-tw*0.5)*zoom,
+				Y: oy + (fy-th*0.5)*zoom,
+				W: tw * zoom,
+				H: th * zoom,
+			}
+			tRad := loupeCornerRadius(tr.W, tr.H, a.LoupeRect)
+			if x0, y0, x1, y1, ok := loupeLeaderSegment(minX, minY, maxX, maxY, fx, fy, z, a.LoupeRect); ok {
+				p.Line(ox+x0*zoom, oy+y0*zoom, ox+x1*zoom, oy+y1*zoom, max(2.8, 3.2*zoom), ui.RGBA(0, 0, 0, 0.34))
+				p.Line(ox+x0*zoom, oy+y0*zoom, ox+x1*zoom, oy+y1*zoom, max(1.5, 1.8*zoom), rimCol)
+			}
+			p.Stroke(tr, ui.RGBA(0, 0, 0, 0.36), tRad, max(2.6, 3.0*zoom))
+			p.Stroke(tr, rimCol, tRad, max(1.4, 1.6*zoom))
+		}
+	}
+
+	// Soft elevation shadow + dual-contrast optical bezel
+	if !isPreview {
+		p.Shadow(r, rad, 0, 4*zoom, 14*zoom, 0, ui.RGBA(0, 0, 0, 0.30))
+	} else {
+		p.Fill(r, ui.Hex("#1E62F0").Alpha(0.14), rad)
+	}
+	p.Stroke(ui.Rect{X: r.X - 1, Y: r.Y - 1, W: r.W + 2, H: r.H + 2}, ui.RGBA(0, 0, 0, 0.36), rad+1, max(1.5, 2.2*zoom))
+	p.Stroke(r, rimCol, rad, max(1.8, 2.4*zoom))
+	if r.W > 18 && r.H > 18 {
+		innerR := ui.Rect{X: r.X + 1.5, Y: r.Y + 1.5, W: r.W - 3, H: r.H - 3}
+		p.Stroke(innerR, ui.RGBA(255, 255, 255, 0.42), max(0, rad-1.5), 1)
+	}
+
+	if isPreview || selected {
+		label := fmt.Sprintf("%.0f×", z)
+		span := ui.Span{Text: label, Size: 10.5, Weight: 700, Color: ui.Hex("#FFFFFF")}
+		tw, th := p.MeasureText(0, span)
+		pill := ui.Rect{X: r.X + (r.W-tw-12)*0.5, Y: r.Y + r.H - th - 10, W: tw + 12, H: th + 5}
+		if pill.Y > r.Y+4 {
+			p.Fill(pill, ui.RGBA(16, 18, 24, 0.78), pill.H*0.5)
+			p.RichText(pill.X+6, pill.Y+2.5, 0, span)
+		}
+	}
+}
+
+func loupeCornerRadius(w, h float32, isRect bool) float32 {
+	if !isRect {
+		return min(w, h) * 0.5
+	}
+	return min(float32(16), min(w, h)*0.22)
+}
+
+func loupeLeaderSegment(minX, minY, maxX, maxY, fx, fy, zoom float32, isRect bool) (float32, float32, float32, float32, bool) {
+	lcx, lcy := (minX+maxX)*0.5, (minY+maxY)*0.5
+	dx, dy := float64(lcx-fx), float64(lcy-fy)
+	dist := math.Hypot(dx, dy)
+	if dist < 8 {
+		return 0, 0, 0, 0, false
+	}
+	ux, uy := dx/dist, dy/dist
+	lrx, lry := float64(maxX-minX)*0.5, float64(maxY-minY)*0.5
+	trx, try := lrx/float64(zoom), lry/float64(zoom)
+
+	rayDist := func(rx, ry float64) float64 {
+		if rx <= 1 || ry <= 1 {
+			return 0
+		}
+		if !isRect {
+			// Ellipse radius along (ux, uy)
+			return 1.0 / math.Hypot(ux/rx, uy/ry)
+		}
+		tx := math.MaxFloat64
+		if math.Abs(ux) > 1e-6 {
+			tx = rx / math.Abs(ux)
+		}
+		ty := math.MaxFloat64
+		if math.Abs(uy) > 1e-6 {
+			ty = ry / math.Abs(uy)
+		}
+		return min(tx, ty)
+	}
+
+	dTarget := rayDist(trx, try)
+	dLens := rayDist(lrx, lry)
+	if dist <= dTarget+dLens+2 {
+		return 0, 0, 0, 0, false
+	}
+	x0 := fx + float32(ux*dTarget)
+	y0 := fy + float32(uy*dTarget)
+	x1 := lcx - float32(ux*dLens)
+	y1 := lcy - float32(uy*dLens)
+	return x0, y0, x1, y1, true
 }
 
 func drawMeasureAnnotationLive(p *ui.Painter, a Annotation, tx, ty func(float32) float32) {

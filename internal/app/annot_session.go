@@ -25,12 +25,18 @@ type annotSession struct {
 
 	mosaicStyle     canvas.MosaicStyle
 	colorIdx        int
+	customColor     ui.Color
+	hasCustomColor  bool
+	eyedropperActive bool
 	strokeWidth     float32
 	filled          bool
 	rounded         bool
 	fontSize        float64
 	counterSize     float32
 	blockSize       float64
+	loupeZoom       float32
+	loupeRect       bool
+	loupePixelated  bool
 	sliderUndoAnnID int
 
 	drawing  bool
@@ -43,6 +49,11 @@ type annotSession struct {
 	moveUndoPushed  bool
 	moveFromText    bool
 	moveWasSelected bool
+
+	resizingHandle   canvas.HandleKind
+	resizeOrigAnn    canvas.Annotation
+	resizeUndoPushed bool
+	resizeMoved      bool
 
 	textEditing        bool
 	textEditIdx        int
@@ -67,6 +78,7 @@ func newAnnotSession(maxBlock int, onPushUndo, onMarkDirty func()) annotSession 
 		fontSize:        22,
 		counterSize:     14,
 		blockSize:       14,
+		loupeZoom:       2.0,
 		nextCounter:     1,
 		selectedIdx:     -1,
 		textEditIdx:     -1,
@@ -89,6 +101,9 @@ func (s *annotSession) markDirty() {
 }
 
 func (s *annotSession) activeColor() ui.Color {
+	if s.colorIdx < 0 && s.hasCustomColor {
+		return s.customColor
+	}
 	if s.colorIdx < 0 || s.colorIdx >= len(canvas.DefaultPalette) {
 		return canvas.DefaultPalette[0].Color
 	}
@@ -101,7 +116,43 @@ func (s *annotSession) findPaletteIndex(col ui.Color) int {
 			return i
 		}
 	}
-	return s.colorIdx
+	s.customColor = col
+	s.hasCustomColor = true
+	return -1
+}
+
+func (s *annotSession) setCustomColor(col ui.Color) {
+	col.A = 255
+	s.eyedropperActive = false
+	for i, sw := range canvas.DefaultPalette {
+		if sw.Color == col {
+			s.colorIdx = i
+			if s.textEditing {
+				s.textEditNeedFocus = true
+			} else if ann := s.selectedAnn(); ann != nil && ann.Color != col {
+				s.pushUndo()
+				ann.Color = col
+			}
+			return
+		}
+	}
+	s.customColor = col
+	s.hasCustomColor = true
+	s.colorIdx = -1
+	if s.textEditing {
+		s.textEditNeedFocus = true
+	} else if ann := s.selectedAnn(); ann != nil && ann.Color != col {
+		s.pushUndo()
+		ann.Color = col
+	}
+}
+
+func (s *annotSession) toggleEyedropper() {
+	s.eyedropperActive = !s.eyedropperActive
+}
+
+func (s *annotSession) cancelEyedropper() {
+	s.eyedropperActive = false
 }
 
 func (s *annotSession) selectedAnn() *canvas.Annotation {
@@ -133,6 +184,10 @@ func (s *annotSession) syncPropsFromAnnotation(ann canvas.Annotation) {
 		}
 		s.filled = ann.Filled
 		s.rounded = ann.Rounded
+	case canvas.ToolLoupe:
+		s.loupeZoom = canvas.ClampLoupeZoom(ann.LoupeZoom)
+		s.loupeRect = ann.LoupeRect
+		s.loupePixelated = ann.LoupePixelated
 	case canvas.ToolArrow, canvas.ToolLine, canvas.ToolPen, canvas.ToolHighlighter:
 		if ann.StrokeWidth > 0 {
 			s.strokeWidth = ann.StrokeWidth
@@ -155,13 +210,134 @@ func (s *annotSession) deleteAnnotationAt(idx int) {
 		return
 	}
 	s.pushUndo()
+	deleted := s.annotations[idx]
 	s.annotations = append(s.annotations[:idx], s.annotations[idx+1:]...)
+	if deleted.Kind == canvas.ToolCounter && deleted.CounterNum == s.nextCounter-1 && s.nextCounter > 1 {
+		s.nextCounter--
+	}
 	if s.selectedIdx == idx {
 		s.selectedIdx = -1
 	} else if s.selectedIdx > idx {
 		s.selectedIdx--
 	}
 	s.markDirty()
+}
+
+// duplicateSelectedAnn clones the currently selected annotation, offsetting it by (dx, dy)
+// in image pixels, selects the clone, and returns true if a clone was created.
+func (s *annotSession) duplicateSelectedAnn(dx, dy float32) bool {
+	ann := s.selectedAnn()
+	if ann == nil {
+		return false
+	}
+	s.pushUndo()
+	s.nextAnnID++
+	cloned := ann.Clone()
+	cloned.ID = s.nextAnnID
+	if cloned.Kind == canvas.ToolCounter {
+		cloned.CounterNum = s.nextCounter
+		s.nextCounter++
+	}
+	cloned.Translate(dx, dy)
+	s.annotations = append(s.annotations, cloned)
+	s.setSelectedAnnotation(len(s.annotations) - 1)
+	if isRasterTool(cloned.Kind) {
+		s.markDirty()
+	}
+	return true
+}
+
+// cloneAndStartMovingAnn implements Alt+Drag quick duplication of an existing annotation.
+func (s *annotSession) cloneAndStartMovingAnn(idx int, x, y float32) bool {
+	if idx < 0 || idx >= len(s.annotations) {
+		return false
+	}
+	s.pushUndo()
+	s.nextAnnID++
+	cloned := s.annotations[idx].Clone()
+	cloned.ID = s.nextAnnID
+	if cloned.Kind == canvas.ToolCounter {
+		cloned.CounterNum = s.nextCounter
+		s.nextCounter++
+	}
+	s.annotations = append(s.annotations, cloned)
+	s.setSelectedAnnotation(len(s.annotations) - 1)
+	s.startMovingAnn(true, false, false, x, y)
+	if isRasterTool(cloned.Kind) {
+		s.markDirty()
+	}
+	return true
+}
+
+func (s *annotSession) isResizingAnn() bool {
+	return s.resizingHandle != canvas.HandleNone
+}
+
+func (s *annotSession) resetResizeState() {
+	s.resizingHandle = canvas.HandleNone
+	s.resizeUndoPushed = false
+	s.resizeMoved = false
+}
+
+func (s *annotSession) selectedHandleAt(ix, iy, tol float32) canvas.HandleKind {
+	ann := s.selectedAnn()
+	if ann == nil || s.textEditing {
+		return canvas.HandleNone
+	}
+	return canvas.HitTestAnnotationHandle(*ann, ix, iy, tol)
+}
+
+func (s *annotSession) tryStartSelectedHandleDrag(ix, iy, tol float32) bool {
+	kind := s.selectedHandleAt(ix, iy, tol)
+	if kind == canvas.HandleNone {
+		return false
+	}
+	ann := s.selectedAnn()
+	if ann == nil {
+		return false
+	}
+	s.resizingHandle = kind
+	s.resizeOrigAnn = ann.Clone()
+	s.resizeUndoPushed = false
+	s.resizeMoved = false
+	return true
+}
+
+func (s *annotSession) updateHandleResize(ix, iy float32, shift, alt, dirtyOnMove bool) bool {
+	if s.resizingHandle == canvas.HandleNone {
+		return false
+	}
+	ann := s.selectedAnn()
+	if ann == nil {
+		s.resetResizeState()
+		return false
+	}
+	updated := canvas.ApplyHandleDrag(s.resizeOrigAnn, s.resizingHandle, ix, iy, shift, alt)
+	if !s.resizeUndoPushed && (updated.Start != ann.Start || updated.End != ann.End) {
+		s.pushUndo()
+		s.resizeUndoPushed = true
+	}
+	*ann = updated
+	s.resizeMoved = true
+	if dirtyOnMove && isRasterTool(ann.Kind) {
+		s.markDirty()
+	}
+	return true
+}
+
+func (s *annotSession) finishHandleResize(canceled bool) {
+	if s.resizingHandle == canvas.HandleNone {
+		return
+	}
+	ann := s.selectedAnn()
+	if canceled && ann != nil {
+		*ann = s.resizeOrigAnn
+	}
+	needDirty := ann != nil && isRasterTool(ann.Kind)
+	s.resetResizeState()
+	if needDirty {
+		s.markDirty()
+	}
 }
 
 func (s *annotSession) pushUndoMaybeSlider(annID int, fromSlider bool) {
@@ -244,6 +420,9 @@ func (s *annotSession) stepActiveSize(activeTool canvas.Tool, delta int) {
 		s.applyCounterSize(steps[winapi.ClampInt(curIdx+delta, 0, len(steps)-1)].Radius)
 	case canvas.ToolPixelate, canvas.ToolBlur:
 		s.applyBlockSize(int(math.Round(s.blockSize))+delta*2, false)
+	case canvas.ToolLoupe:
+		next := stepLoupeZoom(s.loupeZoom, delta)
+		s.applyLoupeZoom(next)
 	case canvas.ToolRect, canvas.ToolEllipse, canvas.ToolArrow, canvas.ToolLine, canvas.ToolPen, canvas.ToolHighlighter:
 		s.applyStrokeWidth(canvas.StepStrokeWidth(s.strokeWidth, delta))
 	}
@@ -396,7 +575,30 @@ func (s *annotSession) finishMovingAnn(canceled bool) int {
 }
 
 func isRasterTool(t canvas.Tool) bool {
-	return t == canvas.ToolPixelate || t == canvas.ToolBlur || t == canvas.ToolSpotlight
+	return t == canvas.ToolPixelate || t == canvas.ToolBlur || t == canvas.ToolSpotlight || t == canvas.ToolLoupe
+}
+
+func stepLoupeZoom(cur float32, delta int) float32 {
+	cur = canvas.ClampLoupeZoom(cur)
+	stops := canvas.LoupeZoomSteps
+	idx := 0
+	for i, s := range stops {
+		if math.Abs(float64(cur-s)) < 0.3 {
+			idx = i
+			break
+		}
+	}
+	return stops[winapi.ClampInt(idx+delta, 0, len(stops)-1)]
+}
+
+func (s *annotSession) applyLoupeZoom(z float32) {
+	z = canvas.ClampLoupeZoom(z)
+	s.loupeZoom = z
+	if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLoupe && math.Abs(float64(ann.LoupeZoom-z)) > 0.05 {
+		s.pushUndo()
+		ann.LoupeZoom = z
+		s.markDirty()
+	}
 }
 
 func (s *annotSession) placeCounter(x, y float32) {
@@ -445,16 +647,19 @@ func (s *annotSession) beginDraft(tool canvas.Tool, x, y float32, clearSelection
 	s.nextAnnID++
 	pt := canvas.PointF{X: x, Y: y}
 	s.draftAnn = canvas.Annotation{
-		ID:          s.nextAnnID,
-		Kind:        tool,
-		Start:       pt,
-		End:         pt,
-		Color:       s.activeColor(),
-		StrokeWidth: s.strokeWidth,
-		Filled:      s.filled,
-		Rounded:     s.rounded,
-		BlockSize:   int(math.Round(s.blockSize)),
-		MosaicStyle: s.mosaicStyle,
+		ID:             s.nextAnnID,
+		Kind:           tool,
+		Start:          pt,
+		End:            pt,
+		Color:          s.activeColor(),
+		StrokeWidth:    s.strokeWidth,
+		Filled:         s.filled,
+		Rounded:        s.rounded,
+		BlockSize:      int(math.Round(s.blockSize)),
+		MosaicStyle:    s.mosaicStyle,
+		LoupeZoom:      canvas.ClampLoupeZoom(s.loupeZoom),
+		LoupeRect:      s.loupeRect,
+		LoupePixelated: s.loupePixelated,
 	}
 	if tool == canvas.ToolPen || tool == canvas.ToolHighlighter {
 		s.draftAnn.Points = []canvas.PointF{pt}
@@ -532,7 +737,8 @@ func (s *annotSession) drawAnnotationsAndRedactHints(
 		if s.textEditing && i == s.textEditIdx {
 			continue
 		}
-		canvas.DrawAnnotationLive(pt, a, ox, oy, scale, i == s.selectedIdx, false)
+		isResizingPreview := i == s.selectedIdx && s.isResizingAnn() && isRasterTool(a.Kind)
+		canvas.DrawAnnotationLive(pt, a, ox, oy, scale, i == s.selectedIdx, isResizingPreview)
 	}
 	if s.drawing {
 		canvas.DrawAnnotationLive(pt, s.draftAnn, ox, oy, scale, false, true)
@@ -654,13 +860,14 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 
 // subBarTheme adapts Studio and Overlay contextual toolbars into one shared renderer.
 type subBarTheme struct {
-	inks        glasswork.InkColors
-	textPrimary ui.Color
-	textSec     ui.Color
+	inks           glasswork.InkColors
+	textPrimary    ui.Color
+	textSec        ui.Color
 	hoverFill      ui.Color
 	hairline       ui.Color
 	scopePrefix    string
 	smartRedactAcc string
+	onSwitchTool   func(canvas.Tool)
 	chip           func(c *ui.Context, label string, active bool, scope string) bool
 	sep            func(c *ui.Context)
 }
@@ -681,6 +888,7 @@ func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
 			})
 			if ring.Clicked() {
 				s.colorIdx = i
+				s.eyedropperActive = false
 				if s.textEditing {
 					s.textEditNeedFocus = true
 				} else if ann := s.selectedAnn(); ann != nil {
@@ -688,6 +896,49 @@ func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
 					ann.Color = sw.Color
 				}
 			}
+		}
+		if s.hasCustomColor {
+			active := s.colorIdx < 0
+			ring := ui.Box(c.Key(th.scopePrefix+"-custom-color")).Size(22, 22).Radius(11).Center().
+				Role(ui.RoleButton).Label("吸取色").
+				Cursor(ui.CursorPointer).Tooltip(fmt.Sprintf("已吸取色 #%02X%02X%02X", s.customColor.R, s.customColor.G, s.customColor.B))
+			glasswork.ApplyLiquidButton(ring, glasswork.CompactButtonOpts())
+			ring.Children(func() {
+				if active {
+					glasswork.SlidingRingLens(c, th.scopePrefix+"-color", 11, th.inks.Accent)
+				}
+				ui.Box(c).Size(14, 14).Radius(7).Background(s.customColor).Border(1, canvas.PillBorderColor(s.customColor))
+			})
+			if ring.Clicked() {
+				s.colorIdx = -1
+				s.eyedropperActive = false
+				if s.textEditing {
+					s.textEditNeedFocus = true
+				} else if ann := s.selectedAnn(); ann != nil {
+					s.pushUndo()
+					ann.Color = s.customColor
+				}
+			}
+		}
+		pipeBtn := ui.Box(c.Key(th.scopePrefix+"-eyedropper")).Size(22, 22).Radius(11).Center().
+			Role(ui.RoleButton).Label("画布吸管").
+			Cursor(ui.CursorPointer).Tooltip("从画面吸取颜色 (I)")
+		pipeFg := th.textSec
+		if s.eyedropperActive {
+			pipeBtn.Background(th.inks.AccentFill).Border(1, th.inks.AccentBorder)
+			pipeFg = th.inks.Accent
+		} else if pipeBtn.Hovered() {
+			pipeBtn.Background(th.hoverFill)
+			pipeFg = th.textPrimary
+		}
+		pipeBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+		glasswork.ApplyLiquidButton(pipeBtn, glasswork.CompactButtonOpts())
+		pipeBtn.Children(func() {
+			ui.Icon(c, icons.Pipette.For(s.eyedropperActive || pipeBtn.Pressed())).
+				Size(13.5, 13.5).TextColor(pipeFg).ContentTransition(glasswork.ContentIcon)
+		})
+		if pipeBtn.Clicked() {
+			s.toggleEyedropper()
 		}
 	})
 }
@@ -825,6 +1076,47 @@ func (s *annotSession) renderTextControls(c *ui.Context, th subBarTheme, sliderW
 	s.renderColorDots(c, th)
 }
 
+func (s *annotSession) renderLoupeControls(c *ui.Context, th subBarTheme) {
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+		for _, z := range canvas.LoupeZoomSteps {
+			active := math.Abs(float64(canvas.ClampLoupeZoom(s.loupeZoom)-z)) < 0.2
+			if th.chip(c, fmt.Sprintf("%.0f×", z), active, th.scopePrefix+"-loupe-zoom") {
+				s.applyLoupeZoom(z)
+			}
+		}
+	})
+	th.sep(c)
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+		if th.chip(c, "圆形", !s.loupeRect, th.scopePrefix+"-loupe-shape") {
+			s.loupeRect = false
+			if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLoupe && ann.LoupeRect {
+				s.pushUndo()
+				ann.LoupeRect = false
+				s.markDirty()
+			}
+		}
+		if th.chip(c, "圆角", s.loupeRect, th.scopePrefix+"-loupe-shape") {
+			s.loupeRect = true
+			if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLoupe && !ann.LoupeRect {
+				s.pushUndo()
+				ann.LoupeRect = true
+				s.markDirty()
+			}
+		}
+	})
+	th.sep(c)
+	if th.chip(c, "像素", s.loupePixelated, "") {
+		s.loupePixelated = !s.loupePixelated
+		if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLoupe {
+			s.pushUndo()
+			ann.LoupePixelated = s.loupePixelated
+			s.markDirty()
+		}
+	}
+	th.sep(c)
+	s.renderColorDots(c, th)
+}
+
 func (s *annotSession) renderCounterControls(c *ui.Context, th subBarTheme) {
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 		for _, st := range canvas.CounterSizeSteps {
@@ -846,6 +1138,26 @@ func (s *annotSession) renderCounterControls(c *ui.Context, th subBarTheme) {
 }
 
 func (s *annotSession) renderShapeOptionChips(c *ui.Context, th subBarTheme, activeTool canvas.Tool) {
+	if (activeTool == canvas.ToolArrow || activeTool == canvas.ToolLine) && th.onSwitchTool != nil {
+		th.sep(c)
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			if th.chip(c, "箭头", activeTool == canvas.ToolArrow, th.scopePrefix+"-arrow-kind") {
+				th.onSwitchTool(canvas.ToolArrow)
+				if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLine {
+					s.pushUndo()
+					ann.Kind = canvas.ToolArrow
+				}
+			}
+			if th.chip(c, "直线", activeTool == canvas.ToolLine, th.scopePrefix+"-arrow-kind") {
+				th.onSwitchTool(canvas.ToolLine)
+				if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolArrow {
+					s.pushUndo()
+					ann.Kind = canvas.ToolLine
+				}
+			}
+		})
+		return
+	}
 	if activeTool != canvas.ToolRect && activeTool != canvas.ToolEllipse {
 		return
 	}

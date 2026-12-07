@@ -1343,8 +1343,16 @@ func renderLiveOCRSubControls(
 	}
 }
 
+// liveOCRQuickPillActions supplies optional semantic actions rendered alongside Copy
+// inside the floating Live Text quick-action pill.
+type liveOCRQuickPillActions struct {
+	OnOpenURL func(u string)
+	OnRedact  func()
+}
+
 // renderLiveOCRQuickCopyPill renders a compact floating Liquid Glass action pill
-// directly above (or below) the active text selection for immediate one-click copy.
+// directly above (or below) the active text selection for immediate one-click copy,
+// URL open, inline color swatch preview, and one-click redaction.
 func renderLiveOCRQuickCopyPill(
 	c *ui.Context,
 	key string,
@@ -1356,9 +1364,26 @@ func renderLiveOCRQuickCopyPill(
 	selectedText string,
 	onCopy func(),
 	onClear func(),
+	extra ...liveOCRQuickPillActions,
 ) {
+	var act liveOCRQuickPillActions
+	if len(extra) > 0 {
+		act = extra[0]
+	}
+	actionURL, isURL := ExtractActionableURL(selectedText)
+	swatchCol, isColor := ParseClipboardColor(selectedText)
+
+	estW := float32(104)
+	if isColor {
+		estW += 18
+	}
+	if isURL && act.OnOpenURL != nil {
+		estW += 62
+	}
+	if act.OnRedact != nil {
+		estW += 28
+	}
 	const (
-		estW   float32 = 104
 		pillH  float32 = 34
 		gap    float32 = 8
 		margin float32 = 12
@@ -1397,6 +1422,10 @@ func renderLiveOCRQuickCopyPill(
 		Transition(glasswork.ToolbarAppearTransition(4))
 	pill.Clicked()
 	pill.Children(func() {
+		if isColor {
+			ui.Box(c.Key(key+"-swatch")).Size(12, 12).Radius(4).Margin(0, 0, 0, 4).
+				Background(swatchCol).Border(1, inks.Hairline).Shrink(0)
+		}
 		copyTip := "复制 (Ctrl+C)"
 		if preview := strings.ReplaceAll(strings.TrimSpace(selectedText), "\n", " "); preview != "" {
 			if rs := []rune(preview); len(rs) > 24 {
@@ -1406,6 +1435,50 @@ func renderLiveOCRQuickCopyPill(
 		}
 		if glassCTABtn(c, key+"-copy", "复制", "复制文字", copyTip, icons.Copy.Idle, 26, 13.5, 11.5, 10, 8, 4, 0, inks, false) && onCopy != nil {
 			onCopy()
+		}
+
+		if isURL && act.OnOpenURL != nil {
+			openBtn := ui.Row(c.Key(key+"-open")).
+				Height(24).Padding(0, 8, 0, 7).Gap(4).Radius(12).AlignItems(ui.Center).Shrink(0).
+				Role(ui.RoleButton).Label("打开链接").
+				Cursor(ui.CursorPointer).Tooltip("在浏览器打开 " + actionURL)
+			fg := inks.Primary
+			if openBtn.Hovered() {
+				openBtn.Background(inks.AccentFill)
+				fg = inks.Accent
+			} else {
+				openBtn.Background(inks.Hover)
+			}
+			openBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+			glasswork.ApplyLiquidButton(openBtn, glasswork.CompactButtonOpts())
+			openBtn.Children(func() {
+				ui.Icon(c, icons.ExternalLink.For(openBtn.Hovered() || openBtn.Pressed())).Size(13, 13).TextColor(fg).Shrink(0)
+				ui.Text(c, "打开").FontSize(11).FontWeight(600).TextColor(fg).SingleLine().Shrink(0)
+			})
+			if openBtn.Clicked() {
+				act.OnOpenURL(actionURL)
+			}
+		}
+
+		if act.OnRedact != nil {
+			redBtn := ui.Box(c.Key(key+"-redact")).
+				Size(24, 24).Radius(12).Center().Shrink(0).
+				Role(ui.RoleButton).Label("打码选中文字").
+				Cursor(ui.CursorPointer).Tooltip("将选中文字一键打码")
+			fg := inks.Primary
+			if redBtn.Hovered() {
+				redBtn.Background(inks.AccentFill)
+				fg = inks.Accent
+			}
+			redBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+			glasswork.ApplyLiquidButton(redBtn, glasswork.CompactButtonOpts())
+			redBtn.Children(func() {
+				ui.Icon(c, icons.SmartRedact.For(redBtn.Hovered() || redBtn.Pressed())).
+					Size(14, 14).TextColor(fg)
+			})
+			if redBtn.Clicked() {
+				act.OnRedact()
+			}
 		}
 
 		clearBtn := ui.Box(c.Key(key+"-clear")).

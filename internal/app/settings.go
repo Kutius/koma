@@ -22,8 +22,9 @@ const (
 	HotkeyLong  HotkeyAction = "long"
 	HotkeyOCR   HotkeyAction = "ocr"
 	HotkeyFull  HotkeyAction = "full"
-	HotkeyDelay HotkeyAction = "delay"
-	HotkeyPin   HotkeyAction = "pin"
+	HotkeyDelay  HotkeyAction = "delay"
+	HotkeyPin    HotkeyAction = "pin"
+	HotkeyRepeat HotkeyAction = "repeat"
 )
 
 // LocalAction identifies one of Koma's configurable in-app shortcuts (overlay & Studio).
@@ -44,8 +45,9 @@ const (
 	DefaultHotkeyLong  = "Ctrl+Shift+L"
 	DefaultHotkeyOCR   = "Ctrl+Shift+O"
 	DefaultHotkeyFull  = "Ctrl+Shift+S"
-	DefaultHotkeyDelay = "Ctrl+Shift+D"
-	DefaultHotkeyPin   = "Ctrl+Shift+P"
+	DefaultHotkeyDelay  = "Ctrl+Shift+D"
+	DefaultHotkeyPin    = "Ctrl+Shift+P"
+	DefaultHotkeyRepeat = ""
 
 	// Default in-app action shortcuts.
 	DefaultLocalOCR         = "Shift+C"
@@ -118,6 +120,7 @@ var hotkeyOrder = []hotkeyMeta{
 	{HotkeyFull, "全屏截图", DefaultHotkeyFull},
 	{HotkeyDelay, "延时 3 秒截图", DefaultHotkeyDelay},
 	{HotkeyPin, "贴图剪贴板", DefaultHotkeyPin},
+	{HotkeyRepeat, "重复上次区域", DefaultHotkeyRepeat},
 }
 
 type localActionMeta struct {
@@ -164,6 +167,7 @@ type persistedSettings struct {
 	HotkeyFull         *string `json:"hotkey_full,omitempty"`
 	HotkeyDelay        *string `json:"hotkey_delay,omitempty"`
 	HotkeyPin          *string `json:"hotkey_pin,omitempty"`
+	HotkeyRepeat       *string `json:"hotkey_repeat,omitempty"`
 	SaveDir            *string `json:"save_dir,omitempty"`
 	SaveFormat         *string `json:"save_format,omitempty"`
 	QuickSave          *bool   `json:"quick_save,omitempty"`
@@ -209,6 +213,8 @@ func (ps *persistedSettings) hotkeyField(action HotkeyAction) **string {
 		return &ps.HotkeyDelay
 	case HotkeyPin:
 		return &ps.HotkeyPin
+	case HotkeyRepeat:
+		return &ps.HotkeyRepeat
 	default:
 		return nil
 	}
@@ -862,6 +868,8 @@ func (a *App) hotkeyHandler(action HotkeyAction) func() {
 		return func() { a.StartDelayedCapture(3) }
 	case HotkeyPin:
 		return a.PinFromClipboard
+	case HotkeyRepeat:
+		return func() { a.RepeatLastAreaCapture(false) }
 	default:
 		return func() {}
 	}
