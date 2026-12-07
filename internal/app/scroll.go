@@ -245,7 +245,7 @@ func newScrollSession(a *App, params ScrollCaptureParams, first *image.RGBA) *sc
 		dispW, dispH, 392,
 	)
 
-	targetH := clampIntScroll(int(prevR.H-56), 140, 460)
+	targetH := winapi.ClampInt(int(prevR.H-56), 140, 460)
 	initPreview := image.NewRGBA(image.Rect(0, 0, 204, targetH))
 	scaledH, _ := st.RenderPreview(initPreview, 1.0)
 
@@ -323,61 +323,60 @@ func (s *scrollSession) composeAndClose() *image.RGBA {
 	return img
 }
 
-func (s *scrollSession) finishCopy() {
+func updateWindows(wins ...*mygo.Window) {
+	for _, w := range wins {
+		if w != nil {
+			w.Update(func() {})
+		}
+	}
+}
+
+func (s *scrollSession) finishAsync(fn func(*App, *image.RGBA)) {
 	img := s.composeAndClose()
 	if img == nil {
 		return
 	}
 	app := s.app
-	go func() {
+	go fn(app, img)
+}
+
+func (s *scrollSession) finishCopy() {
+	s.finishAsync(func(app *App, img *image.RGBA) {
 		pngBytes, err := canvas.EncodePNG(img)
 		if err == nil {
 			_ = mygo.Clipboard.WriteImage(pngBytes)
 		}
 		app.AddHistoryEntryWithPNG(img, pngBytes, "长截图")
 		app.NotifyToast(fmt.Sprintf("已复制长截图 %d × %d 到剪贴板", img.Bounds().Dx(), img.Bounds().Dy()))
-	}()
+	})
 }
 
 func (s *scrollSession) finishEdit() {
-	img := s.composeAndClose()
-	if img == nil {
-		return
-	}
-	app := s.app
-	go app.OpenImageInEditor(img, "长截图")
+	s.finishAsync(func(app *App, img *image.RGBA) {
+		app.OpenImageInEditor(img, "长截图")
+	})
 }
 
 func (s *scrollSession) finishPin() {
-	img := s.composeAndClose()
-	if img == nil {
-		return
-	}
 	scale := s.display.ScaleFactor
 	if scale <= 0 {
 		scale = 1
 	}
 	pinX := s.display.Bounds.X + int(math.Round(float64(s.selDip.X)))
 	pinY := s.display.Bounds.Y + int(math.Round(float64(s.selDip.Y)))
-	app := s.app
-	go func() {
+	s.finishAsync(func(app *App, img *image.RGBA) {
 		pngBytes, _ := canvas.EncodePNG(img)
 		app.AddHistoryEntryWithPNG(img, pngBytes, "长截图贴图")
 		app.OpenPinWithPNG(img, pngBytes, pinX, pinY, scale)
-	}()
+	})
 }
 
 func (s *scrollSession) finishSave() {
-	img := s.composeAndClose()
-	if img == nil {
-		return
-	}
-	app := s.app
-	go func() {
+	s.finishAsync(func(app *App, img *image.RGBA) {
 		pngBytes, _ := canvas.EncodePNG(img)
 		app.AddHistoryEntryWithPNG(img, pngBytes, "长截图")
 		app.SaveImagePreferred(img, pngBytes, nil)
-	}()
+	})
 }
 
 func (s *scrollSession) toggleAutoScroll() {
@@ -407,15 +406,7 @@ func (s *scrollSession) toggleAutoScroll() {
 		winapi.ActivateWindowAt(cx, cy)
 		s.requestPreviewRefresh()
 	}
-	if fw != nil {
-		fw.Update(func() {})
-	}
-	if pw != nil {
-		pw.Update(func() {})
-	}
-	if bw != nil {
-		bw.Update(func() {})
-	}
+	updateWindows(fw, pw, bw)
 }
 
 func (s *scrollSession) resetStitch() {
@@ -466,8 +457,7 @@ func (s *scrollSession) applyResetFrame(fresh *image.RGBA) {
 		return
 	}
 	s.autoScroll = false
-	s.stitchedW = w
-	s.stitchedH = h
+	s.stitchedW, s.stitchedH = w, h
 	s.framesCount = 1
 	s.state = scrollStateManual
 	s.warningUntil = time.Time{}
@@ -480,16 +470,7 @@ func (s *scrollSession) applyResetFrame(fresh *image.RGBA) {
 
 	cx, cy := s.targetCenterPx()
 	winapi.ActivateWindowAt(cx, cy)
-
-	if fw != nil {
-		fw.Update(func() {})
-	}
-	if pw != nil {
-		pw.Update(func() {})
-	}
-	if bw != nil {
-		bw.Update(func() {})
-	}
+	updateWindows(fw, pw, bw)
 }
 
 func (s *scrollSession) requestPreviewRefresh() {
@@ -499,11 +480,6 @@ func (s *scrollSession) requestPreviewRefresh() {
 	}
 }
 
-// forwardWheel forwards mouse-wheel scrolling received while hovering over the
-// control bar directly to the target window under selDip so the user can scroll
-// immediately after clicking "长截图" without even moving the mouse off the toolbar.
-// Using hardware-level SendInput moves the cursor into selDip on the very first
-// wheel notch so all subsequent scrolling goes natively to the target app at 0ms lag.
 func (s *scrollSession) forwardWheel(dy float32, precise bool) {
 	if dy == 0 {
 		return
@@ -519,15 +495,7 @@ func (s *scrollSession) forwardWheel(dy float32, precise bool) {
 	fw, pw, bw := s.frameWin, s.previewWin, s.barWin
 	s.uiMu.Unlock()
 	if wasAuto {
-		if fw != nil {
-			fw.Update(func() {})
-		}
-		if pw != nil {
-			pw.Update(func() {})
-		}
-		if bw != nil {
-			bw.Update(func() {})
-		}
+		updateWindows(fw, pw, bw)
 	}
 
 	var delta int
@@ -546,11 +514,7 @@ func (s *scrollSession) forwardWheel(dy float32, precise bool) {
 				delta = 40
 			}
 		}
-		if delta < -winapi.WheelDelta*3 {
-			delta = -winapi.WheelDelta * 3
-		} else if delta > winapi.WheelDelta*3 {
-			delta = winapi.WheelDelta * 3
-		}
+		delta = winapi.ClampInt(delta, -winapi.WheelDelta*3, winapi.WheelDelta*3)
 	}
 	cx, cy := s.targetCenterPx()
 	winapi.ActivateWindowAt(cx, cy)
@@ -600,6 +564,15 @@ func (s *scrollSession) captureLoop() {
 		hadSentCursor bool
 	)
 
+	swapPreviewLocked := func(scaledH int) {
+		s.previewReady, previewWork = previewWork, s.previewReady
+		if previewWork == nil || previewWork.Bounds().Dy() != previewH {
+			previewWork = image.NewRGBA(image.Rect(0, 0, 204, previewH))
+		}
+		s.previewScaledH = scaledH
+		s.previewVer++
+	}
+
 	renderPreviewToUI := func() {
 		s.uiMu.Lock()
 		if s.closed {
@@ -622,18 +595,10 @@ func (s *scrollSession) captureLoop() {
 			s.uiMu.Unlock()
 			return
 		}
-		s.previewReady, previewWork = previewWork, s.previewReady
-		if previewWork == nil || previewWork.Bounds().Dy() != previewH {
-			previewWork = image.NewRGBA(image.Rect(0, 0, 204, previewH))
-		}
-		s.previewScaledH = scaledH
-		s.previewVer++
+		swapPreviewLocked(scaledH)
 		pw := s.previewWin
 		s.uiMu.Unlock()
-
-		if pw != nil {
-			pw.Update(func() {})
-		}
+		updateWindows(pw)
 	}
 
 	for {
@@ -673,7 +638,8 @@ func (s *scrollSession) captureLoop() {
 			// Yield gracefully if the user grabs and moves the mouse during SendInput auto-scroll.
 			if isAuto && useSendInput && hadSentCursor {
 				if mx, my, ok := winapi.GetCursorPosPx(); ok {
-					if absIntScroll(mx-sentCursorX) > 48 || absIntScroll(my-sentCursorY) > 48 {
+					dx, dy := mx-sentCursorX, my-sentCursorY
+					if dx < -48 || dx > 48 || dy < -48 || dy > 48 {
 						s.uiMu.Lock()
 						s.autoScroll = false
 						if s.state == scrollStateAuto {
@@ -683,15 +649,7 @@ func (s *scrollSession) captureLoop() {
 						s.uiMu.Unlock()
 						hadSentCursor = false
 						isAuto = false
-						if fw != nil {
-							fw.Update(func() {})
-						}
-						if pw != nil {
-							pw.Update(func() {})
-						}
-						if bw != nil {
-							bw.Update(func() {})
-						}
+						updateWindows(fw, pw, bw)
 					}
 				}
 			}
@@ -736,9 +694,7 @@ func (s *scrollSession) captureLoop() {
 			}
 			switch res.Status {
 			case stitch.StatusStitched:
-				s.stitchedW = stW
-				s.stitchedH = stH
-				s.framesCount = frames
+				s.stitchedW, s.stitchedH, s.framesCount = stW, stH, frames
 				s.warningUntil = time.Time{}
 				if s.autoScroll {
 					s.state = scrollStateAuto
@@ -749,25 +705,13 @@ func (s *scrollSession) captureLoop() {
 				} else {
 					s.state = scrollStateManual
 				}
-				s.previewReady, previewWork = previewWork, s.previewReady
-				if previewWork == nil || previewWork.Bounds().Dy() != previewH {
-					previewWork = image.NewRGBA(image.Rect(0, 0, 204, previewH))
-				}
-				s.previewScaledH = scaledH
-				s.previewVer++
+				swapPreviewLocked(scaledH)
 
 			case stitch.StatusMaxHeight:
-				s.stitchedW = stW
-				s.stitchedH = stH
-				s.framesCount = frames
+				s.stitchedW, s.stitchedH, s.framesCount = stW, stH, frames
 				s.autoScroll = false
 				s.state = scrollStateMaxHeight
-				s.previewReady, previewWork = previewWork, s.previewReady
-				if previewWork == nil || previewWork.Bounds().Dy() != previewH {
-					previewWork = image.NewRGBA(image.Rect(0, 0, 204, previewH))
-				}
-				s.previewScaledH = scaledH
-				s.previewVer++
+				swapPreviewLocked(scaledH)
 
 			case stitch.StatusTooFast:
 				s.state = scrollStateTooFast
@@ -820,18 +764,14 @@ func (s *scrollSession) captureLoop() {
 
 			// Wake ONLY the tiny windows that actually changed!
 			// During smooth manual scrolling, frameWin and barWin do ZERO repaints!
-			if needPreview && pw != nil {
-				pw.Update(func() {})
+			if needPreview {
+				updateWindows(pw)
 			}
 			if stateChanged {
-				if fw != nil {
-					fw.Update(func() {})
-				}
-				if bw != nil {
-					bw.Update(func() {})
-				}
-				if pw != nil && !needPreview {
-					pw.Update(func() {})
+				if needPreview {
+					updateWindows(fw, bw)
+				} else {
+					updateWindows(fw, bw, pw)
 				}
 			}
 		}
@@ -1137,6 +1077,21 @@ func (s *scrollSession) testCompositeView(c *ui.Context) {
 	})
 }
 
+func drawCornerBrackets(pt *ui.Painter, x0, y0, x1, y1, arm, cr, strokeW float32, col ui.Color) {
+	drawCorner := func(cx, cy, dx, dy float32) {
+		var path ui.Path
+		path.MoveTo(cx+dx*arm, cy)
+		path.LineTo(cx+dx*cr, cy)
+		path.QuadTo(cx, cy, cx, cy+dy*cr)
+		path.LineTo(cx, cy+dy*arm)
+		pt.StrokePath(&path, strokeW, col)
+	}
+	drawCorner(x0, y0, 1, 1)
+	drawCorner(x1, y0, -1, 1)
+	drawCorner(x0, y1, 1, -1)
+	drawCorner(x1, y1, -1, -1)
+}
+
 func drawScrollCaptureFrame(pt *ui.Painter, sel ui.Rect, state scrollStateKind) {
 	frameCol := glasswork.KindDark.Inks().Accent
 	switch state {
@@ -1147,35 +1102,14 @@ func drawScrollCaptureFrame(pt *ui.Painter, sel ui.Rect, state scrollStateKind) 
 	}
 
 	// Draw 2px frame strictly outside the captured rectangle so pixels inside sel stay untouched.
-	outR := ui.Rect{
-		X: sel.X - 2,
-		Y: sel.Y - 2,
-		W: sel.W + 4,
-		H: sel.H + 4,
-	}
+	outR := ui.Rect{X: sel.X - 2, Y: sel.Y - 2, W: sel.W + 4, H: sel.H + 4}
 	pt.Stroke(ui.Rect{X: outR.X - 1.5, Y: outR.Y - 1.5, W: outR.W + 3, H: outR.H + 3}, frameCol.Alpha(0.24), 4, 3)
 	pt.Stroke(outR, frameCol, 2, 2.0)
 
-	const arm float32 = 16
-	const cr float32 = 5
 	bx0, by0 := outR.X-1, outR.Y-1
 	bx1, by1 := outR.X+outR.W+1, outR.Y+outR.H+1
-	drawRoundedBrackets := func(strokeW float32, col ui.Color) {
-		drawCorner := func(x0, y0, dx, dy float32) {
-			var path ui.Path
-			path.MoveTo(x0+dx*arm, y0)
-			path.LineTo(x0+dx*cr, y0)
-			path.QuadTo(x0, y0, x0, y0+dy*cr)
-			path.LineTo(x0, y0+dy*arm)
-			pt.StrokePath(&path, strokeW, col)
-		}
-		drawCorner(bx0, by0, 1, 1)
-		drawCorner(bx1, by0, -1, 1)
-		drawCorner(bx0, by1, 1, -1)
-		drawCorner(bx1, by1, -1, -1)
-	}
-	drawRoundedBrackets(4.4, ui.RGBA(0, 0, 0, 0.40))
-	drawRoundedBrackets(2.4, ui.Hex("#FFFFFF").Alpha(0.96))
+	drawCornerBrackets(pt, bx0, by0, bx1, by1, 16, 5, 4.4, ui.RGBA(0, 0, 0, 0.40))
+	drawCornerBrackets(pt, bx0, by0, bx1, by1, 16, 5, 2.4, ui.Hex("#FFFFFF").Alpha(0.96))
 }
 
 func (s *scrollSession) renderPreviewCard(c *ui.Context, rect ui.Rect, stW, stH int, state scrollStateKind, scrollFrac float32) {
@@ -1357,23 +1291,6 @@ func scrollStatusInfo(st scrollStateKind) (label string, dot ui.Color) {
 	default:
 		return "滚动以拼接", ui.Hex("#5B95FF")
 	}
-}
-
-func clampIntScroll(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
-}
-
-func absIntScroll(v int) int {
-	if v < 0 {
-		return -v
-	}
-	return v
 }
 
 // TestScrollHandle exposes scrolling capture overlay state for headless UI click & render tests.

@@ -459,21 +459,7 @@ func drawHomeOpticalReticle(pt *ui.Painter, r ui.Rect, dark bool) {
 	fh := min(r.H-140, float32(420))
 	fx0, fy0 := cx-fw*0.5, cy-fh*0.5
 	fx1, fy1 := cx+fw*0.5, cy+fh*0.5
-	const arm float32 = 20
-	const cr float32 = 3
-
-	drawCorner := func(x0, y0, dx, dy float32) {
-		var path ui.Path
-		path.MoveTo(x0+dx*arm, y0)
-		path.LineTo(x0+dx*cr, y0)
-		path.QuadTo(x0, y0, x0, y0+dy*cr)
-		path.LineTo(x0, y0+dy*arm)
-		pt.StrokePath(&path, 1.35, bracketCol)
-	}
-	drawCorner(fx0, fy0, 1, 1)
-	drawCorner(fx1, fy0, -1, 1)
-	drawCorner(fx0, fy1, 1, -1)
-	drawCorner(fx1, fy1, -1, -1)
+	drawCornerBrackets(pt, fx0, fy0, fx1, fy1, 20, 3, 1.35, bracketCol)
 
 	// Calibrated rangefinder vernier millimeter scale along cardinal points
 	for _, s := range []float32{-36, -24, -12, 12, 24, 36} {

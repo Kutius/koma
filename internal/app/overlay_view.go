@@ -879,19 +879,8 @@ func (p *overlayPane) view(c *ui.Context) {
 				if !p.hasSelection && hasSnapTarget && selRect.W >= 36 && selRect.H >= 36 {
 					arm := min(float32(16), min(selRect.W, selRect.H)*0.22)
 					cr := min(max(boxRadius, 3), arm*0.55)
-					drawBracket := func(x0, y0, dx, dy float32) {
-						var path ui.Path
-						path.MoveTo(x0+dx*arm, y0)
-						path.LineTo(x0+dx*cr, y0)
-						path.QuadTo(x0, y0, x0, y0+dy*cr)
-						path.LineTo(x0, y0+dy*arm)
-						pt.StrokePath(&path, 4.2, glasswork.KindDark.Inks().Accent.Alpha(0.38))
-						pt.StrokePath(&path, 2.2, ui.Hex("#FFFFFF").Alpha(0.98))
-					}
-					drawBracket(bx0, by0, 1, 1)
-					drawBracket(bx1, by0, -1, 1)
-					drawBracket(bx0, by1, 1, -1)
-					drawBracket(bx1, by1, -1, -1)
+					drawCornerBrackets(pt, bx0, by0, bx1, by1, arm, cr, 4.2, glasswork.KindDark.Inks().Accent.Alpha(0.38))
+					drawCornerBrackets(pt, bx0, by0, bx1, by1, arm, cr, 2.2, ui.Hex("#FFFFFF").Alpha(0.98))
 				}
 
 				if p.hasSelection && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Dragging {
