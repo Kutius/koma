@@ -116,6 +116,7 @@ type App struct {
 
 	// Optional test hooks (nil in production)
 	clipboardWriteHook func(string)
+	clipboardImageHook func([]byte)
 
 	// Global hotkey accelerators ("" means disabled) and in-app action shortcuts
 	hotkeys        map[HotkeyAction]string

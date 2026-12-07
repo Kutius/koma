@@ -138,10 +138,22 @@ type overlayPane struct {
 
 	// Color picker format cycled via Shift before selection (0=HEX, 1=RGB, 2=HSL)
 	colorFmt      int
+	rootHandle    ui.Handle
 	surfaceHandle ui.Handle
 	hadSnapTarget bool
 	lastViewW     float32
 	lastViewH     float32
+
+	// Release-gated exit state: defer window destruction until the paired mouse/key
+	// release arrives so WM_RBUTTONUP (WM_CONTEXTMENU), WM_LBUTTONUP, and WM_KEYUP
+	// never leak through to the underlying desktop or application window.
+	pendingRightExit      bool
+	pendingDblClickCopy   bool
+	lastKeyDown           ui.Key
+	lastKeyCode           ui.KeyCode
+	pendingKeyCloseKey    ui.Key
+	pendingKeyCloseCode   ui.KeyCode
+	pendingKeyCloseAction func()
 
 	// In-place QQ-style annotation state (monitor physical pixels)
 	activeTool canvas.Tool
@@ -486,8 +498,56 @@ func (p *overlayPane) releaseBuffers() {
 	p.annotations = nil
 	p.undoStack = nil
 	p.redoStack = nil
+	p.pendingRightExit = false
+	p.pendingDblClickCopy = false
+	p.pendingKeyCloseKey = 0
+	p.pendingKeyCloseCode = 0
+	p.pendingKeyCloseAction = nil
 	p.clearRedactCache()
 	p.resetQRState()
+}
+
+func (p *overlayPane) armKeyClose(c *ui.Context, fallbackKey ui.Key, fn func()) {
+	if fn == nil {
+		return
+	}
+	// Only defer until InputKeyUp when an element inside root holds focus so
+	// root.ObserveInput is guaranteed to receive the matching release event.
+	if !p.rootHandle.FocusWithin(c) {
+		fn()
+		return
+	}
+	key := p.lastKeyDown
+	if key == 0 {
+		key = fallbackKey
+	}
+	if key == 0 && p.lastKeyCode == 0 {
+		fn()
+		return
+	}
+	p.pendingKeyCloseKey = key
+	p.pendingKeyCloseCode = p.lastKeyCode
+	p.pendingKeyCloseAction = fn
+}
+
+func (p *overlayPane) matchesPendingKeyClose(ev ui.InputEvent) bool {
+	if p.pendingKeyCloseAction == nil {
+		return false
+	}
+	if p.pendingKeyCloseKey != 0 && ev.Key == p.pendingKeyCloseKey {
+		return true
+	}
+	return p.pendingKeyCloseCode != 0 && ev.Code == p.pendingKeyCloseCode
+}
+
+func (p *overlayPane) flushPendingKeyClose() {
+	fn := p.pendingKeyCloseAction
+	p.pendingKeyCloseAction = nil
+	p.pendingKeyCloseKey = 0
+	p.pendingKeyCloseCode = 0
+	if fn != nil {
+		fn()
+	}
 }
 
 func (p *overlayPane) clearRedactCache() {
@@ -604,7 +664,7 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 			active.seedInitialCursorFromScreen(cur, physPt, hasPhys)
 		}
 
-		openPane := func(p *overlayPane) {
+		openPane := func(p *overlayPane, inactive bool) {
 			w := mygo.NewWindow(mygo.WindowOptions{
 				Title:         "Koma Capture",
 				X:             p.display.Bounds.X,
@@ -617,25 +677,32 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 				DisableShadow: true,
 				DisableResize: true,
 				DisableMove:   true,
+				Hidden:        inactive,
 				Content:       ui.View(p.view),
 			})
 			p.win = w
+			if inactive {
+				w.ShowInactive()
+			}
+			w.OnBlur(func() {
+				p.flushPendingKeyClose()
+			})
 			w.OnClosed(func() {
 				session.closeAll()
 			})
 		}
 
 		if active != nil {
-			openPane(active)
-			if active.win != nil {
-				active.win.Focus()
-			}
+			openPane(active, false)
 		}
 		for _, pane := range session.panes {
 			if pane == active {
 				continue
 			}
-			openPane(pane)
+			openPane(pane, true)
+		}
+		if active != nil && active.win != nil {
+			active.win.Focus()
 		}
 	}()
 }
@@ -1244,7 +1311,7 @@ func (p *overlayPane) commitCopy(viewW, viewH float32) {
 	p.session.closeAll()
 	pngBytes, err := canvas.EncodePNG(finalImg)
 	if err == nil {
-		_ = mygo.Clipboard.WriteImage(pngBytes)
+		_ = app.writeClipboardImage(pngBytes)
 	}
 	app.AddHistoryEntryWithPNG(finalImg, pngBytes, "快捷截图")
 	app.NotifyToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", finalImg.Bounds().Dx(), finalImg.Bounds().Dy()))

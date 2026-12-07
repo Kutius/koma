@@ -146,179 +146,219 @@ func (p *overlayPane) view(c *ui.Context) {
 
 	otherHasSelection := p.session != nil && p.session.otherSelectionPane(p) != nil
 
-	// Keyboard shortcuts (instant, zero animation delay)
-	if c.Shortcut(0, ui.KeyEscape) {
-		if p.textEditing {
-			p.cancelTextEdit()
-			return
-		}
-		if p.liveOCR.Active {
-			p.exitLiveOCR()
-			return
-		}
-		p.session.closeAll()
-		return
-	}
-	if !p.hasSelection && !otherHasSelection {
-		if c.Shortcut(0, ui.KeySpace) {
-			p.snapEnabled = !p.snapEnabled
-			if !p.snapEnabled {
-				p.hoveredWinIdx = -1
-				p.snapStack = nil
-				p.snapLevel = 0
-				p.snapPinned = false
-				p.snapWantInner = false
-				p.hadSnapTarget = false
-			} else if p.mouseInside {
-				p.refreshSnapStack(p.mouseX, p.mouseY, viewW, viewH)
+	// Keyboard shortcuts (instant, zero animation delay).
+	// Shortcuts that dismiss the overlay defer closing until the paired InputKeyUp
+	// arrives so WM_KEYUP (and held key-repeat WM_KEYDOWN) never leak through to
+	// the underlying window.
+	if p.pendingKeyCloseAction == nil {
+		if c.Shortcut(0, ui.KeyEscape) {
+			if p.textEditing {
+				p.cancelTextEdit()
+				return
 			}
-			p.session.syncPreSelectionPrefs(p)
-		}
-		if c.Shortcut(ui.Shift, ui.KeyTab) {
-			p.stepSnapHierarchy(1, false, viewW, viewH)
-		} else if c.Shortcut(0, ui.KeyTab) {
-			if !p.stepSnapHierarchy(-1, true, viewW, viewH) {
-				p.colorFmt = (p.colorFmt + 1) % 3
+			if p.liveOCR.Active {
+				p.exitLiveOCR()
+				return
+			}
+			p.armKeyClose(c, ui.KeyEscape, func() {
+				p.session.closeAll()
+			})
+			if p.session.isClosed() {
+				return
+			}
+		} else if !p.hasSelection && !otherHasSelection {
+			if c.Shortcut(0, ui.KeySpace) {
+				p.snapEnabled = !p.snapEnabled
+				if !p.snapEnabled {
+					p.hoveredWinIdx = -1
+					p.snapStack = nil
+					p.snapLevel = 0
+					p.snapPinned = false
+					p.snapWantInner = false
+					p.hadSnapTarget = false
+				} else if p.mouseInside {
+					p.refreshSnapStack(p.mouseX, p.mouseY, viewW, viewH)
+				}
 				p.session.syncPreSelectionPrefs(p)
 			}
-		}
-		if c.Shortcut(0, ui.KeyM) {
-			p.rulerMode = !p.rulerMode
-			p.lastMeasurePxX = -1
-			p.lastMeasure = winapi.MeasureResult{}
-			p.session.syncPreSelectionPrefs(p)
-		}
-		if c.Shortcut(0, ui.KeyC) {
-			target := p
-			if !target.mouseInside && p.session != nil && p.session.hoverPane != nil && p.session.hoverPane.mouseInside {
-				target = p.session.hoverPane
-			}
-			if target.mouseInside && target.capture.Image != nil {
-				tw, th := target.lastViewW, target.lastViewH
-				if tw <= 0 || th <= 0 {
-					tw, th = viewW, viewH
-				}
-				px, py := target.dipToPx(target.mouseX, target.mouseY, tw, th)
-				if r, g, b, ok := winapi.ColorAt(target.capture.Image, px, py); ok {
-					colStr := FormatPickedColor(r, g, b, target.colorFmt)
-					mygo.Clipboard.WriteText(colStr)
-					p.session.app.NotifyToast("已复制色号 " + colStr)
-					p.session.closeAll()
-					return
+			if c.Shortcut(ui.Shift, ui.KeyTab) {
+				p.stepSnapHierarchy(1, false, viewW, viewH)
+			} else if c.Shortcut(0, ui.KeyTab) {
+				if !p.stepSnapHierarchy(-1, true, viewW, viewH) {
+					p.colorFmt = (p.colorFmt + 1) % 3
+					p.session.syncPreSelectionPrefs(p)
 				}
 			}
-		}
-	} else if p.hasSelection {
-		app := p.sessionApp()
-		if !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionOCR) {
-			p.liveOCRSkipAutoCopy = false
-			p.toggleLiveOCR(viewW, viewH)
-			return
-		}
-		if p.liveOCR.Active && !c.FocusTakesText() {
-			if c.Shortcut(ui.Ctrl, ui.KeyA) && !p.liveOCR.Loading {
+			if c.Shortcut(0, ui.KeyM) {
+				p.rulerMode = !p.rulerMode
+				p.lastMeasurePxX = -1
+				p.lastMeasure = winapi.MeasureResult{}
+				p.session.syncPreSelectionPrefs(p)
+			}
+			if c.Shortcut(0, ui.KeyC) {
+				target := p
+				if !target.mouseInside && p.session != nil && p.session.hoverPane != nil && p.session.hoverPane.mouseInside {
+					target = p.session.hoverPane
+				}
+				if target.mouseInside && target.capture.Image != nil {
+					tw, th := target.lastViewW, target.lastViewH
+					if tw <= 0 || th <= 0 {
+						tw, th = viewW, viewH
+					}
+					px, py := target.dipToPx(target.mouseX, target.mouseY, tw, th)
+					if r, g, b, ok := winapi.ColorAt(target.capture.Image, px, py); ok {
+						colStr := FormatPickedColor(r, g, b, target.colorFmt)
+						app := p.sessionApp()
+						p.armKeyClose(c, ui.KeyC, func() {
+							if app != nil {
+								app.writeClipboardText(colStr)
+								app.NotifyToast("已复制色号 " + colStr)
+							} else {
+								mygo.Clipboard.WriteText(colStr)
+							}
+							p.session.closeAll()
+						})
+						if p.session.isClosed() {
+							return
+						}
+					}
+				}
+			}
+		} else if p.hasSelection {
+			app := p.sessionApp()
+			switch {
+			case !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionOCR):
+				p.liveOCRSkipAutoCopy = false
+				p.toggleLiveOCR(viewW, viewH)
+				return
+			case p.liveOCR.Active && !c.FocusTakesText() && c.Shortcut(ui.Ctrl, ui.KeyA) && !p.liveOCR.Loading:
 				p.liveOCR.SelectAll()
 				return
-			}
-			if (c.Shortcut(0, ui.KeyEnter) || c.Shortcut(ui.Ctrl, ui.KeyC)) && !p.liveOCR.Loading && p.liveOCR.HasText() {
-				p.copyLiveOCRText(true)
-				return
-			}
-		}
-		if c.Shortcut(0, ui.KeyEnter) && !c.FocusTakesText() {
-			p.commitCopy(viewW, viewH)
-			return
-		}
-		if c.Shortcut(ui.Ctrl, ui.KeyC) && !c.FocusTakesText() {
-			p.commitCopy(viewW, viewH)
-			return
-		}
-		if c.Shortcut(ui.Ctrl, ui.KeyS) {
-			p.commitSave(viewW, viewH)
-			return
-		}
-		if !c.FocusTakesText() && (app.MatchLocalShortcut(c, LocalActionPin) || (app.LocalShortcut(LocalActionPin) == DefaultLocalPin && c.Shortcut(ui.Ctrl, ui.KeyP))) {
-			p.commitPin(viewW, viewH)
-			return
-		}
-		if p.capture.HDR != nil && c.Shortcut(ui.Shift, ui.KeyS) && !c.FocusTakesText() {
-			p.commitSaveHDR(viewW, viewH)
-			return
-		}
-		if !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionEditStudio) {
-			p.commitEdit(viewW, viewH)
-			return
-		}
-		if !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionLongCapture) {
-			p.commitLongCapture(viewW, viewH)
-			return
-		}
-		if c.Shortcut(ui.Ctrl, ui.KeyZ) && !c.FocusTakesText() {
-			p.undo()
-		}
-		if (c.Shortcut(ui.Ctrl, ui.KeyY) || c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyZ)) && !c.FocusTakesText() {
-			p.redo()
-		}
-		if !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionSmartRedact) {
-			p.triggerSmartRedact(viewW, viewH)
-		}
-		if !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionWindowStyle) {
-			p.cycleCleanWindowMode()
-		}
-		if !c.FocusTakesText() {
-			if (c.Shortcut(0, ui.KeyDelete) || c.Shortcut(0, ui.KeyBackspace)) && p.selectedAnn() != nil {
-				p.deleteAnnotationAt(p.selectedIdx)
-			}
-
-			// Pixel-precise keyboard nudging for selected annotation or selection box
-			for _, d := range arrowNudgeDirs {
-				if c.Shortcut(0, d.key) {
-					if ann := p.selectedAnn(); ann != nil {
-						p.pushUndo()
-						ann.Translate(float32(d.dx), float32(d.dy))
-						p.effectDirty = true
-					} else {
-						p.nudgeSelection(d.dx, d.dy, false, false, viewW, viewH)
+			case p.liveOCR.Active && !c.FocusTakesText() && (c.Shortcut(0, ui.KeyEnter) || c.Shortcut(ui.Ctrl, ui.KeyC)) && !p.liveOCR.Loading && p.liveOCR.HasText():
+				p.armKeyClose(c, ui.KeyEnter, func() {
+					p.copyLiveOCRText(true)
+				})
+				if p.session.isClosed() {
+					return
+				}
+			case c.Shortcut(0, ui.KeyEnter) && !c.FocusTakesText():
+				p.armKeyClose(c, ui.KeyEnter, func() {
+					p.commitCopy(viewW, viewH)
+				})
+				if p.session.isClosed() {
+					return
+				}
+			case c.Shortcut(ui.Ctrl, ui.KeyC) && !c.FocusTakesText():
+				p.armKeyClose(c, ui.KeyC, func() {
+					p.commitCopy(viewW, viewH)
+				})
+				if p.session.isClosed() {
+					return
+				}
+			case c.Shortcut(ui.Ctrl, ui.KeyS):
+				p.armKeyClose(c, ui.KeyS, func() {
+					p.commitSave(viewW, viewH)
+				})
+				if p.session.isClosed() {
+					return
+				}
+			case !c.FocusTakesText() && (app.MatchLocalShortcut(c, LocalActionPin) || (app.LocalShortcut(LocalActionPin) == DefaultLocalPin && c.Shortcut(ui.Ctrl, ui.KeyP))):
+				p.armKeyClose(c, 0, func() {
+					p.commitPin(viewW, viewH)
+				})
+				if p.session.isClosed() {
+					return
+				}
+			case p.capture.HDR != nil && c.Shortcut(ui.Shift, ui.KeyS) && !c.FocusTakesText():
+				p.armKeyClose(c, ui.KeyS, func() {
+					p.commitSaveHDR(viewW, viewH)
+				})
+				if p.session.isClosed() {
+					return
+				}
+			case !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionEditStudio):
+				p.armKeyClose(c, 0, func() {
+					p.commitEdit(viewW, viewH)
+				})
+				if p.session.isClosed() {
+					return
+				}
+			case !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionLongCapture):
+				p.armKeyClose(c, 0, func() {
+					p.commitLongCapture(viewW, viewH)
+				})
+				if p.session.isClosed() {
+					return
+				}
+			default:
+				if c.Shortcut(ui.Ctrl, ui.KeyZ) && !c.FocusTakesText() {
+					p.undo()
+				}
+				if (c.Shortcut(ui.Ctrl, ui.KeyY) || c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyZ)) && !c.FocusTakesText() {
+					p.redo()
+				}
+				if !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionSmartRedact) {
+					p.triggerSmartRedact(viewW, viewH)
+				}
+				if !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionWindowStyle) {
+					p.cycleCleanWindowMode()
+				}
+				if !c.FocusTakesText() {
+					if (c.Shortcut(0, ui.KeyDelete) || c.Shortcut(0, ui.KeyBackspace)) && p.selectedAnn() != nil {
+						p.deleteAnnotationAt(p.selectedIdx)
 					}
-					break
-				}
-				if c.Shortcut(ui.Shift, d.key) {
-					if ann := p.selectedAnn(); ann != nil {
-						p.pushUndo()
-						ann.Translate(float32(d.dx*10), float32(d.dy*10))
-						p.effectDirty = true
-					} else {
-						p.nudgeSelection(d.dx, d.dy, true, false, viewW, viewH)
-					}
-					break
-				}
-				if c.Shortcut(ui.Alt, d.key) && p.selectedIdx < 0 {
-					p.nudgeSelection(d.dx, d.dy, false, true, viewW, viewH)
-					break
-				}
-			}
 
-			if c.Shortcut(0, ui.KeyBracketLeft) {
-				p.stepActiveSize(p.activeTool, -1)
-			}
-			if c.Shortcut(0, ui.KeyBracketRight) {
-				p.stepActiveSize(p.activeTool, 1)
-			}
-			if c.Shortcut(0, ui.KeyB) {
-				p.commitTextEdit()
-				p.exitLiveOCR()
-				if p.activeTool == canvas.ToolPixelate && p.mosaicStyle == canvas.MosaicBlur {
-					p.activeTool = canvas.ToolSelect
-				} else {
-					p.activeTool = canvas.ToolPixelate
-					p.mosaicStyle = canvas.MosaicBlur
-					p.selectedIdx = -1
-				}
-			}
-			for _, sk := range overlayToolKeys {
-				if c.Shortcut(0, sk.k) {
-					p.toggleTool(sk.t)
-					break
+					// Pixel-precise keyboard nudging for selected annotation or selection box
+					for _, d := range arrowNudgeDirs {
+						if c.Shortcut(0, d.key) {
+							if ann := p.selectedAnn(); ann != nil {
+								p.pushUndo()
+								ann.Translate(float32(d.dx), float32(d.dy))
+								p.effectDirty = true
+							} else {
+								p.nudgeSelection(d.dx, d.dy, false, false, viewW, viewH)
+							}
+							break
+						}
+						if c.Shortcut(ui.Shift, d.key) {
+							if ann := p.selectedAnn(); ann != nil {
+								p.pushUndo()
+								ann.Translate(float32(d.dx*10), float32(d.dy*10))
+								p.effectDirty = true
+							} else {
+								p.nudgeSelection(d.dx, d.dy, true, false, viewW, viewH)
+							}
+							break
+						}
+						if c.Shortcut(ui.Alt, d.key) && p.selectedIdx < 0 {
+							p.nudgeSelection(d.dx, d.dy, false, true, viewW, viewH)
+							break
+						}
+					}
+
+					if c.Shortcut(0, ui.KeyBracketLeft) {
+						p.stepActiveSize(p.activeTool, -1)
+					}
+					if c.Shortcut(0, ui.KeyBracketRight) {
+						p.stepActiveSize(p.activeTool, 1)
+					}
+					if c.Shortcut(0, ui.KeyB) {
+						p.commitTextEdit()
+						p.exitLiveOCR()
+						if p.activeTool == canvas.ToolPixelate && p.mosaicStyle == canvas.MosaicBlur {
+							p.activeTool = canvas.ToolSelect
+						} else {
+							p.activeTool = canvas.ToolPixelate
+							p.mosaicStyle = canvas.MosaicBlur
+							p.selectedIdx = -1
+						}
+					}
+					for _, sk := range overlayToolKeys {
+						if c.Shortcut(0, sk.k) {
+							p.toggleTool(sk.t)
+							break
+						}
+					}
 				}
 			}
 		}
@@ -382,13 +422,26 @@ func (p *overlayPane) view(c *ui.Context) {
 	// `surface` (which calls HandleInput) and `renderQQGlassToolbar` are SIBLINGS
 	// inside the root container! That way clicking ANY button on the QQ toolbar is
 	// never intercepted or reset by `surface.HandleInput` on pointer-down!
-	root := ui.Box(c.Key("overlay-root")).Fill()
+	root := ui.Box(c.Key("overlay-root")).Fill().Bind(&p.rootHandle)
+	root.ObserveInput(func(ev ui.InputEvent) {
+		switch ev.Kind {
+		case ui.InputKeyDown:
+			if p.pendingKeyCloseAction == nil && !ev.Repeat {
+				p.lastKeyDown = ev.Key
+				p.lastKeyCode = ev.Code
+			}
+		case ui.InputKeyUp:
+			if p.matchesPendingKeyClose(ev) {
+				p.flushPendingKeyClose()
+			}
+		}
+	})
 	if !root.Hovered() && !p.seededHover && p.mouseInside && p.dragMode == dragNone && !p.drawing && !p.movingAnn && !p.textEditing {
 		p.clearHoverState()
 	}
 	root.Children(func() {
 		surface := ui.Box(c.Key("overlay-surface")).Absolute().Fill().Focusable().Bind(&p.surfaceHandle).Cursor(cur)
-		if !p.hasSelection && !otherHasSelection && !p.textEditing && !p.surfaceHandle.Focused(c) {
+		if !p.textEditing && !p.rootHandle.FocusWithin(c) {
 			p.surfaceHandle.Focus(c)
 		}
 
@@ -420,6 +473,9 @@ func (p *overlayPane) view(c *ui.Context) {
 		p.hadSnapTarget = hasSnapTarget
 
 		surface.HandleInput(func(ev ui.InputEvent) bool {
+			if p.pendingKeyCloseAction != nil {
+				return ev.Kind != ui.InputPointerMove
+			}
 			switch ev.Kind {
 			case ui.InputScroll:
 				if !p.hasSelection && !otherHasSelection && p.dragMode == dragNone && p.snapEnabled {
@@ -549,6 +605,8 @@ func (p *overlayPane) view(c *ui.Context) {
 
 			case ui.InputPointerDown:
 				p.seededHover = false
+				p.pendingRightExit = false
+				p.pendingDblClickCopy = false
 				if ev.Button == 1 {
 					if p.textEditing {
 						p.cancelTextEdit()
@@ -565,7 +623,9 @@ func (p *overlayPane) view(c *ui.Context) {
 						p.session.activateHoverPane(p)
 						p.refreshHoverAfterRightClick(ev.X, ev.Y, viewW, viewH)
 					} else {
-						p.session.closeAll()
+						// Defer closing until InputPointerUp so this overlay holds mouse capture
+						// and swallows WM_RBUTTONUP (preventing the underlying window's context menu).
+						p.pendingRightExit = true
 					}
 					return true
 				}
@@ -669,7 +729,7 @@ func (p *overlayPane) view(c *ui.Context) {
 					}
 
 					if mode == dragMove && ev.Clicks >= 2 && p.activeTool == canvas.ToolSelect {
-						p.commitCopy(viewW, viewH)
+						p.pendingDblClickCopy = true
 						return true
 					}
 					if mode != dragNone && (p.activeTool == canvas.ToolSelect || mode != dragMove) {
@@ -691,8 +751,23 @@ func (p *overlayPane) view(c *ui.Context) {
 				return true
 
 			case ui.InputPointerUp:
+				if ev.Button == 1 {
+					shouldExit := p.pendingRightExit
+					p.pendingRightExit = false
+					if shouldExit && !ev.Canceled {
+						p.session.closeAll()
+					}
+					return true
+				}
 				if ev.Button != 0 {
 					return false
+				}
+				if p.pendingDblClickCopy {
+					p.pendingDblClickCopy = false
+					if !ev.Canceled {
+						p.commitCopy(viewW, viewH)
+					}
+					return true
 				}
 				if p.liveOCR.Active && p.liveOCR.Dragging {
 					x0, y0, x1, y1 := p.normSel()

@@ -584,6 +584,20 @@ func (a *App) writeClipboardText(txt string) {
 	mygo.Clipboard.WriteText(txt)
 }
 
+// writeClipboardImage writes PNG bytes to the OS clipboard (or test hook when configured).
+func (a *App) writeClipboardImage(pngBytes []byte) error {
+	if a != nil {
+		a.mu.Lock()
+		hook := a.clipboardImageHook
+		a.mu.Unlock()
+		if hook != nil {
+			hook(pngBytes)
+			return nil
+		}
+	}
+	return mygo.Clipboard.WriteImage(pngBytes)
+}
+
 // RedactKeywords returns the user-configured custom sensitive keywords string.
 func (a *App) RedactKeywords() string {
 	a.mu.Lock()

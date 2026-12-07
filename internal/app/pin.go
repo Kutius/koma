@@ -35,9 +35,11 @@ type PinWindow struct {
 	hidden         bool
 	viewW          float32
 	viewH          float32
-	hudText        string
-	hudUntil       time.Time
-	onContextMenu  func()
+	hudText         string
+	hudUntil        time.Time
+	onContextMenu   func()
+	rootHandle      ui.Handle
+	pendingEscClose bool
 }
 
 // OpenPin spawns a frameless, always-on-top floating screenshot card at (x, y) in DIPs.
@@ -98,6 +100,15 @@ func (a *App) OpenPinWithPNG(img *image.RGBA, pngBytes []byte, x, y int, scaleFa
 	a.pins = append(a.pins, pw)
 	a.mu.Unlock()
 	a.refreshTrayMenu()
+
+	w.OnBlur(func() {
+		if pw.pendingEscClose {
+			pw.pendingEscClose = false
+			if pw.win != nil {
+				pw.win.Close()
+			}
+		}
+	})
 
 	w.OnClosed(func() {
 		a.mu.Lock()
@@ -395,23 +406,39 @@ func (p *PinWindow) copyImage() {
 func (p *PinWindow) view(c *ui.Context) {
 	c.SetTheme(ui.DarkTheme())
 
-	if c.Shortcut(0, ui.KeyEscape) {
-		if p.win != nil {
-			p.win.Close()
+	if !p.pendingEscClose {
+		if c.Shortcut(0, ui.KeyEscape) {
+			if !p.rootHandle.FocusWithin(c) {
+				if p.win != nil {
+					p.win.Close()
+				}
+				return
+			}
+			p.pendingEscClose = true
 		}
-		return
-	}
-	if c.Shortcut(ui.Ctrl, ui.KeyC) {
-		p.copyImage()
-	}
-	if c.Shortcut(ui.Ctrl, ui.KeyS) {
-		p.saveImage()
-	}
-	if c.Shortcut(0, ui.Key0) || c.Shortcut(ui.Ctrl, ui.Key0) {
-		p.resetTransform()
+		if c.Shortcut(ui.Ctrl, ui.KeyC) {
+			p.copyImage()
+		}
+		if c.Shortcut(ui.Ctrl, ui.KeyS) {
+			p.saveImage()
+		}
+		if c.Shortcut(0, ui.Key0) || c.Shortcut(ui.Ctrl, ui.Key0) {
+			p.resetTransform()
+		}
 	}
 
-	outer := ui.Box(c).Fill()
+	outer := ui.Box(c.Key("pin-root")).Fill().Focusable().Bind(&p.rootHandle)
+	outer.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputKeyUp && ev.Key == ui.KeyEscape && p.pendingEscClose {
+			p.pendingEscClose = false
+			if p.win != nil {
+				p.win.Close()
+			}
+		}
+	})
+	if !p.rootHandle.FocusWithin(c) {
+		p.rootHandle.Focus(c)
+	}
 	hovered := outer.Hovered()
 	p.viewW, p.viewH = c.Size()
 
