@@ -7,16 +7,12 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 )
 
-// kageCommon provides shared SDF, optical grain, press-glow, and directional hairline border
-// helpers compiled into all three Liquid Glass shaders.
+// kageCommon provides shared SDF, optical grain, press-glow, and Glisse diagonal rim
+// lighting helpers compiled into all Liquid Glass shaders.
 const kageCommon = `
 func roundRect(p vec2, b vec2, r float) float {
 	q := abs(p) - b + vec2(r, r)
 	return length(max(q, vec2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r
-}
-
-func dim1(k float) float {
-	return pow(clamp(k, 0.0, 1.0), 1.0/2.2)
 }
 
 func glassGrain(p vec2) float {
@@ -42,26 +38,32 @@ func applyPressGlow(glass vec3, sz vec2, localDip vec2, pressPos vec2, pressAmt 
 	return mix(glass, vec3(1.0), clamp(pressAmt*whiteStrength*max(1.0-pd, 0.0), 0.0, maxWhite))
 }
 
-func applyDirBorder(glass vec3, dir vec2, dist float, bw float, aa float, devPx float, borderAlpha float, isDark float, seamFade float, sepAlpha float) vec3 {
-	if borderAlpha <= 0.001 || bw <= 0.0 {
+// applyGlisseRim applies Glisse / iOS 26.1 .glassEffect() edge lighting:
+// a 0.5px–0.75px neutral edge hairline beneath a crisp 1.25px diagonal specular rim
+// from upper-left (with a softer lower-right echo), fading cleanly to zero on the
+// unlit corners (TR / BL) and widening slightly around the lit corners (TL / BR).
+func applyGlisseRim(glass vec3, out vec2, depth float, pxDip float, rimShine float, edgeAlpha float, isDark float, seamFade float) vec3 {
+	if seamFade <= 0.001 {
 		return glass
 	}
-	bLine := smoothstep(-bw-aa, -bw+aa, dist)
-	cornerB := pow(clamp(abs(dir.x)*abs(dir.y)*2.0, 0.0, 1.0), 0.75)
-	tlB := pow(max(dot(dir, normalize(vec2(-0.70, -0.71))), 0.0), 2.2) * (0.22 + 0.56*cornerB)
-	brB := pow(max(dot(dir, normalize(vec2(0.70, 0.71))), 0.0), 2.6) * (0.16 + 0.44*cornerB)
-	up := clamp(-dir.y, 0.0, 1.0)
-	down := clamp(dir.y, 0.0, 1.0)
-	borderDir := 0.48 + up*0.38 + tlB*0.48 + brB*0.30 - down*0.16
-	bCol := vec3(1.0)
+	key := max(0.0, -(out.x+out.y))
+	fill := max(0.0, out.x+out.y) * 0.78
+	facing := max(key, fill)
+	rimW := 1.25 * sqrt(max(1.0, facing))
+	along := clamp(depth/rimW, 0.0, 1.0)
+	rimLight := 0.0
+	if along < 1.0 && rimShine > 0.001 {
+		rimLight = rimShine * pow(min(1.0, facing), 1.5) * (1.0 - pow(along, 1.5)) * seamFade
+	}
+	edgeW := max(0.55, pxDip*0.75)
+	edgeLine := 1.0 - smoothstep(edgeW-pxDip*0.5, edgeW+pxDip*0.5, depth)
+	edgeCol := vec3(0.0)
 	if isDark > 0.5 {
-		bCol = vec3(0.95, 0.97, 1.0)
+		edgeCol = vec3(1.0)
 	}
-	glass = mix(glass, bCol, clamp(bLine*borderAlpha*borderDir*seamFade, 0.0, 0.94))
-	if isDark < 0.5 {
-		outSep := smoothstep(-devPx*0.90-aa, -devPx*0.08, dist) * (0.45 + down*0.55)
-		glass = mix(glass, vec3(0.12, 0.14, 0.18), outSep*sepAlpha*seamFade)
-	}
+	edgeA := edgeAlpha * edgeLine * (1.0 - rimLight) * seamFade
+	glass = mix(glass, edgeCol, clamp(edgeA, 0.0, 1.0))
+	glass = mix(glass, vec3(1.0), clamp(rimLight, 0.0, 1.0))
 	return glass
 }
 `
@@ -69,7 +71,8 @@ func applyDirBorder(glass vec3, dir vec2, dist float, bw float, aa float, devPx 
 // Physical Liquid Glass GPU backdrop shader:
 //   - Mode 0 (PresetLens): thick-rim inward refraction with flat crystal center, tone grading,
 //     adaptive tint wash, 7-layer analytical inset catchlights/bevel, and hover/press glow.
-//   - Mode 1 (PresetCard): radial-pulling frosted pane with dispersion, thick-glass bevel, and 1px hairline.
+//   - Mode 1 (PresetCard): Glisse-inspired frosted panel with perimeter-only circular-bezel
+//     refraction, uniform neutral tint, subtle 0.5px edge, and restrained diagonal rim light.
 var liquidGlassShader = shader.MustCompile(`package main
 
 var Radius float
@@ -204,142 +207,57 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		return vec4(glass*maskDip, maskDip)
 	}
 
-	// Mode 1: PresetCard (frosted drawers, sheets, popovers)
-	refH := clamp(min(sz.x, sz.y), 24.0, 72.0)
-	unit := refH / 120.0
-	local := localDip / unit
-	halfU := hb / unit
-	rU := max(0.0, min(Radius/unit, min(halfU.x, halfU.y)-0.5))
-
-	dist := roundRect(local, halfU, rU)
-	devPxU := 1.0 / (unit * pixelScale())
-	aa := max(devPxU, 0.5)
-	mask := 1.0 - smoothstep(-aa, aa, dist)
+	// Mode 1: PresetCard (Glisse-inspired frosted sheets & drawers)
+	// Clean perimeter-only circular-bezel refraction, uniform frosted tint (no milky top dome
+	// wash, no mid-edge blobs, no bottom caustic stripe), and restrained iOS 26.1 diagonal rim.
+	radDip := clamp(Radius, 0.0, min(hb.x, hb.y))
+	distDip := roundRect(localDip, hb, radDip)
+	pxDip := 1.0 / max(pixelScale(), 0.5)
+	mask := clamp(0.5-distDip*pixelScale(), 0.0, 1.0)
 	if mask <= 0.001 {
 		return vec4(0.0)
 	}
 
-	bevel := 50.4
-	if rU < halfU.y*0.85 {
-		bevel = min(bevel, max(12.0, rU*1.2))
-	}
-	eps := 1.25
-	dir := normalize(vec2(
-		roundRect(local+vec2(eps, 0.0), halfU, rU)-dist,
-		roundRect(local+vec2(0.0, eps), halfU, rU)-dist,
-	) + vec2(1e-5, 1e-5))
+	eDip := 0.5
+	gradDip := vec2(
+		roundRect(localDip+vec2(eDip, 0.0), hb, radDip)-roundRect(localDip-vec2(eDip, 0.0), hb, radDip),
+		roundRect(localDip+vec2(0.0, eDip), hb, radDip)-roundRect(localDip-vec2(0.0, eDip), hb, radDip),
+	)
+	out := gradDip / max(length(gradDip), 1e-5)
 
-	invBevel := 1.0 / max(bevel, 1.0)
-	u := clamp(-dist*invBevel, 0.0, 1.0)
-	omt := 1.0 - pow(u, 1.0/1.4)
-	h := sqrt(max(0.0, 1.0-omt*omt))
-	depth := clamp(1.0-h, 0.0, 1.0)
-	dhdd := 0.0
-	if u > 0.0002 && u < 0.999 {
-		dhdd = -(omt / max(h, 0.08)) * (1.0 / 1.4) * pow(u, (1.0/1.4)-1.0) * invBevel
-	}
-	normal := normalize(vec3(-dir.x*dhdd*42.0, -dir.y*dhdd*42.0, 1.0))
+	depth := max(0.0, -distDip)
+	bevel := clamp(min(EdgeBand, min(sz.x, sz.y)*0.30), 6.0, 36.0)
+	x := clamp(depth/bevel, 0.0, 1.0)
+	pull := Refract * bevel * (1.0 - sqrt(max(0.0, (2.0-x)*x)))
+	bend := -out * pull
 
-	edge := 1.0 - smoothstep(0.0, bevel*EdgeBand, -dist)
-	nx, ny, ly := local.x/max(halfU.x, 1.0), local.y/max(halfU.y, 1.0), local.y
-
-	minHalf := min(halfU.x, halfU.y)
-	ratio := clamp(1.0-abs(dist)/max(minHalf*1.35, 1.0), 0.0, 1.0)
-	kRad := pow(ratio, BendCurve) * smoothstep(1.5/unit, -0.5/unit, dist)
-	radDir := -local / max(length(local), 0.001)
-	totalBend := radDir*kRad*(min(sz.x, sz.y)*0.085) - dir*(Refract*pow(edge, 1.75)*unit*0.55)
-	glass := sampleDispersed(pos, totalBend, Dispersion*0.35*step(0.01, edge))
-
+	glass := sampleDispersed(pos, bend, Dispersion*step(0.01, pull))
 	if Saturation != 1.0 {
 		luma := dot(glass, vec3(0.2126, 0.7152, 0.0722))
 		glass = max(mix(vec3(luma), glass, Saturation), vec3(0.0))
 	}
-	vF := clamp(0.5+0.5*ny, 0.0, 1.0)
-	bodyTint := mix(min(TintColor.rgb+vec3(0.02), vec3(1.0)), TintColor.rgb*0.97, vF)
+	glass = mix(glass, TintColor.rgb, Frost)
 	if IsDark > 0.5 {
-		bodyTint = mix(TintColor.rgb+vec3(0.036, 0.040, 0.048), TintColor.rgb*0.84, vF)
-	}
-	glass = mix(glass, bodyTint, Frost*(1.0-edge*0.24))
-
-	slabRim := exp(-pow((dist+devPxU*4.0)/max(devPxU*3.4, 2.0), 2.0)) * smoothstep(0.0, devPxU*1.2, -dist)
-	bevelCatch := 0.40 + clamp(-dir.y, 0.0, 1.0)*0.36 + pow(clamp(abs(dir.x)*abs(dir.y)*2.0, 0.0, 1.0), 0.75)*0.32
-	if IsDark > 0.5 {
-		glass += vec3(glassGrain(pos)*(1.1/255.0)) + vec3(0.056, 0.060, 0.068)*slabRim*bevelCatch
-	} else {
-		glass = mix(glass, vec3(1.0), clamp(slabRim*bevelCatch*0.22, 0.0, 0.30))
+		glass += vec3(glassGrain(pos) * (0.75 / 255.0))
 	}
 
-	if TopRefl > 0.001 {
-		topArc := (1.0 - smoothstep(-0.96, 0.14, ny)) * (1.0 - abs(nx)*0.18)
-		domeShoulder := smoothstep(-0.96, -0.48, ny) * (1.0 - smoothstep(-0.48, 0.16, ny))
-		if IsDark > 0.5 {
-			glass += vec3(0.95, 0.97, 1.0) * (topArc*0.24 + domeShoulder*0.16) * TopRefl
-		} else {
-			glass = mix(glass, vec3(1.0), clamp((topArc*0.54+domeShoulder*0.24)*TopRefl, 0.0, 0.44))
-		}
-	}
-
-	up, right, left, down := clamp(-dir.y, 0.0, 1.0), clamp(dir.x, 0.0, 1.0), clamp(-dir.x, 0.0, 1.0), clamp(dir.y, 0.0, 1.0)
-	if InnerStrength > 0.001 {
-		innerBand := smoothstep(bevel*-0.20, bevel*-0.024, dist)
-		innerWeight := up*0.48 + left*0.45 + right*0.32 + down*0.28
-		if IsDark > 0.5 {
-			innerWeight = up*0.80 + left*0.55 + right*0.30 + down*0.20
-		}
-		glass *= dim1(1.0 - innerBand*innerWeight*InnerStrength*1.35)
-		glass *= dim1(1.0 - smoothstep(bevel*-0.73, bevel*-0.13, dist)*left*InnerStrength*1.05)
-		ringU := (dist + bevel*0.45) / max(bevel*0.26, 1.0)
-		glass *= dim1(1.0 - exp(-ringU*ringU)*(right*0.65+up*0.30+left*0.30+down*0.25)*InnerStrength*0.95)
-	}
-
-	if RimStrength > 0.001 {
-		fresnel := pow(clamp(1.0-normal.z, 0.0, 1.0), 3.6)
-		rimW := max(devPxU*1.02, 0.85)
-		rimLine := 1.0 - smoothstep(0.0, rimW*1.52, abs(dist+rimW*1.15))
-		fall := exp(-(ly / 30.0) * (ly / 30.0))
-		cornerCurv := pow(clamp(abs(dir.x)*abs(dir.y)*2.0, 0.0, 1.0), 0.72)
-		tlSpec := pow(max(dot(dir, normalize(vec2(-0.70, -0.71))), 0.0), 2.6) * (0.10 + 0.72*cornerCurv)
-		brSpec := pow(max(dot(dir, normalize(vec2(0.70, 0.71))), 0.0), 2.9) * (0.07 + 0.60*cornerCurv)
-		studio := 0.04 + right*right*fall*0.66 + left*left*fall*0.52 + down*down*0.12 + tlSpec*0.82 + brSpec*0.58 + smoothstep(0.46, 0.96, abs(nx))*0.12
-		cursorSpot := 0.0
-		if LightMix > 0.001 {
-			cDist := length(localDip-LightPos) / clamp(min(sz.x, sz.y)*1.75, 52.0, 120.0)
-			cursorSpot = exp(-cDist*cDist*1.6) * LightMix * 0.42
-		}
-		rimCol, rimScale, fresnelAmt := vec3(1.0), RimStrength, 0.14
-		if IsDark > 0.5 {
-			rimCol, rimScale, fresnelAmt = vec3(0.95, 0.975, 1.0), RimStrength*0.68, 0.11
-		}
-		glass += rimCol * (rimLine*(studio+cursorSpot)*rimScale*0.20 + fresnel*(0.32+right*0.30+cornerCurv*0.34)*fresnelAmt)
-	}
-
-	if Caustic > 0.001 {
-		causticTint := vec3(1.0)
-		if IsDark > 0.5 {
-			causticTint = vec3(0.92, 0.95, 1.0)
-		}
-		glass += causticTint * smoothstep(0.64, 0.98, depth) * down * Caustic
-	}
-
-	glass = applyPressGlow(glass, sz, localDip, PressPos, PressAmt, PressSpread, IsDark, 1.55, 0.26, 0.15, 0.55)
-	glass = applyDirBorder(glass, dir, dist, BorderWidth/unit, aa, devPxU, BorderAlpha, IsDark, 1.0, 0.055)
+	glass = applyPressGlow(glass, sz, localDip, PressPos, PressAmt, PressSpread, IsDark, 1.45, 0.20, 0.10, 0.45)
+	glass = applyGlisseRim(glass, out, depth, pxDip, RimStrength, BorderAlpha, IsDark, 1.0)
 	glass = clamp(glass, vec3(0.0), vec3(1.0))
 	return vec4(glass*mask, mask)
 }
 `)
 
-// zeroBackdropGlassShader renders tinted CTAs & nested pills inline (zero D3D11 backdrop copy/blur).
+// zeroBackdropGlassShader renders Glisse-style filled CTAs & floating pills inline
+// (zero D3D11 backdrop copy/blur): clean uniform or softly graded body, restrained
+// iOS 26.1 diagonal specular rim, subtle hover glint, and tactile press glow.
 var zeroBackdropGlassShader = shader.MustCompile(`package main
 
 var Radius float
 var IsDark float
 var BaseAlpha float
 var RimStrength float
-var InnerStrength float
-var TopRefl float
-var Caustic float
 var BorderAlpha float
-var BorderWidth float
 var TintColor vec4
 var LightPos vec2
 var LightMix float
@@ -352,44 +270,21 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	hb := sz * 0.5
 	localDip := pos - hb
 
-	refH := clamp(min(sz.x, sz.y), 24.0, 72.0)
-	unit := refH / 120.0
-	local := localDip / unit
-	halfU := hb / unit
-	rU := max(0.0, min(Radius/unit, min(halfU.x, halfU.y)-0.5))
-
-	dist := roundRect(local, halfU, rU)
-	devPxU := 1.0 / (unit * pixelScale())
-	aa := max(devPxU, 0.5)
-	mask := 1.0 - smoothstep(-aa, aa, dist)
+	radDip := clamp(Radius, 0.0, min(hb.x, hb.y))
+	distDip := roundRect(localDip, hb, radDip)
+	pxDip := 1.0 / max(pixelScale(), 0.5)
+	mask := clamp(0.5-distDip*pixelScale(), 0.0, 1.0)
 	if mask <= 0.001 {
 		return vec4(0.0)
 	}
 
-	bevel := 50.4
-	if rU < halfU.y*0.85 {
-		bevel = min(bevel, max(12.0, rU*1.2))
-	}
-	eps := 1.25
-	dir := normalize(vec2(
-		roundRect(local+vec2(eps, 0.0), halfU, rU)-dist,
-		roundRect(local+vec2(0.0, eps), halfU, rU)-dist,
-	) + vec2(1e-5, 1e-5))
-
-	invBevel := 1.0 / max(bevel, 1.0)
-	u := clamp(-dist*invBevel, 0.0, 1.0)
-	omt := 1.0 - pow(u, 1.0/1.4)
-	h := sqrt(max(0.0, 1.0-omt*omt))
-	depth := clamp(1.0-h, 0.0, 1.0)
-	dhdd := 0.0
-	if u > 0.0002 && u < 0.999 {
-		dhdd = -(omt / max(h, 0.08)) * (1.0 / 1.4) * pow(u, (1.0/1.4)-1.0) * invBevel
-	}
-	normal := normalize(vec3(-dir.x*dhdd*42.0, -dir.y*dhdd*42.0, 1.0))
-
-	edge := 1.0 - smoothstep(0.0, bevel*0.35, -dist)
-	nx, ny, ly := local.x/max(halfU.x, 1.0), local.y/max(halfU.y, 1.0), local.y
-	alpha := BaseAlpha * (1.0 - edge*0.12)
+	eDip := 0.5
+	gradDip := vec2(
+		roundRect(localDip+vec2(eDip, 0.0), hb, radDip)-roundRect(localDip-vec2(eDip, 0.0), hb, radDip),
+		roundRect(localDip+vec2(0.0, eDip), hb, radDip)-roundRect(localDip-vec2(0.0, eDip), hb, radDip),
+	)
+	out := gradDip / max(length(gradDip), 1e-5)
+	depth := max(0.0, -distDip)
 
 	tintChroma := max(max(TintColor.r, TintColor.g), TintColor.b) - min(min(TintColor.r, TintColor.g), TintColor.b)
 	tintLuma := dot(TintColor.rgb, vec3(0.2126, 0.7152, 0.0722))
@@ -397,120 +292,63 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	isCeramicCTA := !isTintedCTA && tintLuma > 0.78 && BorderAlpha < 0.01
 	isObsidianCTA := !isTintedCTA && tintLuma < 0.20 && BorderAlpha < 0.01
 
-	vGrad := clamp(0.5+0.5*ny, 0.0, 1.0)
+	vGrad := clamp(0.5+0.5*(localDip.y/max(hb.y, 1.0)), 0.0, 1.0)
 	var glass vec3
+	rimShine := RimStrength
+	edgeA := BorderAlpha
+	edgeDark := IsDark
 	if isTintedCTA {
-		glass = mix(mix(TintColor.rgb, vec3(1.0), 0.12), TintColor.rgb*0.86, vGrad)
+		glass = mix(mix(TintColor.rgb, vec3(1.0), 0.05), TintColor.rgb*0.92, vGrad)
+		rimShine = 0.22
+		edgeA = 0.0
 	} else if isCeramicCTA {
-		glass = mix(min(TintColor.rgb+vec3(0.045, 0.045, 0.040), vec3(1.0)), TintColor.rgb*0.935, vGrad)
+		glass = mix(min(TintColor.rgb+vec3(0.025, 0.025, 0.022), vec3(1.0)), TintColor.rgb*0.955, vGrad)
+		rimShine = 0.20
+		edgeA = 0.08
+		edgeDark = 0.0
 	} else if isObsidianCTA {
-		glass = mix(TintColor.rgb+vec3(0.075, 0.075, 0.082), TintColor.rgb*0.76, vGrad)
-	} else if IsDark > 0.5 {
-		glass = mix(TintColor.rgb+vec3(0.036, 0.040, 0.048), TintColor.rgb*0.78, vGrad)
+		glass = mix(TintColor.rgb+vec3(0.026, 0.026, 0.030), TintColor.rgb*0.92, vGrad)
+		rimShine = 0.15
+		edgeA = 0.0
 	} else {
-		glass = mix(min(TintColor.rgb+vec3(0.025), vec3(1.0)), TintColor.rgb*0.955, vGrad)
-	}
-
-	if TopRefl > 0.001 {
-		topArc := (1.0 - smoothstep(-0.94, 0.10, ny)) * (1.0 - abs(nx)*0.20)
-		domeShoulder := smoothstep(-0.94, -0.45, ny) * (1.0 - smoothstep(-0.45, 0.14, ny))
-		if isCeramicCTA {
-			glass = mix(glass, vec3(1.0), clamp(topArc*TopRefl*0.55, 0.0, 0.26))
-		} else if isObsidianCTA {
-			glass += vec3(0.95, 0.97, 1.0) * (topArc*0.18 + domeShoulder*0.10) * TopRefl
-		} else if isTintedCTA {
-			glass = mix(glass, vec3(1.0), clamp((topArc*0.32+domeShoulder*0.14)*TopRefl, 0.0, 0.18))
-		} else if IsDark > 0.5 {
-			glass += vec3(0.94, 0.97, 1.0) * (topArc*0.24 + domeShoulder*0.16) * TopRefl
-		} else {
-			glass = mix(glass, vec3(1.0), clamp((topArc*0.50+domeShoulder*0.22)*TopRefl, 0.0, 0.34))
+		glass = TintColor.rgb
+		if IsDark > 0.5 {
+			glass += vec3(glassGrain(pos) * (0.75 / 255.0))
 		}
 	}
 
-	up, right, left, down := clamp(-dir.y, 0.0, 1.0), clamp(dir.x, 0.0, 1.0), clamp(-dir.x, 0.0, 1.0), clamp(dir.y, 0.0, 1.0)
-	if InnerStrength > 0.001 {
-		innerBand := smoothstep(bevel*-0.19, bevel*-0.024, dist)
-		glass *= dim1(1.0 - innerBand*(up*0.35+left*0.42+right*0.28+down*0.24)*InnerStrength*0.95)
-		glass *= dim1(1.0 - smoothstep(bevel*-0.73, bevel*-0.13, dist)*left*InnerStrength*0.72)
+	if LightMix > 0.001 {
+		rimBand := 1.0 - smoothstep(0.0, 1.6, depth)
+		cReach := clamp(min(sz.x, sz.y)*1.75, 48.0, 120.0)
+		cDist := length(localDip-LightPos) / cReach
+		glintA := 0.18
+		if isObsidianCTA || (IsDark > 0.5 && !isTintedCTA && !isCeramicCTA) {
+			glintA = 0.14
+		}
+		glass = mix(glass, vec3(1.0), clamp(rimBand*exp(-cDist*cDist*1.8)*LightMix*glintA, 0.0, 0.30))
 	}
 
-	if RimStrength > 0.001 {
-		fresnel := pow(clamp(1.0-normal.z, 0.0, 1.0), 3.6)
-		rimW := max(devPxU*0.98, 0.82)
-		rimLine := 1.0 - smoothstep(0.0, rimW*1.38, abs(dist+rimW*1.20))
-		fall := exp(-(ly / 32.0) * (ly / 32.0))
-		cornerCurv := pow(clamp(abs(dir.x)*abs(dir.y)*2.0, 0.0, 1.0), 0.72)
-		tlSpec := pow(max(dot(dir, normalize(vec2(-0.70, -0.71))), 0.0), 2.6) * (0.10 + 0.68*cornerCurv)
-		brSpec := pow(max(dot(dir, normalize(vec2(0.70, 0.71))), 0.0), 2.9) * (0.07 + 0.56*cornerCurv)
-		studio := 0.04 + right*right*fall*0.64 + down*down*0.14 + left*left*fall*0.50 + tlSpec*0.76 + brSpec*0.54
-		if isTintedCTA {
-			studio += up * up * 0.24 * (1.0 - abs(nx)*0.30)
-		}
-		cursorSpot := 0.0
-		if LightMix > 0.001 {
-			cDist := length(localDip-LightPos) / clamp(min(sz.x, sz.y)*1.75, 52.0, 120.0)
-			cursorSpot = exp(-cDist*cDist*1.6) * LightMix * 0.38
-		}
-		rimScale := RimStrength
-		if IsDark > 0.5 && !isTintedCTA && !isObsidianCTA && !isCeramicCTA {
-			rimScale = RimStrength * 0.82
-		}
-		if isObsidianCTA {
-			rimScale = RimStrength * 0.56
-		}
-		if isCeramicCTA || (isTintedCTA && tintLuma > 0.48) {
-			outerHair := smoothstep(-devPxU*1.0-aa, -devPxU*0.12, dist)
-			glass = mix(glass, vec3(0.04, 0.09, 0.07), outerHair*0.15)
-		}
-		rimAdd := rimLine*(studio+cursorSpot)*rimScale + fresnel*(0.06+right*0.05+cornerCurv*0.07)
-		rimTint := vec3(1.0)
-		if IsDark > 0.5 && !isCeramicCTA {
-			rimTint = vec3(0.95, 0.97, 1.0)
-		}
-		glass += rimTint * rimAdd
-		alpha = clamp(alpha+rimAdd*0.48, 0.0, 1.0)
-	}
-
-	if Caustic > 0.001 {
-		causticCol := vec3(1.0)
-		if isTintedCTA {
-			causticCol = mix(TintColor.rgb, vec3(1.0), 0.45)
-		} else if IsDark > 0.5 {
-			causticCol = vec3(0.90, 0.94, 1.0)
-		}
-		glass += causticCol * smoothstep(0.64, 0.98, depth) * down * Caustic
-	}
-
-	glass = applyPressGlow(glass, sz, localDip, PressPos, PressAmt, PressSpread, IsDark, 1.55, 0.26, 0.14, 0.55)
-	if BorderAlpha > 0.001 && BorderWidth > 0.0 {
-		bwU := BorderWidth / unit
-		bLine := smoothstep(-bwU-aa, -bwU+aa, dist)
-		glass = applyDirBorder(glass, dir, dist, bwU, aa, devPxU, BorderAlpha, IsDark, 1.0, 0.06)
-		alpha = clamp(alpha+bLine*BorderAlpha*0.42, 0.0, 1.0)
-	}
-
+	glass = applyPressGlow(glass, sz, localDip, PressPos, PressAmt, PressSpread, IsDark, 1.45, 0.20, 0.12, 0.44)
+	glass = applyGlisseRim(glass, out, depth, pxDip, rimShine, edgeA, edgeDark, 1.0)
 	glass = clamp(glass, vec3(0.0), vec3(1.0))
-	a := clamp(alpha, 0.0, 1.0) * mask
+
+	a := clamp(BaseAlpha, 0.0, 1.0) * mask
 	return vec4(glass*a, a)
 }
 `)
 
 var (
-	uZRadius        = zeroBackdropGlassShader.Uniform("Radius")
-	uZIsDark        = zeroBackdropGlassShader.Uniform("IsDark")
-	uZBaseAlpha     = zeroBackdropGlassShader.Uniform("BaseAlpha")
-	uZRimStrength   = zeroBackdropGlassShader.Uniform("RimStrength")
-	uZInnerStrength = zeroBackdropGlassShader.Uniform("InnerStrength")
-	uZTopRefl       = zeroBackdropGlassShader.Uniform("TopRefl")
-	uZCaustic       = zeroBackdropGlassShader.Uniform("Caustic")
-	uZBorderAlpha   = zeroBackdropGlassShader.Uniform("BorderAlpha")
-	uZBorderWidth   = zeroBackdropGlassShader.Uniform("BorderWidth")
-	uZTintColor     = zeroBackdropGlassShader.Uniform("TintColor")
-	uZLightPos      = zeroBackdropGlassShader.Uniform("LightPos")
-	uZLightMix      = zeroBackdropGlassShader.Uniform("LightMix")
-	uZPressPos      = zeroBackdropGlassShader.Uniform("PressPos")
-	uZPressAmt      = zeroBackdropGlassShader.Uniform("PressAmt")
-	uZPressSpread   = zeroBackdropGlassShader.Uniform("PressSpread")
+	uZRadius      = zeroBackdropGlassShader.Uniform("Radius")
+	uZIsDark      = zeroBackdropGlassShader.Uniform("IsDark")
+	uZBaseAlpha   = zeroBackdropGlassShader.Uniform("BaseAlpha")
+	uZRimStrength = zeroBackdropGlassShader.Uniform("RimStrength")
+	uZBorderAlpha = zeroBackdropGlassShader.Uniform("BorderAlpha")
+	uZTintColor   = zeroBackdropGlassShader.Uniform("TintColor")
+	uZLightPos    = zeroBackdropGlassShader.Uniform("LightPos")
+	uZLightMix    = zeroBackdropGlassShader.Uniform("LightMix")
+	uZPressPos    = zeroBackdropGlassShader.Uniform("PressPos")
+	uZPressAmt    = zeroBackdropGlassShader.Uniform("PressAmt")
+	uZPressSpread = zeroBackdropGlassShader.Uniform("PressSpread")
 
 	zeroBackdropValuesPool = sync.Pool{New: func() any { return zeroBackdropGlassShader.NewValues() }}
 
@@ -603,7 +441,11 @@ func Dark() Surface {
 }
 
 func Card(kind Kind) Surface {
-	return Surface{Kind: kind, Preset: PresetCard, Density: 0.35, Keep: 1.0, Blur: 22.0, Shadow: true}
+	blur := float32(22.0)
+	if kind == KindDark {
+		blur = 24.0
+	}
+	return Surface{Kind: kind, Preset: PresetCard, Density: 0.35, Keep: 1.0, Blur: blur, Shadow: true}
 }
 
 func FromAdaptation(a Adaptation) Surface {
@@ -724,20 +566,20 @@ func (is interactiveSurface) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]
 func paintZeroBackdrop(p *ui.Painter, box ui.Rect, rad float32, is interactiveSurface) {
 	s := is.Surface
 	var zTint ui.Color
-	var zIsDark, zAlpha, zRim, zInner, zTopRefl, zCaustic, zBorderA, zBorderW float32
+	var zIsDark, zAlpha, zRim, zBorderA float32
 
 	if s.Preset == PresetTinted {
 		zTint = s.Tint
 		if zTint.A == 0 {
 			zTint = ui.Hex("#2667F5")
 		}
-		zIsDark, zAlpha, zRim, zInner, zTopRefl, zCaustic = 1.0, 0.94, 0.56, 0.075, 0.34, 0.13
+		zIsDark, zAlpha, zRim, zBorderA = 1.0, 0.96, 0.22, 0.0
 	} else if s.Kind == KindDark {
-		zIsDark, zTint = 1.0, ui.Hex("#1E1E22")
-		zAlpha, zRim, zInner, zTopRefl, zCaustic, zBorderA, zBorderW = 0.84, 0.46, 0.045, 0.20, 0.05, 0.22, 0.85
+		zIsDark, zTint = 1.0, ui.RGB(28, 28, 31)
+		zAlpha, zRim, zBorderA = 0.88, 0.13, 0.08
 	} else {
-		zIsDark, zTint = 0.0, ui.Hex("#FFFFFF")
-		zAlpha, zRim, zInner, zTopRefl, zCaustic, zBorderA, zBorderW = 0.84, 0.64, 0.03, 0.28, 0.04, 0.72, 0.85
+		zIsDark, zTint = 0.0, ui.RGB(250, 250, 252)
+		zAlpha, zRim, zBorderA = 0.88, 0.30, 0.08
 	}
 
 	if p.Preferences().ReduceTransparency {
@@ -754,21 +596,21 @@ func paintZeroBackdrop(p *ui.Painter, box ui.Rect, rad float32, is interactiveSu
 			luma := 0.2126*float32(zTint.R)/255.0 + 0.7152*float32(zTint.G)/255.0 + 0.0722*float32(zTint.B)/255.0
 			switch {
 			case luma > 0.75:
-				p.Shadow(box, rad, 0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.44))
-				p.Shadow(box, rad, 0, 1, 5, 0, ui.RGBA(255, 255, 255, 0.14))
-			case luma < 0.22:
-				p.Shadow(box, rad, 0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.22))
-				p.Shadow(box, rad, 0, 2, 5, 0, ui.RGBA(0, 0, 0, 0.14))
-			default:
-				p.Shadow(box, rad, 0, 4, 14, 0, zTint.Alpha(0.22))
+				p.Shadow(box, rad, 0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.36))
 				p.Shadow(box, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.18))
+			case luma < 0.22:
+				p.Shadow(box, rad, 0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.18))
+				p.Shadow(box, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.12))
+			default:
+				p.Shadow(box, rad, 0, 4, 14, 0, zTint.Alpha(0.20))
+				p.Shadow(box, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.16))
 			}
 		} else if s.Kind == KindDark {
-			p.Shadow(box, rad, 0, 14, 34, 0, ui.RGBA(0, 0, 0, 0.52))
-			p.Shadow(box, rad, 0, 3, 9, 0, ui.RGBA(0, 0, 0, 0.30))
+			p.Shadow(box, rad, 0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.38))
+			p.Shadow(box, rad, 0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.22))
 		} else {
-			p.Shadow(box, rad, 0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.10))
-			p.Shadow(box, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.06))
+			p.Shadow(box, rad, 0, 8, 24, 0, ui.RGBA(25, 25, 35, 0.12))
+			p.Shadow(box, rad, 0, 1, 4, 0, ui.RGBA(25, 25, 35, 0.06))
 		}
 	}
 
@@ -778,11 +620,7 @@ func paintZeroBackdrop(p *ui.Painter, box ui.Rect, rad float32, is interactiveSu
 	zv.Float(uZIsDark, zIsDark)
 	zv.Float(uZBaseAlpha, zAlpha)
 	zv.Float(uZRimStrength, zRim)
-	zv.Float(uZInnerStrength, zInner)
-	zv.Float(uZTopRefl, zTopRefl)
-	zv.Float(uZCaustic, zCaustic)
 	zv.Float(uZBorderAlpha, zBorderA)
-	zv.Float(uZBorderWidth, zBorderW)
 	zv.Color(uZTintColor, zTint)
 	zv.Vec2(uZLightPos, is.lightX-box.W*0.5, is.lightY-box.H*0.5)
 	zv.Float(uZLightMix, is.lightMix)
@@ -816,11 +654,14 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 		keep = 1.0
 	}
 	tintRGB := ui.Hex("#FFFFFF")
+	if s.Preset == PresetCard {
+		tintRGB = ui.RGB(250, 250, 252)
+	}
 	if s.Kind == KindDark {
 		isDark = 1.0
 		tintRGB = ui.Hex("#1E1E22")
 		if s.Preset == PresetCard {
-			tintRGB = ui.Hex("#171921")
+			tintRGB = ui.RGB(28, 28, 31)
 		}
 	}
 
@@ -831,11 +672,11 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 	case PresetCard:
 		mode = 1.0
 		if s.Kind == KindDark {
-			frost, borderAlpha, innerStr, topRefl, rimStrength, saturation = 0.44, 0.34, 0.045, 0.32, 0.28, 1.46
+			frost, borderAlpha, rimStrength, saturation = 0.72, 0.08, 0.13, 1.28
 		} else {
-			frost, borderAlpha, innerStr, topRefl, rimStrength, saturation = 0.48, 0.86, 0.022, 0.38, 0.28, 1.54
+			frost, borderAlpha, rimStrength, saturation = 0.68, 0.08, 0.30, 1.40
 		}
-		refract, bendCurve, edgeBand, dispersion, caustic, borderW = 26.0, 4.2, 0.34, 0.16, 0.065, 1.0
+		refract, edgeBand, dispersion = 0.65, 20.0, 0.12
 		blur = s.Blur
 		if blur <= 0 {
 			blur = 22.0
@@ -906,11 +747,11 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 func drawBackdropShadow(p *ui.Painter, box ui.Rect, rad float32, preset Preset, kind Kind) {
 	if preset == PresetCard {
 		if kind == KindDark {
-			p.Shadow(box, rad, 0, 26, 62, 0, ui.RGBA(0, 0, 0, 0.56))
-			p.Shadow(box, rad, 0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.32))
+			p.Shadow(box, rad, 0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.44))
+			p.Shadow(box, rad, 0, 3, 12, 0, ui.RGBA(0, 0, 0, 0.24))
 		} else {
-			p.Shadow(box, rad, 0, 22, 52, 0, ui.RGBA(12, 16, 28, 0.14))
-			p.Shadow(box, rad, 0, 4, 14, 0, ui.RGBA(12, 16, 28, 0.07))
+			p.Shadow(box, rad, 0, 14, 40, 0, ui.RGBA(25, 25, 35, 0.12))
+			p.Shadow(box, rad, 0, 3, 10, 0, ui.RGBA(25, 25, 35, 0.06))
 		}
 		return
 	}

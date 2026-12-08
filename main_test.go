@@ -568,6 +568,19 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 	}
 	ed.CloseSettings()
 
+	if dumpDir != "" {
+		ttHist := ui.NewTester(ed.View, 1220, 780)
+		_ = ttHist.Click("最近截图")
+		ttHist.Advance(450 * time.Millisecond)
+		savePreview(t, dumpDir, "v3_08d_history_light.png", ttHist.Image())
+
+		a.SetDarkMode(true)
+		ttHistDark := ui.NewTester(ed.View, 1220, 780)
+		savePreview(t, dumpDir, "v3_08e_history_dark.png", ttHistDark.Image())
+		ttHistDark.Key(0, ui.KeyEscape)
+		a.SetDarkMode(false)
+	}
+
 	// 6. Live Scrolling Capture Overlay: verify live preview stitching, auto-scroll toggle, and visual layout
 	scrollFrames := generateTestScrollFrames(580, 460)
 	sc := app.NewTestScrollView(a, scrollFrames)

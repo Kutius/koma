@@ -725,11 +725,11 @@ func (e *EditorState) tokens() appleTokens {
 		tk.textSecondary = ui.Hex("#9E9D98")
 		tk.textTertiary = ui.Hex("#6F6E6A")
 		tk.hoverFill = ui.RGBA(255, 255, 255, 0.095)
-		tk.hairline = ui.RGBA(255, 255, 255, 0.12)
-		tk.cardBg = ui.Hex("#171921")
-		tk.groupBg = ui.RGBA(255, 255, 255, 0.062)
-		tk.groupBorder = ui.RGBA(255, 255, 255, 0.125)
-		tk.scrim = ui.RGBA(0, 0, 0, 0.34)
+		tk.hairline = ui.RGBA(255, 255, 255, 0.085)
+		tk.cardBg = ui.RGB(28, 28, 31)
+		tk.groupBg = ui.RGBA(255, 255, 255, 0.048)
+		tk.groupBorder = ui.RGBA(255, 255, 255, 0.08)
+		tk.scrim = ui.RGBA(0, 0, 0, 0.42)
 		return tk
 	}
 	tk.canvasBg = ui.Hex("#F4F3EE")

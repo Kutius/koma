@@ -60,74 +60,55 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	aRad := min(AnchorRadius, min(aHalf.x, aHalf.y))
 
 	dist := evalPopupDist(pos, pCenter, pHalf, pRad, aCenter, aHalf, aRad)
-	aa := max(1.0/pixelScale(), 0.5)
-	mask := 1.0 - smoothstep(-aa, aa, dist)
+	pxDip := 1.0 / max(pixelScale(), 0.5)
+	mask := clamp(0.5-dist*pixelScale(), 0.0, 1.0)
 	if mask <= 0.001 {
 		return vec4(0.0)
 	}
 
-	localP := pos - pCenter
-	minHalf := max(min(pHalf.x, pHalf.y), 1.0)
-	ratio := clamp(1.0-abs(dist)/(minHalf*1.35), 0.0, 1.0)
-	kRad := pow(ratio, 4.5) * smoothstep(1.5, -0.5, dist)
-	bendDip := (-localP / max(length(localP), 0.001)) * kRad * (min(PanelRect.z, PanelRect.w) * 0.095)
-
-	eps := 1.5
+	eps := 0.75
 	ndir := normalize(vec2(
 		evalPopupDist(pos+vec2(eps, 0.0), pCenter, pHalf, pRad, aCenter, aHalf, aRad)-dist,
 		evalPopupDist(pos+vec2(0.0, eps), pCenter, pHalf, pRad, aCenter, aHalf, aRad)-dist,
 	) + vec2(1e-5, 1e-5))
 
+	depth := max(0.0, -dist)
+	minSide := max(min(PanelRect.z, PanelRect.w), 1.0)
+	bevel := clamp(min(14.0, minSide*0.30), 4.0, 18.0)
+	x := clamp(depth/bevel, 0.0, 1.0)
+	pull := 0.55 * bevel * (1.0 - sqrt(max(0.0, (2.0-x)*x)))
+	bendDip := -ndir * pull
+
 	dPanel := roundRect(pos-pCenter, pHalf, pRad)
 	inNeck := 0.0
 	if NeckK > 0.05 && dPanel > -2.0 {
 		inNeck = smoothstep(-2.0, 4.0, dPanel)
-		bendDip += -ndir * (7.2 * inNeck * smoothstep(0.0, 10.0, -dist+4.0))
+		bendDip += -ndir * (6.0 * inNeck * smoothstep(0.0, 10.0, depth+4.0))
 	}
 
 	glass := backdropSample(pos + bendDip).rgb
 	luma := dot(glass, vec3(0.2126, 0.7152, 0.0722))
-	glass = max(mix(vec3(luma), glass, 1.46), vec3(0.0))
-
-	edge := 1.0 - smoothstep(0.0, 14.0, -dist)
-	localFrost := mix(Frost*(1.0-edge*0.22), Frost*0.52, inNeck*0.68)
-	ny := clamp(localP.y/max(pHalf.y, 1.0), -1.0, 1.0)
-	bodyTint := TintColor.rgb
+	sat := 1.38
 	if IsDark > 0.5 {
-		bodyTint = mix(TintColor.rgb+vec3(0.036, 0.040, 0.048), TintColor.rgb*0.84, clamp(0.5+0.5*ny, 0.0, 1.0))
+		sat = 1.24
 	}
-	glass = mix(glass, bodyTint, localFrost)
+	glass = max(mix(vec3(luma), glass, sat), vec3(0.0))
 
-	slabRim := exp(-pow((dist+3.8)/3.2, 2.0)) * smoothstep(0.0, 1.2, -dist)
-	cornerCurv := pow(clamp(abs(ndir.x)*abs(ndir.y)*2.0, 0.0, 1.0), 0.75)
-	bevelCatch := 0.40 + clamp(-ndir.y, 0.0, 1.0)*0.36 + cornerCurv*0.32
+	localFrost := mix(Frost, Frost*0.58, inNeck*0.65)
+	glass = mix(glass, TintColor.rgb, localFrost)
 	if IsDark > 0.5 {
-		glass += vec3(glassGrain(pos)*(1.0/255.0)) + vec3(0.055, 0.060, 0.068)*slabRim*bevelCatch
-	} else {
-		glass = mix(glass, vec3(1.0), clamp(slabRim*bevelCatch*0.20, 0.0, 0.28))
-	}
-
-	if inNeck > 0.01 {
-		rimLine := 1.0 - smoothstep(0.0, 2.0, abs(dist+1.2))
-		neckRim := 0.42
-		if IsDark > 0.5 {
-			neckRim = 0.32
-		}
-		glass += vec3(1.0) * rimLine * inNeck * neckRim
-	}
-
-	topArc := 1.0 - smoothstep(-0.94, 0.14, ny)
-	if IsDark > 0.5 {
-		glass += vec3(0.95, 0.97, 1.0) * topArc * 0.065
-	} else {
-		glass = mix(glass, vec3(1.0), topArc*0.22)
+		glass += vec3(glassGrain(pos) * (0.75 / 255.0))
 	}
 
 	seamFade := 1.0
 	if NeckK > 0.05 {
 		seamFade = smoothstep(0.0, 4.0, roundRect(pos-aCenter, aHalf, aRad))
 	}
-	glass = applyDirBorder(glass, ndir, dist, BorderWidth, aa, 1.0, BorderAlpha, IsDark, seamFade, 0.055)
+	rimShine := 0.30
+	if IsDark > 0.5 {
+		rimShine = 0.14
+	}
+	glass = applyGlisseRim(glass, ndir, depth, pxDip, rimShine, BorderAlpha, IsDark, seamFade)
 	glass = clamp(glass, vec3(0.0), vec3(1.0))
 	return vec4(glass*mask, mask)
 }
@@ -291,9 +272,9 @@ func Select[T comparable](c *ui.Context, props SelectProps[T]) bool {
 			}
 		}
 
-		trigBg, trigBorder := ui.RGBA(255, 255, 255, 0.78), ui.RGBA(15, 23, 42, 0.11)
+		trigBg, trigBorder := ui.RGBA(255, 255, 255, 0.78), ui.RGBA(15, 23, 42, 0.10)
 		if props.Kind == KindDark {
-			trigBg, trigBorder = ui.RGBA(255, 255, 255, 0.085), ui.RGBA(255, 255, 255, 0.16)
+			trigBg, trigBorder = ui.RGBA(255, 255, 255, 0.065), ui.RGBA(255, 255, 255, 0.10)
 		}
 		trig := sel.Trigger
 		trig.Width(w).Height(h).Padding(0, 10, 0, 12).Gap(6).
@@ -304,9 +285,9 @@ func Select[T comparable](c *ui.Context, props SelectProps[T]) bool {
 			trig.Border(1, inks.AccentBorder)
 		} else if trig.Hovered() {
 			if props.Kind == KindDark {
-				trig.Background(ui.RGBA(255, 255, 255, 0.135)).Border(1, ui.RGBA(255, 255, 255, 0.24))
+				trig.Background(ui.RGBA(255, 255, 255, 0.11)).Border(1, ui.RGBA(255, 255, 255, 0.16))
 			} else {
-				trig.Background(ui.RGBA(255, 255, 255, 0.95)).Border(1, ui.RGBA(15, 23, 42, 0.18))
+				trig.Background(ui.RGBA(255, 255, 255, 0.95)).Border(1, ui.RGBA(15, 23, 42, 0.16))
 			}
 		}
 		trig.Transition(ui.ElementTransition{Colors: true, Animation: &AnimColorFade})
@@ -495,9 +476,9 @@ func drawSelectPopupGlass(pt *ui.Painter, r ui.Rect, trigW, trigH, gap, cornerR,
 	neckK := float32(22.0) * bridge * smoothstep32(0.02, 0.25, t)
 	neckW := max(trigW*lerp32(0.24, 0.56, bridge), trigH*0.75)
 
-	isDark, tint, frost, borderAlpha := float32(0), ui.Hex("#FFFFFF"), float32(0.56), float32(0.84)
+	isDark, tint, frost, borderAlpha := float32(0), ui.RGB(252, 252, 254), float32(0.72), float32(0.08)
 	if kind == KindDark {
-		isDark, tint, frost, borderAlpha = 1, ui.Hex("#171921"), 0.54, 0.36
+		isDark, tint, frost, borderAlpha = 1, ui.RGB(34, 34, 38), 0.76, 0.09
 	}
 
 	vals := liquidSelectValuesPool.Get().(*shader.Values)

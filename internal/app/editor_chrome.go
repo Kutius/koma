@@ -889,7 +889,7 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 				})
 			}
 			ui.Box(c).Grow(1)
-			if appleMiniBtn(c, tk, icons.Close, "关闭") {
+			if applePanelCloseBtn(c, tk, "关闭") {
 				e.historyOpen = false
 			}
 		})
@@ -1009,6 +1009,35 @@ func appleMiniBtn(c *ui.Context, tk appleTokens, ic icons.IconPair, tip string) 
 	return appleCircleBtn(c, tk, 24, 15, ic, tip, tip, false, true, "")
 }
 
+func applePanelCloseBtn(c *ui.Context, tk appleTokens, tip string) bool {
+	btn := ui.Box(c).Size(28, 28).Center().Radius(14).
+		Role(ui.RoleButton).Label(tip).
+		Cursor(ui.CursorPointer).Tooltip(tip)
+	hov := btn.Hovered()
+	col := tk.textSecondary
+	if hov {
+		if tk.dark {
+			btn.Background(ui.RGBA(255, 255, 255, 0.14)).Border(1, ui.RGBA(255, 255, 255, 0.14))
+			col = ui.Hex("#FFFFFF")
+		} else {
+			btn.Background(ui.RGBA(0, 0, 0, 0.095)).Border(1, ui.RGBA(0, 0, 0, 0.08))
+			col = tk.textPrimary
+		}
+	} else {
+		if tk.dark {
+			btn.Background(ui.RGBA(255, 255, 255, 0.068)).Border(1, ui.RGBA(255, 255, 255, 0.08))
+		} else {
+			btn.Background(ui.RGBA(0, 0, 0, 0.05)).Border(1, ui.RGBA(0, 0, 0, 0.05))
+		}
+	}
+	btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+	glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
+	btn.Children(func() {
+		ui.Icon(c, icons.Close.For(hov || btn.Pressed())).Size(15, 15).TextColor(col).ContentTransition(glasswork.ContentIcon)
+	})
+	return btn.Clicked()
+}
+
 func appleDockPillBtn(c *ui.Context, tk appleTokens, ic icons.IconPair, label string) bool {
 	btn := ui.Row(c).Height(32).Padding(0, 12, 0, 10).Gap(6).Radius(16).AlignItems(ui.Center).
 		Role(ui.RoleButton).Label(label).Cursor(ui.CursorPointer)
@@ -1057,15 +1086,15 @@ func appleSubChipScoped(c *ui.Context, tk appleTokens, label string, active bool
 }
 
 func appleHelpRow(c *ui.Context, tk appleTokens, key, desc string) {
-	keyBg := ui.RGBA(15, 23, 42, 0.055)
-	keyBorder := ui.RGBA(15, 23, 42, 0.11)
+	keyBg := ui.RGBA(15, 23, 42, 0.05)
+	keyBorder := ui.RGBA(15, 23, 42, 0.085)
 	if tk.dark {
-		keyBg = ui.RGBA(255, 255, 255, 0.09)
-		keyBorder = ui.RGBA(255, 255, 255, 0.14)
+		keyBg = ui.RGBA(255, 255, 255, 0.065)
+		keyBorder = ui.RGBA(255, 255, 255, 0.09)
 	}
 	ui.Row(c).Height(34).Padding(0, 12, 0, 12).AlignItems(ui.Center).Gap(10).Children(func() {
 		ui.Text(c, desc).FontSize(12.5).FontWeight(500).TextColor(tk.textPrimary).Grow(1).SingleLine()
-		ui.Row(c).Height(22).Padding(0, 8, 0, 8).Radius(6).
+		ui.Row(c).Height(22).Padding(0, 8, 0, 8).Radius(7).
 			Background(keyBg).Border(1, keyBorder).AlignItems(ui.Center).Shrink(0).Children(func() {
 			ui.Text(c, key).FontSize(11).FontWeight(600).TextColor(tk.textSecondary).SingleLine()
 		})

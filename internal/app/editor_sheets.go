@@ -205,21 +205,29 @@ func settingsInsetDivider(c *ui.Context, tk appleTokens) {
 
 func styleSettingsFieldSurface(el ui.Element, tk appleTokens) {
 	if tk.dark {
-		el.Background(ui.RGBA(255, 255, 255, 0.075)).Border(1, ui.RGBA(255, 255, 255, 0.12))
+		el.Background(ui.RGBA(255, 255, 255, 0.068)).Border(1, ui.RGBA(255, 255, 255, 0.095))
 	} else {
-		el.Background(ui.RGBA(255, 255, 255, 0.86)).Border(1, ui.RGBA(0, 0, 0, 0.10))
+		el.Background(ui.RGBA(255, 255, 255, 0.88)).Border(1, ui.RGBA(0, 0, 0, 0.085))
 	}
+}
+
+func styleSettingsButtonHover(el ui.Element, tk appleTokens) ui.Color {
+	if tk.dark {
+		el.Background(ui.RGBA(255, 255, 255, 0.14)).Border(1, ui.RGBA(255, 255, 255, 0.15))
+		return ui.Hex("#FFFFFF")
+	}
+	el.Background(ui.Hex("#FFFFFF")).Border(1, ui.RGBA(0, 0, 0, 0.14))
+	return tk.textPrimary
 }
 
 func settingsSurfaceBtn(c *ui.Context, tk appleTokens, key, text, label, tip string) bool {
 	btn := ui.Row(c.Key(key)).
-		Height(26).Padding(0, 10, 0, 10).Radius(8).AlignItems(ui.Center).Shrink(0).
+		Height(28).Padding(0, 12, 0, 12).Radius(14).AlignItems(ui.Center).Shrink(0).
 		Role(ui.RoleButton).Label(label).
 		Cursor(ui.CursorPointer).Tooltip(tip)
 	fg := tk.textPrimary
 	if btn.Hovered() {
-		btn.Background(tk.hoverFill).Border(1, tk.inks.AccentBorder)
-		fg = tk.inks.Accent
+		fg = styleSettingsButtonHover(btn, tk)
 	} else {
 		styleSettingsFieldSurface(btn, tk)
 	}
@@ -233,15 +241,15 @@ func settingsSurfaceBtn(c *ui.Context, tk appleTokens, key, text, label, tip str
 
 func settingsDangerPillBtn(c *ui.Context, tk appleTokens, key, text, label, tip string) bool {
 	btn := ui.Row(c.Key(key)).
-		Height(26).Padding(0, 10, 0, 10).Radius(13).AlignItems(ui.Center).Shrink(0).
+		Height(28).Padding(0, 12, 0, 12).Radius(14).AlignItems(ui.Center).Shrink(0).
 		Role(ui.RoleButton).Label(label).
 		Cursor(ui.CursorPointer).Tooltip(tip)
 	fg := tk.textSecondary
 	if btn.Hovered() {
-		btn.Background(tk.inks.DangerFill)
+		btn.Background(tk.inks.DangerFill).Border(1, tk.inks.Danger.Alpha(0.28))
 		fg = tk.inks.Danger
 	} else {
-		btn.Background(tk.cardBg.Alpha(0.70)).Border(1, tk.hairline)
+		styleSettingsFieldSurface(btn, tk)
 	}
 	btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
 	glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
@@ -253,13 +261,13 @@ func settingsDangerPillBtn(c *ui.Context, tk appleTokens, key, text, label, tip 
 
 func settingsHeaderActionBtn(c *ui.Context, tk appleTokens, key, text, label, tip string) bool {
 	btn := ui.Row(c.Key(key)).
-		Height(22).Padding(0, 9, 0, 9).Radius(11).AlignItems(ui.Center).
+		Height(24).Padding(0, 10, 0, 10).Radius(12).AlignItems(ui.Center).
 		Role(ui.RoleButton).Label(label).
 		Cursor(ui.CursorPointer).Tooltip(tip)
 	rCol := tk.textSecondary
 	if btn.Hovered() {
 		btn.Background(tk.hoverFill)
-		rCol = tk.inks.Accent
+		rCol = tk.textPrimary
 	}
 	btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
 	glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
@@ -270,7 +278,7 @@ func settingsHeaderActionBtn(c *ui.Context, tk appleTokens, key, text, label, ti
 }
 
 func settingsBadge(c *ui.Context, text string, bg, border, fg ui.Color, tip string) {
-	b := ui.Box(c).Padding(2, 7, 2, 7).Radius(7).Background(bg)
+	b := ui.Box(c).Padding(2, 8, 2, 8).Radius(10).Background(bg)
 	if border.A > 0 {
 		b.Border(1, border)
 	}
@@ -313,11 +321,11 @@ func settingsSelectRow[T comparable](
 }
 
 func (e *EditorState) renderSettingsTabControl(c *ui.Context, tk appleTokens) {
-	trackBg := ui.RGBA(20, 19, 16, 0.055)
-	trackBorder := ui.RGBA(20, 19, 16, 0.08)
+	trackBg := ui.RGBA(118, 118, 128, 0.12)
+	trackBorder := ui.RGBA(0, 0, 0, 0.04)
 	if tk.dark {
-		trackBg = ui.RGBA(255, 255, 255, 0.06)
-		trackBorder = ui.RGBA(255, 255, 255, 0.11)
+		trackBg = ui.RGBA(0, 0, 0, 0.26)
+		trackBorder = ui.RGBA(255, 255, 255, 0.07)
 	}
 	ui.Row(c.Key("settings-tabs")).
 		Height(32).Padding(3).Gap(2).Radius(16).
@@ -333,13 +341,16 @@ func (e *EditorState) renderSettingsTabControl(c *ui.Context, tk appleTokens) {
 		for _, item := range tabs {
 			active := e.settingsTab == item.tab
 			btn := ui.Row(c.Key("settings-tab-"+string(item.tab))).
-				Height(26).Padding(0, 15, 0, 15).Radius(13).
+				Height(26).Padding(0, 16, 0, 16).Radius(13).
 				AlignItems(ui.Center).Justify(ui.Center).Shrink(0).
 				Role(ui.RoleButton).Label(item.label).
 				Cursor(ui.CursorPointer)
 			fg := tk.textSecondary
 			if active {
-				fg = tk.inks.Accent
+				fg = tk.textPrimary
+				if tk.dark {
+					fg = ui.Hex("#FFFFFF")
+				}
 			} else if btn.Hovered() {
 				btn.Background(tk.hoverFill)
 				fg = tk.textPrimary
@@ -348,7 +359,7 @@ func (e *EditorState) renderSettingsTabControl(c *ui.Context, tk appleTokens) {
 			glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
 			btn.Children(func() {
 				if active {
-					glasswork.SlidingAccentLens(c, "settings-tab-lens", 13, tk.inks.AccentFill, tk.inks.AccentBorder)
+					glasswork.SlidingSegmentLens(c, "settings-tab-lens", 13, tk.dark)
 				}
 				ui.Text(c, item.label).FontSize(12).FontWeight(600).TextColor(fg).SingleLine()
 			})
@@ -404,7 +415,7 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 					e.renderSettingsTabControl(c, tk)
 					ui.Box(c).Grow(1)
 					ui.Row(c).Width(140).Justify(ui.End).AlignItems(ui.Center).Shrink(0).Children(func() {
-						if appleMiniBtn(c, tk, icons.Close, "关闭") {
+						if applePanelCloseBtn(c, tk, "关闭") {
 							e.CloseSettings()
 						}
 					})
@@ -521,7 +532,7 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 							btnTip = fmt.Sprintf("查看并安装 Koma v%s", avail)
 						}
 						checkBtn := ui.Row(c.Key("settings-check-update")).
-							Height(26).Padding(0, 11, 0, 9).Gap(5).Radius(8).
+							Height(28).Padding(0, 12, 0, 10).Gap(5).Radius(14).
 							AlignItems(ui.Center).Shrink(0).
 							Role(ui.RoleButton).Label(btnLabel).
 							Cursor(ui.CursorPointer).Tooltip(btnTip)
@@ -531,8 +542,7 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 							btnFg = ui.Hex("#FFFFFF")
 						} else {
 							if checkBtn.Hovered() {
-								checkBtn.Background(tk.hoverFill).Border(1, tk.inks.AccentBorder)
-								btnFg = tk.inks.Accent
+								btnFg = styleSettingsButtonHover(checkBtn, tk)
 							} else {
 								styleSettingsFieldSurface(checkBtn, tk)
 							}
@@ -560,14 +570,13 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 						})
 
 						logBtn := ui.Row(c.Key("settings-open-log-dir")).
-							Height(26).Padding(0, 11, 0, 9).Gap(5).Radius(8).
+							Height(28).Padding(0, 12, 0, 10).Gap(5).Radius(14).
 							AlignItems(ui.Center).Shrink(0).
 							Role(ui.RoleButton).Label("打开诊断日志目录").
 							Cursor(ui.CursorPointer).Tooltip("打开本地崩溃与运行日志目录（不记录剪贴板或识别文本）")
 						logFg := tk.textPrimary
 						if logBtn.Hovered() {
-							logBtn.Background(tk.hoverFill).Border(1, tk.inks.AccentBorder)
-							logFg = tk.inks.Accent
+							logFg = styleSettingsButtonHover(logBtn, tk)
 						} else {
 							styleSettingsFieldSurface(logBtn, tk)
 						}
@@ -753,10 +762,14 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 					ui.Row(c.Key("settings-redact-kw-row")).
 						Height(42).Padding(0, 12, 0, 14).Gap(10).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, "敏感词").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).SingleLine().Shrink(0)
+						inpBg, inpBorder := ui.RGBA(255, 255, 255, 0.88), ui.RGBA(0, 0, 0, 0.085)
+						if tk.dark {
+							inpBg, inpBorder = ui.RGBA(0, 0, 0, 0.24), ui.RGBA(255, 255, 255, 0.09)
+						}
 						kwInp := ui.TextInput(c.Key("settings-redact-keywords"), &e.redactKeywordsInput).
-							Grow(1).Height(28).Radius(8).Padding(0, 9, 0, 9).
+							Grow(1).Height(28).Radius(10).Padding(0, 10, 0, 10).
 							FontSize(12).TextColor(tk.textPrimary).
-							Background(tk.cardBg.Alpha(0.78)).Border(1, tk.hairline).
+							Background(inpBg).Border(1, inpBorder).
 							Placeholder("姓名、公司、域名（逗号分隔）").
 							Label("自定义敏感词").Tooltip("智能打码时自动遮挡这些关键词（逗号分隔）")
 						if kwInp.Changed() {
@@ -929,7 +942,7 @@ func (e *EditorState) renderShortcutRecorderRow(c *ui.Context, tk appleTokens, o
 		}
 
 		pill := ui.Row(c.Key(opts.recKey)).
-			Height(26).MinWidth(124).Padding(0, 11, 0, 11).Radius(8).
+			Height(28).MinWidth(124).Padding(0, 12, 0, 12).Radius(10).
 			AlignItems(ui.Center).Justify(ui.Center).
 			Focusable().Bind(opts.handle).
 			Role(ui.RoleButton).Label("修改" + opts.actionName + "快捷键").
@@ -944,7 +957,10 @@ func (e *EditorState) renderShortcutRecorderRow(c *ui.Context, tk appleTokens, o
 				fg = tk.textTertiary
 			}
 			if pill.Hovered() {
-				pill.Background(tk.hoverFill).Border(1, tk.inks.AccentBorder)
+				hfg := styleSettingsButtonHover(pill, tk)
+				if opts.acc != "" {
+					fg = hfg
+				}
 			} else {
 				styleSettingsFieldSurface(pill, tk)
 			}
@@ -1033,29 +1049,39 @@ func (e *EditorState) renderLiquidSwitchRowTip(c *ui.Context, tk appleTokens, ke
 		target = 1
 	}
 	prog := sw.AnimateTo("switch-prog", target, glasswork.SpringSlide)
+	pressTarget := float32(0)
+	if sw.Pressed() {
+		pressTarget = 1
+	}
+	pressProg := sw.AnimateTo("switch-press", pressTarget, glasswork.SpringPress)
 	trackOn := tk.ctaBg
-	trackOff := ui.RGBA(0, 0, 0, 0.16)
+	trackOff := ui.RGBA(59, 59, 66, 0.22)
 	if tk.dark {
-		trackOff = ui.RGBA(255, 255, 255, 0.18)
+		trackOff = ui.RGBA(255, 255, 255, 0.16)
 	}
 
 	sw.Children(func() {
 		ui.Text(c, label).FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Grow(1)
-		ui.Box(c).Size(40, 22).Radius(11).Draw(func(pt *ui.Painter, r ui.Rect) {
+		ui.Box(c).Size(44, 22).Radius(11).Draw(func(pt *ui.Painter, r ui.Rect) {
 			t := clamp32(prog, 0, 1)
+			p := clamp32(pressProg, 0, 1)
 			trackCol := trackOff.MixOklab(trackOn, t)
 			pt.Fill(r, trackCol, r.H/2)
-			strokeCol := ui.RGBA(0, 0, 0, 0.08*(1-t))
+			strokeCol := ui.RGBA(0, 0, 0, 0.07*(1-t))
 			if tk.dark {
-				strokeCol = ui.RGBA(255, 255, 255, 0.10*(1-t))
+				strokeCol = ui.RGBA(255, 255, 255, 0.08*(1-t))
 			}
 			pt.Stroke(r, strokeCol, r.H/2, 1)
+
+			// Glisse / iOS 26 elongated capsule thumb with tactile press stretch
 			const pad = float32(2)
-			knob := r.H - pad*2
-			kx := r.X + pad + (r.W-knob-pad*2)*t
-			kr := ui.Rect{X: kx, Y: r.Y + pad, W: knob, H: knob}
-			pt.Shadow(kr, knob/2, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.20))
-			pt.Fill(kr, ui.Hex("#FFFFFF"), knob/2)
+			knobH := r.H - pad*2
+			knobW := knobH + 4.5 + p*3.0
+			travel := r.W - knobW - pad*2
+			kx := r.X + pad + travel*t
+			kr := ui.Rect{X: kx, Y: r.Y + pad, W: knobW, H: knobH}
+			pt.Shadow(kr, knobH/2, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.22))
+			pt.Fill(kr, ui.Hex("#FFFFFF"), knobH/2)
 		})
 	})
 

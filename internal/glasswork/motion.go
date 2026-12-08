@@ -253,6 +253,24 @@ func SlidingAccentLens(c *ui.Context, scope string, radius float32, fill, border
 	}
 }
 
+// SlidingSegmentLens paints a Glisse / macOS Tahoe elevated segmented-control thumb
+// (crisp white elevated pill in light mode; frosted neutral pill with subtle edge in dark mode).
+func SlidingSegmentLens(c *ui.Context, scope string, radius float32, dark bool) {
+	slidingLensBox(c, scope, radius).Draw(func(pt *ui.Painter, r ui.Rect) {
+		rad := min(radius, min(r.W, r.H)*0.5)
+		if dark {
+			pt.Shadow(r, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.28))
+			pt.Fill(r, ui.RGBA(255, 255, 255, 0.16), rad)
+			pt.Stroke(r, ui.RGBA(255, 255, 255, 0.12), rad, 1)
+			return
+		}
+		pt.Shadow(r, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.10))
+		pt.Shadow(r, rad, 0, 0.5, 1.5, 0, ui.RGBA(0, 0, 0, 0.06))
+		pt.Fill(r, ui.Hex("#FFFFFF"), rad)
+		pt.Stroke(r, ui.RGBA(0, 0, 0, 0.05), rad, 1)
+	})
+}
+
 func SlidingRingLens(c *ui.Context, scope string, radius float32, stroke ui.Color) {
 	slidingLensBox(c, scope, radius).Border(2, stroke)
 }
