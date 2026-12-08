@@ -22,6 +22,7 @@ import (
 	"koma/internal/canvas"
 	"koma/internal/icons"
 	"koma/internal/ocr"
+	"koma/internal/plugin"
 	"koma/internal/winapi"
 )
 
@@ -109,6 +110,12 @@ type App struct {
 
 	// Custom sensitive keywords for offline smart redaction (comma/newline separated)
 	redactKeywords string
+
+	// Hot-pluggable plugin manager (zero-launch discovery; JS micro-host & exec sidecars)
+	plugins         *plugin.Manager
+	pluginWatchStop context.CancelFunc
+	activePlugin    *activePluginRun
+	pluginRunSeq    uint64
 
 	// Auto-updater state (backed by MyGo's native updater plugin when running)
 	updaterReady     bool
@@ -239,6 +246,7 @@ func (a *App) Run() error {
 	mygo.App.WhenReady(func() {
 		a.initSettingsPath()
 		_ = a.LoadSettings()
+		a.initPlugins()
 		_ = a.LoadPersistedHistory()
 		a.SyncOpenAtLogin()
 		a.SyncUpdaterState()
@@ -311,9 +319,20 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 		items = append(items, trayItem("关闭全部贴图", "", a.CloseAllPins))
 	}
 
+	if capPlugins := a.CaptureModePlugins(); len(capPlugins) > 0 {
+		items = append(items, mygo.Separator())
+		for _, pl := range capPlugins {
+			p := pl
+			items = append(items, trayItem(p.Manifest.Name, "", func() {
+				a.RunCaptureModePlugin(p)
+			}))
+		}
+	}
+
 	items = append(items,
 		mygo.Separator(),
 		trayItem("打开 Koma", "", a.ShowEditor),
+		trayItem("扩展插件…", "", a.ShowPlugins),
 		trayItem("设置…", "", a.ShowSettings),
 		trayItem(a.trayUpdateLabel(), "", a.CheckForUpdates),
 		mygo.Separator(),
@@ -481,6 +500,7 @@ func (a *App) Quit() {
 		ocrW.Close()
 	}
 	a.CancelPPOCRDownload()
+	a.ShutdownPlugins()
 	if a.ppocr != nil {
 		a.ppocr.Release()
 	}
@@ -604,6 +624,25 @@ func (a *App) SetDarkMode(dark bool) {
 		a.SetThemeMode(ThemeModeDark)
 	} else {
 		a.SetThemeMode(ThemeModeLight)
+	}
+}
+
+// ShowPlugins brings Koma's main window to the front on the standalone Plugins workspace.
+func (a *App) ShowPlugins() {
+	w := a.ensureEditorWindow()
+	a.mu.Lock()
+	a.editorHidden = false
+	a.mu.Unlock()
+	if w != nil {
+		w.Update(func() {
+			a.editor.RestoreFromTray()
+			a.editor.OpenPluginsPage()
+		})
+		w.Show()
+		w.Focus()
+	} else {
+		a.editor.RestoreFromTray()
+		a.editor.OpenPluginsPage()
 	}
 }
 

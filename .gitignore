@@ -1,6 +1,7 @@
 /build/
 /.mygo/
 /scratch/
+/runtimes/
 mygo_windows_*.syso
 *.exe
 *.syso

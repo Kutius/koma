@@ -1,10 +1,14 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"image"
 	"math"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -14,6 +18,7 @@ import (
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/ocr"
+	"koma/internal/plugin"
 	"koma/internal/winapi"
 )
 
@@ -41,6 +46,7 @@ type EditorState struct {
 	smartRedactState
 	liveOCR             liveTextState
 	liveOCRSkipAutoCopy bool
+	pluginMenuOpen      bool
 
 	panning  bool
 	panLastX float32
@@ -101,6 +107,26 @@ type EditorState struct {
 	recordingHotkey         HotkeyAction
 	recordingLocalAction    LocalAction
 	settingsErr             string
+	pluginsPageOpen         bool
+	pluginsTab              string // "discover" or "installed"
+	pluginsFilterEnabled    bool
+	pluginsPageErr          string
+	selectedPluginID        string
+	confirmDeletePluginID   string
+	pluginConsentPendingID  string
+	pluginSearchQuery       string
+	pluginSlotFilter        string
+	pluginInstallSpec       string
+	pluginMirrorBuf         bool
+	pluginUIMu              sync.Mutex
+	pluginBusyIDs           map[string]string
+	pluginCheckingUpdates   bool
+	pluginTestRunningID     string
+	pluginTestFeedback      map[string]string
+	pluginTestFeedbackErr   map[string]bool
+	pluginToggleBuf         map[string]*bool
+	pluginFieldDrafts       map[string]*string
+	pluginBoolDrafts        map[string]*bool
 	hotkeyRecHandles        []ui.Handle
 	localRecHandles         []ui.Handle
 	toastMsg                string
@@ -402,6 +428,7 @@ func (e *EditorState) loadOwnedImage(img *image.RGBA, pngBytes []byte, title str
 		return
 	}
 	e.cancelTextEdit()
+	e.ClosePluginsPage()
 	e.resetDocumentState(true)
 	e.title = title
 	e.baseImg = img
@@ -414,6 +441,7 @@ func (e *EditorState) loadOwnedImage(img *image.RGBA, pngBytes []byte, title str
 // ClearDocument releases active document buffers when returning to Home stage.
 func (e *EditorState) ClearDocument() {
 	e.cancelTextEdit()
+	e.ClosePluginsPage()
 	e.resetDocumentState(true)
 	e.baseImg = nil
 	e.basePNG = nil
@@ -551,6 +579,53 @@ func (e *EditorState) ExportComposite() *image.RGBA {
 		return nil
 	}
 	return canvas.RenderComposite(base, e.annotations)
+}
+
+func (e *EditorState) runStudioPlugin(pl plugin.InstalledPlugin, slot plugin.Slot) {
+	if e.app == nil {
+		return
+	}
+	e.commitTextEdit()
+	comp := e.ExportComposite()
+	ocrText := e.liveOCR.AllText()
+	selText := e.liveOCR.SelectedText()
+	e.pluginMenuOpen = false
+	appRef := e.app
+	timeout := time.Duration(pl.Manifest.EffectiveTimeoutMS())*time.Millisecond + 5*time.Second
+	useCardTransition := slot == plugin.SlotLiveOCRAction || slot == plugin.SlotOverlayAction
+	ctx, seq := appRef.beginPluginRun(pl.Manifest.ID, pl.Manifest.Name, timeout, false)
+	if useCardTransition {
+		preview := strings.TrimSpace(selText)
+		if preview == "" {
+			preview = strings.TrimSpace(ocrText)
+		}
+		appRef.OpenPluginLoadingCard(pl.Manifest.Name, preview, time.Now(), appRef.CancelActivePluginRun)
+	}
+	go func() {
+		res, err := appRef.InvokePlugin(ctx, pl.Manifest.ID, slot, comp, ocrText, selText)
+		appRef.endPluginRun(seq)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				appRef.ClosePluginLoadingCardIfIdle()
+				return
+			}
+			if useCardTransition {
+				appRef.OpenPluginResultCard(pl.Manifest.Name, "", "运行失败："+err.Error())
+			} else {
+				appRef.NotifyToast("插件「" + pl.Manifest.Name + "」失败：" + err.Error())
+			}
+			return
+		}
+		if res.ReplaceImagePath != "" {
+			if raw, readErr := os.ReadFile(res.ReplaceImagePath); readErr == nil && len(raw) > 0 {
+				if img := decodeImageRGBA(raw); img != nil {
+					appRef.AddHistoryEntryWithPNG(img, raw, pl.Manifest.Name)
+					appRef.OpenImageInEditorWithAnnotations(img, nil, pl.Manifest.Name)
+				}
+			}
+		}
+		appRef.ApplyPluginResult(res)
+	}()
 }
 
 func (e *EditorState) copyComposite() {
@@ -764,12 +839,18 @@ func (e *EditorState) View(c *ui.Context) {
 
 	root := ui.Box(c).Fill().Background(tk.canvasBg)
 	if files := root.DroppedFiles(); len(files) > 0 {
-		go e.app.LoadFilePath(files[0])
+		if e.pluginsPageOpen {
+			e.triggerPluginInstall("manual", files[0], files[0])
+		} else {
+			go e.app.LoadFilePath(files[0])
+		}
 	}
 
 	root.Children(func() {
-		// Layer 1: Edge-to-edge Workspace (Wallpaper Home Stage OR Full-Bleed Canvas)
-		if e.baseImg == nil {
+		// Layer 1: Edge-to-edge Workspace (Plugins Stage OR Wallpaper Home Stage OR Full-Bleed Canvas)
+		if e.pluginsPageOpen {
+			e.renderPluginsPage(c, tk)
+		} else if e.baseImg == nil {
 			e.renderAppleHomeStage(c, tk)
 		} else {
 			e.renderCanvasViewport(c, tk)
@@ -796,7 +877,7 @@ func (e *EditorState) View(c *ui.Context) {
 		}
 
 		// Layer 5: Floating Glasswork Bottom Tool Dock + Corner Pills
-		if e.baseImg != nil {
+		if e.baseImg != nil && !e.pluginsPageOpen {
 			e.renderFloatingBottomDock(c, tk)
 			e.renderFloatingCornerPills(c, tk)
 		} else {
@@ -808,11 +889,65 @@ func (e *EditorState) View(c *ui.Context) {
 		e.renderSettingsSheet(c, tk)
 	}
 
-	// Calm floating Glasswork Toast with liquid materialize enter/exit
-	if e.toastMsg != "" && time.Now().Before(e.toastUntil) {
+	// Persistent live plugin progress capsule when an AI / remote plugin is running
+	// (keeps Studio & Home visibly responsive until completion or explicit cancellation).
+	_, runName, runStarted, pluginRunning := e.app.ActivePluginRun()
+	if pluginRunning && !e.pluginsPageOpen {
+		elapsed := time.Since(runStarted)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		reduceMotion := c.Preferences().ReduceMotion
 		ui.Overlay(c, func() {
 			ui.Row(c).
 				Absolute().Top(64).Left(0).Right(0).
+				Justify(ui.Center).PassThrough().
+				Children(func() {
+					pill := ui.Row(c.Key("glasswork-plugin-busy")).
+						Padding(7, 10, 7, 14).Gap(8).
+						Radius(20).
+						Material(tk.glass).
+						AlignItems(ui.Center).
+						Transition(glasswork.PanelTransition(0, -10))
+					pill.Clicked()
+					pill.Children(func() {
+						drawOpticalSpinnerDot(c, tk.inks.Accent, elapsed, reduceMotion)
+						ui.Text(c, fmt.Sprintf("正在等待「%s」响应 · %.1fs", runName, elapsed.Seconds())).
+							FontSize(12.5).FontWeight(600).TextColor(tk.textPrimary).SingleLine()
+						cancelBtn := ui.Box(c.Key("glasswork-plugin-cancel")).
+							Height(22).Padding(0, 8, 0, 8).Radius(11).Center().
+							Role(ui.RoleButton).Label("取消当前插件运行").
+							Cursor(ui.CursorPointer).Tooltip("立即中止等待")
+						fg := tk.textSecondary
+						if cancelBtn.Hovered() {
+							cancelBtn.Background(tk.inks.DangerFill)
+							fg = tk.inks.Danger
+						} else {
+							cancelBtn.Background(tk.hoverFill)
+						}
+						cancelBtn.Children(func() {
+							ui.Text(c, "取消").FontSize(11).FontWeight(600).TextColor(fg)
+						})
+						if cancelBtn.Clicked() {
+							e.app.CancelActivePluginRun()
+						}
+					})
+				})
+		})
+		if reduceMotion {
+			c.After(500 * time.Millisecond)
+		} else {
+			c.After(100 * time.Millisecond)
+		}
+	} else if e.toastMsg != "" && time.Now().Before(e.toastUntil) {
+		// Calm floating Glasswork Toast with liquid materialize enter/exit
+		toastTop := float32(64)
+		if e.pluginsPageOpen {
+			toastTop = 12
+		}
+		ui.Overlay(c, func() {
+			ui.Row(c).
+				Absolute().Top(toastTop).Left(0).Right(0).
 				Justify(ui.Center).PassThrough().
 				Children(func() {
 					ui.Row(c.Key("glasswork-toast")).
@@ -876,6 +1011,14 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 			e.CloseSettings()
 			return
 		}
+		if e.pluginsPageOpen {
+			if strings.TrimSpace(e.pluginSearchQuery) != "" {
+				e.pluginSearchQuery = ""
+				return
+			}
+			e.ClosePluginsPage()
+			return
+		}
 		if e.historyOpen {
 			e.historyOpen = false
 			return
@@ -887,7 +1030,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		e.selectedIdx = -1
 		return
 	}
-	if e.settingsOpen {
+	if e.settingsOpen || e.pluginsPageOpen {
 		return
 	}
 

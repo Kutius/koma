@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -63,9 +64,11 @@ func (b *hudBase) Active() bool {
 // toast window shown when Studio is closed to the tray.
 type globalToastHUD struct {
 	hudBase
-	msg   string
-	seq   uint64
-	timer *time.Timer
+	msg       string
+	loading   bool
+	startedAt time.Time
+	seq       uint64
+	timer     *time.Timer
 }
 
 func newGlobalToastHUD(a *App) *globalToastHUD {
@@ -85,6 +88,8 @@ func (h *globalToastHUD) Show(msg string) {
 	}
 	h.mu.Lock()
 	h.msg = msg
+	h.loading = false
+	h.startedAt = time.Time{}
 	h.seq++
 	seq := h.seq
 	h.mu.Unlock()
@@ -94,6 +99,39 @@ func (h *globalToastHUD) Show(msg string) {
 	go mygo.RunOnMain(func() {
 		h.showOnMain(seq)
 	})
+}
+
+// ShowLoading displays a persistent Liquid Glass waiting capsule (with live elapsed
+// seconds) that stays visible until HideLoading or a subsequent Show(resultMsg).
+func (h *globalToastHUD) ShowLoading(msg string, startedAt time.Time) {
+	if msg == "" || !mygo.App.IsReady() {
+		return
+	}
+	if startedAt.IsZero() {
+		startedAt = time.Now()
+	}
+	h.mu.Lock()
+	h.msg = msg
+	h.loading = true
+	h.startedAt = startedAt
+	h.seq++
+	seq := h.seq
+	h.mu.Unlock()
+
+	go mygo.RunOnMain(func() {
+		h.showOnMain(seq)
+	})
+}
+
+// HideLoading closes the HUD only if it is still displaying a loading state
+// (leaving any result toast that already replaced it untouched).
+func (h *globalToastHUD) HideLoading() {
+	h.mu.Lock()
+	stillLoading := h.loading
+	h.mu.Unlock()
+	if stillLoading {
+		h.Close()
+	}
 }
 
 func (h *globalToastHUD) showOnMain(seq uint64) {
@@ -122,8 +160,11 @@ func (h *globalToastHUD) showOnMain(seq uint64) {
 		return
 	}
 	w, prevRect := h.win, h.lastRect
+	loading := h.loading
 	h.stopTimerLocked()
-	h.timer = time.AfterFunc(showDur, h.Close)
+	if !loading {
+		h.timer = time.AfterFunc(showDur, h.Close)
+	}
 	h.mu.Unlock()
 
 	if w != nil {
@@ -178,12 +219,15 @@ func (h *globalToastHUD) view(c *ui.Context) {
 
 	h.mu.Lock()
 	msg := h.msg
+	loading := h.loading
+	startedAt := h.startedAt
 	h.mu.Unlock()
 
 	kind, fg := glasswork.KindDark, ui.Hex("#F5F5F7")
 	if !dark {
 		kind, fg = glasswork.KindLight, ui.Hex("#1D1D1F")
 	}
+	inks := kind.Inks()
 
 	ui.Box(c).Fill().Center().Padding(8).Children(func() {
 		ui.Row(c.Key("global-toast-pill")).
@@ -191,9 +235,45 @@ func (h *globalToastHUD) view(c *ui.Context) {
 			Radius(20).Material(glasswork.Pill(kind)).AlignItems(ui.Center).
 			Transition(glasswork.ToolbarAppearTransition(8)).
 			Children(func() {
-				ui.Icon(c, icons.Check.Active).Size(15.5, 15.5).TextColor(ui.Hex("#34C759")).Shrink(0)
-				ui.Text(c, msg).FontSize(12.5).FontWeight(600).TextColor(fg).SingleLine()
+				if loading {
+					elapsed := time.Since(startedAt)
+					if elapsed < 0 {
+						elapsed = 0
+					}
+					reduceMotion := c.Preferences().ReduceMotion
+					drawOpticalSpinnerDot(c, inks.Accent, elapsed, reduceMotion)
+					ui.Text(c, fmt.Sprintf("%s · %.1fs", msg, elapsed.Seconds())).
+						FontSize(12.5).FontWeight(600).TextColor(fg).SingleLine()
+					if reduceMotion {
+						c.After(500 * time.Millisecond)
+					} else {
+						c.After(100 * time.Millisecond)
+					}
+				} else {
+					ui.Icon(c, icons.Check.Active).Size(15.5, 15.5).TextColor(ui.Hex("#34C759")).Shrink(0)
+					ui.Text(c, msg).FontSize(12.5).FontWeight(600).TextColor(fg).SingleLine()
+				}
 			})
+	})
+}
+
+// drawOpticalSpinnerDot draws a quiet Apple-style pulsing sapphire activity indicator.
+func drawOpticalSpinnerDot(c *ui.Context, accent ui.Color, elapsed time.Duration, reduceMotion bool) {
+	ui.Box(c).Size(14, 14).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) {
+		cx := r.X + r.W/2
+		cy := r.Y + r.H/2
+		if reduceMotion {
+			pt.Fill(ui.Rect{X: cx - 4, Y: cy - 4, W: 8, H: 8}, accent, 4)
+			return
+		}
+		phase := math.Mod(elapsed.Seconds()*1.35, 1.0)
+		// Soft expanding halo ring
+		haloR := float32(3.2 + phase*3.8)
+		haloAlpha := float32((1.0 - phase) * 0.45)
+		pt.Fill(ui.Rect{X: cx - haloR, Y: cy - haloR, W: haloR * 2, H: haloR * 2}, accent.Alpha(haloAlpha), haloR)
+		// Crisp inner optical core
+		coreR := float32(3.3 + 0.45*math.Sin(elapsed.Seconds()*6.0))
+		pt.Fill(ui.Rect{X: cx - coreR, Y: cy - coreR, W: coreR * 2, H: coreR * 2}, accent, coreR)
 	})
 }
 

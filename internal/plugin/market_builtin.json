@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "id": "koma-ai-translate",
+      "name": "AI 划词翻译",
+      "version": "1.0.0",
+      "summary": "将实况文字选中内容或整段 OCR 文本调用任意 OpenAI 兼容 / 本地 Ollama 接口翻译。",
+      "runtime": "js",
+      "slots": ["live_ocr.action", "overlay.action"],
+      "repo": "Kutius/koma-plugins",
+      "subpath": "plugins/koma-ai-translate",
+      "author": "Kutius",
+      "official": true,
+      "tags": ["AI", "翻译", "实况文字"],
+      "permissions_hint": "自定义 API 域名 · 加密密钥",
+      "homepage": "https://github.com/Kutius/koma-plugins/tree/main/plugins/koma-ai-translate"
+    },
+    {
+      "id": "koma-ai-vision",
+      "name": "AI 识图解读",
+      "version": "1.0.0",
+      "summary": "将当前截图发送给多模态模型，一键总结画面、提取 Markdown 表格、识别公式或解释代码报错。",
+      "runtime": "js",
+      "slots": ["overlay.action"],
+      "repo": "Kutius/koma-plugins",
+      "subpath": "plugins/koma-ai-vision",
+      "author": "Kutius",
+      "official": true,
+      "tags": ["AI", "识图", "表格", "公式"],
+      "permissions_hint": "自定义 API 域名 · 加密密钥",
+      "homepage": "https://github.com/Kutius/koma-plugins/tree/main/plugins/koma-ai-vision"
+    },
+    {
+      "id": "koma-webhook-uploader",
+      "name": "图床上传 (Webhook)",
+      "version": "1.0.0",
+      "summary": "以 multipart/form-data 上传截图至自建图床、兰空或任意 Webhook，自动提取链接并复制为 URL 或 Markdown。",
+      "runtime": "js",
+      "slots": ["export.target", "overlay.action"],
+      "repo": "Kutius/koma-plugins",
+      "subpath": "plugins/koma-webhook-uploader",
+      "author": "Kutius",
+      "official": true,
+      "tags": ["图床", "上传", "Markdown"],
+      "permissions_hint": "自定义上传域名 · 可选密钥",
+      "homepage": "https://github.com/Kutius/koma-plugins/tree/main/plugins/koma-webhook-uploader"
+    },
+    {
+      "id": "koma-text-cleaner",
+      "name": "OCR 排版整理",
+      "version": "1.0.0",
+      "summary": "纯离线毫秒级整理 OCR 识别结果：智能合并断行、中英文与数字自动加空格，或一键提取全部链接与邮箱。",
+      "runtime": "js",
+      "slots": ["live_ocr.action"],
+      "repo": "Kutius/koma-plugins",
+      "subpath": "plugins/koma-text-cleaner",
+      "author": "Kutius",
+      "official": true,
+      "tags": ["离线", "排版", "OCR"],
+      "permissions_hint": "零权限 · 纯离线本地沙箱",
+      "homepage": "https://github.com/Kutius/koma-plugins/tree/main/plugins/koma-text-cleaner"
+    }
+  ]
+}

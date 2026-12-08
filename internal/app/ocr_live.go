@@ -16,6 +16,7 @@ import (
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/ocr"
+	"koma/internal/plugin"
 	"koma/internal/redact"
 	"koma/internal/winapi"
 )
@@ -1203,6 +1204,7 @@ type liveOCRBarCallbacks struct {
 	OnOpenSettings   func()
 	OnCopy           func()
 	OnOpenTextWindow func()
+	OnRunPlugin      func(p plugin.InstalledPlugin)
 }
 
 // renderLiveOCRSubControls populates the secondary Liquid Glass bar when in-place
@@ -1329,6 +1331,37 @@ func renderLiveOCRSubControls(
 		})
 		if txtBtn.Clicked() {
 			cb.OnOpenTextWindow()
+		}
+	}
+
+	if cb.OnRunPlugin != nil && appRef != nil && live.HasText() {
+		if ocrPlugins := appRef.LiveOCRPlugins(); len(ocrPlugins) > 0 {
+			glassSep(c, inks)
+			for _, pl := range ocrPlugins {
+				pBtn := ui.Row(c.Key(cb.KeyPrefix+"-plug-"+pl.Manifest.ID)).
+					Height(24).Padding(0, 9, 0, 8).Gap(4).Radius(12).
+					AlignItems(ui.Center).Shrink(0).
+					Role(ui.RoleButton).Label(pl.Manifest.Name).
+					Cursor(ui.CursorPointer).Tooltip(pl.Manifest.Description)
+				if pBtn.Hovered() {
+					pBtn.Background(inks.AccentFill).Border(1, inks.AccentBorder)
+				} else {
+					pBtn.Background(inks.Hover)
+				}
+				pBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+				glasswork.ApplyLiquidButton(pBtn, glasswork.CompactButtonOpts())
+				pBtn.Children(func() {
+					fg := inks.Primary
+					if pBtn.Hovered() {
+						fg = inks.Accent
+					}
+					ui.Icon(c, icons.Plugin.For(pBtn.Hovered() || pBtn.Pressed())).Size(13, 13).TextColor(fg).Shrink(0)
+					ui.Text(c, pl.Manifest.Name).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine().Shrink(0)
+				})
+				if pBtn.Clicked() {
+					cb.OnRunPlugin(pl)
+				}
+			}
 		}
 	}
 

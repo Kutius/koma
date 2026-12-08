@@ -287,6 +287,11 @@ var (
 		`<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.72"><rect x="3" y="4.5" width="18" height="4.5" rx="2" opacity=".55"/><path d="M8.5 15.5L12 12L15.5 15.5"/><path d="M12 12V19.5"/></g>`,
 		`<rect x="3" y="4" width="18" height="5" rx="2.2" fill="currentColor" opacity=".5"/><path fill="currentColor" d="M11.25 13.8V19.5C11.25 19.91 11.59 20.25 12 20.25C12.41 20.25 12.75 19.91 12.75 19.5V13.8L14.97 16.03C15.26 16.32 15.74 16.32 16.03 16.03C16.32 15.74 16.32 15.26 16.03 14.97L12.53 11.47C12.24 11.18 11.76 11.18 11.47 11.47L7.97 14.97C7.68 15.26 7.68 15.74 7.97 16.03C8.26 16.32 8.74 16.32 9.03 16.03L11.25 13.8Z"/>`,
 	)
+	// Plugin: Solar-matched widget-4 modular extension grid (Line Duotone / Bold Duotone)
+	Plugin = pair(
+		`<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.72"><rect x="3" y="3" width="7.2" height="7.2" rx="2.1"/><rect x="13.8" y="13.8" width="7.2" height="7.2" rx="2.1" opacity=".55"/><rect x="3" y="13.8" width="7.2" height="7.2" rx="2.1" opacity=".55"/><path d="M17.4 3.5V9.7M14.3 6.6H20.5"/></g>`,
+		`<rect x="3" y="3" width="7.4" height="7.4" rx="2.2" fill="currentColor"/><rect x="3" y="13.6" width="7.4" height="7.4" rx="2.2" fill="currentColor" opacity=".5"/><rect x="13.6" y="13.6" width="7.4" height="7.4" rx="2.2" fill="currentColor" opacity=".5"/><path fill="currentColor" d="M17.3 3C17.8 3 18.2 3.4 18.2 3.9V5.8H20.1C20.6 5.8 21 6.2 21 6.7C21 7.2 20.6 7.6 20.1 7.6H18.2V9.5C18.2 10 17.8 10.4 17.3 10.4C16.8 10.4 16.4 10 16.4 9.5V7.6H14.5C14 7.6 13.6 7.2 13.6 6.7C13.6 6.2 14 5.8 14.5 5.8H16.4V3.9C16.4 3.4 16.8 3 17.3 3Z"/>`,
+	)
 )
 
 type rgb [3]float64

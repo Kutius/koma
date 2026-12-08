@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"math"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"koma/internal/canvas"
 	"koma/internal/glasswork"
 	"koma/internal/ocr"
+	"koma/internal/plugin"
 	"koma/internal/qr"
 	"koma/internal/winapi"
 )
@@ -166,6 +169,7 @@ type overlayPane struct {
 	redactUntil         time.Time
 	liveOCR             liveTextState
 	liveOCRSkipAutoCopy bool
+	pluginMenuOpen      bool
 
 	// Silent background QR code detection state (scoped to current selection)
 	qrMu          sync.Mutex
@@ -1727,6 +1731,55 @@ func (p *overlayPane) drainPendingRedact() {
 		"未发现敏感信息 · 点击文字可单独打码", "已智能打码 %d 处"); ok {
 		p.setRedactNotice(msg)
 	}
+}
+
+func (p *overlayPane) runOverlayPlugin(pl plugin.InstalledPlugin, slot plugin.Slot, viewW, viewH float32) {
+	p.commitTextEdit()
+	p.rememberSelection(viewW, viewH)
+	finalImg := p.renderFinalSelection(viewW, viewH)
+	ocrText := p.liveOCR.AllText()
+	selText := p.liveOCR.SelectedText()
+	app := p.sessionApp()
+	if app == nil {
+		return
+	}
+	p.pluginMenuOpen = false
+	p.session.closeAll()
+	timeout := time.Duration(pl.Manifest.EffectiveTimeoutMS())*time.Millisecond + 5*time.Second
+	useCardTransition := slot == plugin.SlotLiveOCRAction || slot == plugin.SlotOverlayAction
+	ctx, seq := app.beginPluginRun(pl.Manifest.ID, pl.Manifest.Name, timeout, !useCardTransition)
+	if useCardTransition {
+		preview := strings.TrimSpace(selText)
+		if preview == "" {
+			preview = strings.TrimSpace(ocrText)
+		}
+		app.OpenPluginLoadingCard(pl.Manifest.Name, preview, time.Now(), app.CancelActivePluginRun)
+	}
+	go func() {
+		res, err := app.InvokePlugin(ctx, pl.Manifest.ID, slot, finalImg, ocrText, selText)
+		app.endPluginRun(seq)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				app.ClosePluginLoadingCardIfIdle()
+				return
+			}
+			if useCardTransition {
+				app.OpenPluginResultCard(pl.Manifest.Name, "", "运行失败："+err.Error())
+			} else {
+				app.NotifyToast("插件「" + pl.Manifest.Name + "」失败：" + err.Error())
+			}
+			return
+		}
+		if res.ReplaceImagePath != "" {
+			if raw, readErr := os.ReadFile(res.ReplaceImagePath); readErr == nil && len(raw) > 0 {
+				if img := decodeImageRGBA(raw); img != nil {
+					app.AddHistoryEntryWithPNG(img, raw, pl.Manifest.Name)
+					app.OpenImageInEditorWithAnnotations(img, nil, pl.Manifest.Name)
+				}
+			}
+		}
+		app.ApplyPluginResult(res)
+	}()
 }
 
 func (p *overlayPane) triggerSmartRedact(viewW, viewH float32) {

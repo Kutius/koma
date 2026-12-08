@@ -13,6 +13,7 @@ import (
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/ocr"
+	"koma/internal/plugin"
 )
 
 // tahoeOpticalBackdropShader renders Koma's signature Architectural Fluted-Prism
@@ -175,8 +176,12 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			}
 			ui.Text(c, "Koma").FontSize(13.5).FontWeight(700).LetterSpacing(-0.25).TextColor(tk.textPrimary)
 		})
-		if brand.Clicked() && e.baseImg != nil {
-			e.ClearDocument()
+		if brand.Clicked() {
+			if e.pluginsPageOpen {
+				e.ClosePluginsPage()
+			} else if e.baseImg != nil {
+				e.ClearDocument()
+			}
 		}
 
 		appleGlassDivider(c, tk)
@@ -185,7 +190,30 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 		if appleIconBtn(c, tk, icons.History, "最近截图", histTip, e.historyOpen) {
 			e.historyOpen = !e.historyOpen
 		}
-		if e.baseImg != nil {
+		plugUpdates := 0
+		if e.app != nil {
+			if mgr := e.app.PluginsManager(); mgr != nil {
+				plugUpdates = mgr.UpdateCount()
+			}
+		}
+		plugTip := "管理热插拔扩展与权限"
+		if plugUpdates > 0 {
+			plugTip = fmt.Sprintf("扩展插件（%d 个可用更新）", plugUpdates)
+		}
+		ui.Box(c.Key("top-plug-wrap")).Size(30, 30).Children(func() {
+			if appleIconBtn(c, tk, icons.Plugin, "扩展插件", plugTip, e.pluginsPageOpen) {
+				if e.pluginsPageOpen {
+					e.ClosePluginsPage()
+				} else {
+					e.OpenPluginsPage()
+				}
+			}
+			if plugUpdates > 0 && !e.pluginsPageOpen {
+				ui.Box(c).Absolute().Top(3).Right(3).Size(6, 6).Radius(3).
+					Background(tk.inks.Accent).PassThrough()
+			}
+		})
+		if e.baseImg != nil && !e.pluginsPageOpen {
 			if appleIconBtn(c, tk, icons.CaptureArea, "区域截图", FormatHotkeyTooltip("区域截图", e.app.Hotkey(HotkeyArea)), false) {
 				e.app.StartAreaCapture(true)
 			}
@@ -202,13 +230,13 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 				ui.Textf(c, "%d 秒…", countdown).FontSize(11.5).FontWeight(700).TextColor(ui.Hex("#FF9500")).
 					ContentTransition(glasswork.ContentNumericDown)
 			})
-		} else if e.baseImg != nil && appleIconBtn(c, tk, icons.CaptureDelay, "延时截图", FormatHotkeyTooltip("延时 3 秒截图", e.app.Hotkey(HotkeyDelay)), false) {
+		} else if e.baseImg != nil && !e.pluginsPageOpen && appleIconBtn(c, tk, icons.CaptureDelay, "延时截图", FormatHotkeyTooltip("延时 3 秒截图", e.app.Hotkey(HotkeyDelay)), false) {
 			e.app.StartDelayedCapture(3)
 		}
 	})
 
 	// Top-Right Glasswork Liquid Glass Capsule (when editing an image)
-	if e.baseImg != nil {
+	if e.baseImg != nil && !e.pluginsPageOpen {
 		rightCap := ui.Row(c.Key("studio-top-right")).
 			Absolute().Top(topY).Right(rightX).Height(40).
 			Padding(4, 6, 4, 8).Gap(4).
@@ -239,6 +267,14 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			}
 			if appleIconBtn(c, tk, icons.Save, "保存", "保存 (Ctrl+S)", false) {
 				e.saveComposite()
+			}
+			if e.app != nil && e.app.HasOverlayPlugins() {
+				if appleIconBtn(c, tk, icons.Plugin, "插件", "运行已启用的扩展插件", e.pluginMenuOpen) {
+					e.pluginMenuOpen = !e.pluginMenuOpen
+					if e.pluginMenuOpen {
+						e.exitLiveOCR()
+					}
+				}
 			}
 
 			if glassCTABtn(c, "studio-copy-btn", "复制", "复制", "复制成品图到剪贴板 (Ctrl+C)", icons.Copy.Idle, 30, 15.5, 12.5, 14, 11, 5, 2, tk.inks, false) {
@@ -491,7 +527,7 @@ func drawHomeOpticalReticle(pt *ui.Painter, r ui.Rect, dark bool) {
 }
 
 func (e *EditorState) hasContextualControls() bool {
-	if e.liveOCR.Active {
+	if e.liveOCR.Active || e.pluginMenuOpen {
 		return true
 	}
 	switch e.tool {
@@ -522,6 +558,44 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 				sub.Clicked()
 
 				sub.Children(func() {
+					if e.pluginMenuOpen && e.app != nil {
+						pls := e.app.OverlayPlugins()
+						if len(pls) == 0 {
+							ui.Text(c, "暂无已启用的扩展插件").FontSize(11.5).TextColor(tk.textSecondary).SingleLine()
+							return
+						}
+						for _, pl := range pls {
+							btn := ui.Row(c.Key("studio-plug-"+pl.Manifest.ID)).
+								Height(26).Padding(0, 10, 0, 9).Gap(5).Radius(13).
+								AlignItems(ui.Center).Shrink(0).
+								Role(ui.RoleButton).Label(pl.Manifest.Name).
+								Cursor(ui.CursorPointer).Tooltip(pl.Manifest.Description)
+							fg := tk.textPrimary
+							if btn.Hovered() {
+								btn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
+								fg = tk.inks.Accent
+							} else {
+								btn.Background(tk.hoverFill)
+							}
+							btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+							glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
+							btn.Children(func() {
+								ui.Icon(c, icons.Plugin.For(btn.Hovered() || btn.Pressed())).Size(13.5, 13.5).TextColor(fg).Shrink(0)
+								ui.Text(c, pl.Manifest.Name).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine().Shrink(0)
+							})
+							if btn.Clicked() {
+								slot := plugin.SlotOverlayAction
+								if pl.Manifest.HasSlot(plugin.SlotExportTarget) && !pl.Manifest.HasSlot(plugin.SlotOverlayAction) {
+									slot = plugin.SlotExportTarget
+								} else if pl.Manifest.HasSlot(plugin.SlotImageProcessor) && !pl.Manifest.HasSlot(plugin.SlotOverlayAction) {
+									slot = plugin.SlotImageProcessor
+								}
+								e.runStudioPlugin(pl, slot)
+								return
+							}
+						}
+						return
+					}
 					if e.liveOCR.Active {
 						renderLiveOCRSubControls(c, e.app, &e.liveOCR, tk.inks, liveOCRBarCallbacks{
 							KeyPrefix: "studio-ocr",
@@ -536,6 +610,9 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 							},
 							OnOpenTextWindow: func() {
 								e.openLiveOCRTextWindow()
+							},
+							OnRunPlugin: func(pl plugin.InstalledPlugin) {
+								e.runStudioPlugin(pl, plugin.SlotLiveOCRAction)
 							},
 						})
 						return

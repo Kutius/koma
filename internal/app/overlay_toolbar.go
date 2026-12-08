@@ -11,6 +11,7 @@ import (
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/ocr"
+	"koma/internal/plugin"
 	"koma/internal/winapi"
 )
 
@@ -135,7 +136,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		subW = 540
 	}
 
-	showSub := p.activeTool != canvas.ToolSelect || p.liveOCR.Active
+	showSub := p.activeTool != canvas.ToolSelect || p.liveOCR.Active || p.pluginMenuOpen
 	barX, barY, subX, subY, placeSubBelow := ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW, showSub)
 
 	// Sample adaptive glass surface once per bar placement so it never flickers between Light/Dark!
@@ -214,6 +215,15 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			p.commitSave(viewW, viewH)
 			return
 		}
+		if appRef != nil && appRef.HasOverlayPlugins() {
+			if glassToolBtn(c, inks, icons.Plugin, "插件", "运行已启用的扩展插件", p.pluginMenuOpen, false) {
+				p.pluginMenuOpen = !p.pluginMenuOpen
+				if p.pluginMenuOpen {
+					p.exitLiveOCR()
+					p.activeTool = canvas.ToolSelect
+				}
+			}
+		}
 		if p.capture.HDR != nil {
 			hdrBtn := ui.Row(c.Key("qq-save-hdr-btn")).
 				Height(28).Padding(0, 8, 0, 8).Margin(0, 2, 0, 2).
@@ -276,6 +286,44 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		subBar.Clicked()
 
 		subBar.Children(func() {
+			if p.pluginMenuOpen && p.session.app != nil {
+				pls := p.session.app.OverlayPlugins()
+				if len(pls) == 0 {
+					ui.Text(c, "暂无已启用的选区插件").FontSize(11.5).TextColor(inks.Secondary).SingleLine()
+					return
+				}
+				for _, pl := range pls {
+					btn := ui.Row(c.Key("qq-plug-"+pl.Manifest.ID)).
+						Height(26).Padding(0, 10, 0, 9).Gap(5).Radius(13).
+						AlignItems(ui.Center).Shrink(0).
+						Role(ui.RoleButton).Label(pl.Manifest.Name).
+						Cursor(ui.CursorPointer).Tooltip(pl.Manifest.Description)
+					fg := inks.Primary
+					if btn.Hovered() {
+						btn.Background(inks.AccentFill).Border(1, inks.AccentBorder)
+						fg = inks.Accent
+					} else {
+						btn.Background(inks.Hover)
+					}
+					btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+					glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
+					btn.Children(func() {
+						ui.Icon(c, icons.Plugin.For(btn.Hovered() || btn.Pressed())).Size(13.5, 13.5).TextColor(fg).Shrink(0)
+						ui.Text(c, pl.Manifest.Name).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine().Shrink(0)
+					})
+					if btn.Clicked() {
+						slot := plugin.SlotOverlayAction
+						if pl.Manifest.HasSlot(plugin.SlotExportTarget) && !pl.Manifest.HasSlot(plugin.SlotOverlayAction) {
+							slot = plugin.SlotExportTarget
+						} else if pl.Manifest.HasSlot(plugin.SlotImageProcessor) && !pl.Manifest.HasSlot(plugin.SlotOverlayAction) {
+							slot = plugin.SlotImageProcessor
+						}
+						p.runOverlayPlugin(pl, slot, viewW, viewH)
+						return
+					}
+				}
+				return
+			}
 			if p.liveOCR.Active {
 				renderLiveOCRSubControls(c, p.session.app, &p.liveOCR, inks, liveOCRBarCallbacks{
 					KeyPrefix: "qq-ocr",
@@ -294,6 +342,9 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 					},
 					OnOpenTextWindow: func() {
 						p.openLiveOCRTextWindow(viewW, viewH)
+					},
+					OnRunPlugin: func(pl plugin.InstalledPlugin) {
+						p.runOverlayPlugin(pl, plugin.SlotLiveOCRAction, viewW, viewH)
 					},
 				})
 				return

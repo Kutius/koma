@@ -1,10 +1,13 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"image"
+	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -22,15 +25,21 @@ import (
 // selectable/editable text, one-click engine switch, and one-click copy.
 // Closing the window drops all buffers and triggers immediate memory reclaim.
 type ocrResultWindow struct {
-	mu      sync.Mutex
-	app     *App
-	win     *mygo.Window
-	srcImg  *image.RGBA
-	engine  ocr.Engine
-	loading bool
-	text    string
-	errMsg  string
-	lines   int
+	mu            sync.Mutex
+	app           *App
+	win           *mygo.Window
+	srcImg        *image.RGBA
+	engine        ocr.Engine
+	loading       bool
+	pluginMode    bool
+	pluginTitle   string
+	loadingMsg    string
+	sourcePreview string
+	startedAt     time.Time
+	onCancel      func()
+	text          string
+	errMsg        string
+	lines         int
 }
 
 // RecognizeOCR runs Koma's configured offline OCR engine (PP-OCRv6 with automatic
@@ -202,15 +211,16 @@ func drawWordRedactHint(pt *ui.Painter, r ui.Rect, wholeLine bool) {
 }
 
 type pendingRedactJob struct {
-	gen       int
-	selRect   image.Rectangle
-	res       winapi.OCRResult
-	eng       ocr.Engine
-	words     []winapi.OCRWord
-	kind      canvas.Tool
-	style     canvas.MosaicStyle
-	blockSize int
-	errMsg    string
+	gen         int
+	selRect     image.Rectangle
+	res         winapi.OCRResult
+	eng         ocr.Engine
+	words       []winapi.OCRWord
+	pluginRects []image.Rectangle
+	kind        canvas.Tool
+	style       canvas.MosaicStyle
+	blockSize   int
+	errMsg      string
 }
 
 // smartRedactState coordinates offline OCR token caching and async sensitive-info
@@ -327,7 +337,15 @@ func (s *smartRedactState) drainSmartRedact(
 	if srcImg != nil {
 		live.CacheResult(out.res, out.eng, out.selRect)
 	}
-	if n := s.applyAndCache(appRef, srcImg, out.words, out.selRect, out.kind, out.style, out.blockSize, annot); n > 0 {
+	n := s.applyAndCache(appRef, srcImg, out.words, out.selRect, out.kind, out.style, out.blockSize, annot)
+	if len(out.pluginRects) > 0 && srcImg != nil {
+		shifted := make([]image.Rectangle, 0, len(out.pluginRects))
+		for _, rc := range out.pluginRects {
+			shifted = append(shifted, rc.Add(out.selRect.Min))
+		}
+		n += annot.redactPixelRects(shifted, out.selRect)
+	}
+	if n > 0 {
 		return fmt.Sprintf(foundFmt, n), true
 	}
 	return emptyNotice, true
@@ -376,6 +394,12 @@ func (s *smartRedactState) startSmartRedact(
 			out.errMsg = "识别失败：" + err.Error()
 		} else {
 			out.res, out.eng, out.words = res, usedEng, res.Words
+			// Fail-Closed privacy contract: any enabled redact.detector plugin error aborts redaction.
+			if pRects, pErr := appRef.RunRedactDetectorPlugins(context.Background(), target, res.Text); pErr != nil {
+				out.errMsg = pErr.Error()
+			} else {
+				out.pluginRects = pRects
+			}
 		}
 		s.redactMu.Lock()
 		if s.redactGen == gen {
@@ -433,6 +457,12 @@ func (a *App) OpenOCRTextWindow(img *image.RGBA, text string, lines int, eng ocr
 	ow.mu.Lock()
 	ow.srcImg = img
 	ow.engine = eng
+	ow.pluginMode = false
+	ow.pluginTitle = ""
+	ow.loadingMsg = ""
+	ow.sourcePreview = ""
+	ow.startedAt = time.Time{}
+	ow.onCancel = nil
 	ow.loading = false
 	ow.text = text
 	ow.lines = max(1, lines)
@@ -449,10 +479,114 @@ func (a *App) OpenOCRTextWindow(img *image.RGBA, text string, lines int, eng ocr
 	}
 }
 
+// OpenPluginLoadingCard opens (or transitions) the floating Liquid Glass result card
+// directly into a live waiting state with elapsed timer, optional source text preview,
+// and Cancel action so clicking Translate/Vision in Live OCR has zero blank gap.
+func (a *App) OpenPluginLoadingCard(title, sourcePreview string, startedAt time.Time, onCancel func()) {
+	if startedAt.IsZero() {
+		startedAt = time.Now()
+	}
+	preview := strings.TrimSpace(sourcePreview)
+	if r := []rune(preview); len(r) > 120 {
+		preview = string(r[:120]) + "…"
+	}
+	open := func() {
+		ow := a.openOCRWindow()
+		ow.mu.Lock()
+		ow.srcImg = nil
+		ow.pluginMode = true
+		ow.pluginTitle = title
+		ow.loadingMsg = "正在等待「" + title + "」响应"
+		ow.sourcePreview = preview
+		ow.startedAt = startedAt
+		ow.onCancel = onCancel
+		ow.loading = true
+		ow.text = ""
+		ow.errMsg = ""
+		ow.lines = 0
+		w := ow.win
+		ow.mu.Unlock()
+		if w != nil {
+			w.Update(func() {})
+		}
+	}
+	if mygo.App.IsReady() {
+		go mygo.RunOnMain(open)
+	} else {
+		open()
+	}
+}
+
+// OpenPluginResultCard transitions the open floating plugin card in place (or opens it)
+// to present a plugin's returned card text or error message cleanly.
+func (a *App) OpenPluginResultCard(title, text, errMsg string) {
+	if strings.TrimSpace(title) == "" {
+		title = "插件结果"
+	}
+	show := func() {
+		ow := a.openOCRWindow()
+		ow.mu.Lock()
+		ow.srcImg = nil
+		ow.pluginMode = true
+		ow.pluginTitle = title
+		ow.loadingMsg = ""
+		ow.onCancel = nil
+		ow.loading = false
+		ow.text = text
+		ow.errMsg = errMsg
+		if strings.TrimSpace(text) != "" {
+			ow.lines = max(1, strings.Count(text, "\n")+1)
+		} else {
+			ow.lines = 0
+		}
+		w := ow.win
+		ow.mu.Unlock()
+		if w != nil {
+			w.Update(func() {})
+		}
+	}
+	if mygo.App.IsReady() {
+		go mygo.RunOnMain(show)
+	} else {
+		show()
+	}
+}
+
+// ClosePluginLoadingCardIfIdle closes the floating card only if it is still showing
+// a plugin loading state (e.g. plugin finished with only a toast or was canceled).
+func (a *App) ClosePluginLoadingCardIfIdle() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	ow := a.ocrWin
+	a.mu.Unlock()
+	if ow == nil {
+		return
+	}
+	ow.mu.Lock()
+	shouldClose := ow.pluginMode && ow.loading
+	ow.onCancel = nil
+	ow.mu.Unlock()
+	if shouldClose {
+		if mygo.App.IsReady() {
+			go mygo.RunOnMain(ow.Close)
+		} else {
+			ow.Close()
+		}
+	}
+}
+
 func (o *ocrResultWindow) runRecognition(img *image.RGBA, eng ocr.Engine) {
 	o.mu.Lock()
 	o.srcImg = img
 	o.engine = eng
+	o.pluginMode = false
+	o.pluginTitle = ""
+	o.loadingMsg = ""
+	o.sourcePreview = ""
+	o.startedAt = time.Time{}
+	o.onCancel = nil
 	o.loading = true
 	o.text = ""
 	o.errMsg = ""
@@ -487,11 +621,14 @@ func (o *ocrResultWindow) runRecognition(img *image.RGBA, eng ocr.Engine) {
 
 func (a *App) openOCRWindow() *ocrResultWindow {
 	a.mu.Lock()
-	if a.ocrWin != nil && a.ocrWin.win != nil {
+	if a.ocrWin != nil && (a.ocrWin.win != nil || !mygo.App.IsReady()) {
 		ow := a.ocrWin
+		w := ow.win
 		a.mu.Unlock()
-		ow.win.Show()
-		ow.win.Focus()
+		if w != nil {
+			w.Show()
+			w.Focus()
+		}
 		return ow
 	}
 	a.mu.Unlock()
@@ -545,11 +682,17 @@ func (a *App) openOCRWindow() *ocrResultWindow {
 		}
 		a.mu.Unlock()
 		ow.mu.Lock()
+		cancelFn := ow.onCancel
+		wasLoading := ow.pluginMode && ow.loading
 		ow.srcImg = nil
 		ow.text = ""
 		ow.errMsg = ""
+		ow.onCancel = nil
 		ow.win = nil
 		ow.mu.Unlock()
+		if wasLoading && cancelFn != nil {
+			cancelFn()
+		}
 		reclaimMemoryAsync()
 		a.scheduleTrayTrim()
 	})
@@ -599,6 +742,12 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 
 	o.mu.Lock()
 	loading := o.loading
+	pluginMode := o.pluginMode
+	pluginTitle := o.pluginTitle
+	loadingMsg := o.loadingMsg
+	sourcePreview := o.sourcePreview
+	startedAt := o.startedAt
+	onCancel := o.onCancel
 	errMsg := o.errMsg
 	lines := o.lines
 	eng := o.engine
@@ -641,49 +790,61 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 	card.Children(func() {
 		// Header bar
 		ui.Row(c.Key("ocr-header")).AlignItems(ui.Center).Gap(9).Shrink(0).Children(func() {
-			ui.Box(c).Size(28, 28).Radius(9).Center().
-				Background(inks.AccentFill).Border(1, inks.AccentBorder).Children(func() {
-				ui.Icon(c, icons.OCR.Active).Size(15.5, 15.5).TextColor(inks.Accent).Shrink(0)
-			})
-			ui.Text(c, "文字识别").FontSize(15.5).FontWeight(700).LetterSpacing(-0.25).TextColor(textPrimary).SingleLine()
-
-			// Interactive engine pill: switch engines immediately if PP-OCRv6 is installed,
-			// or jump straight to Settings to download PP-OCRv6 on demand.
-			ppInstalled := o.app.PPOCRInstalled()
-			engTip := "点击前往「设置 → 文字识别」按需下载高精度 PP-OCRv6"
-			if ppInstalled {
-				if eng == ocr.EnginePPOCRv6 {
-					engTip = "当前使用 PP-OCRv6，点击切换为系统原生重识别"
+			headerIcon := icons.OCR.Active
+			headerTitle := "文字识别"
+			if pluginMode {
+				headerIcon = icons.Plugin.Active
+				if strings.TrimSpace(pluginTitle) != "" {
+					headerTitle = pluginTitle
 				} else {
-					engTip = "当前使用系统原生，点击切换为 PP-OCRv6 重识别"
+					headerTitle = "扩展插件"
 				}
 			}
-			engPill := ui.Row(c.Key("ocr-engine-pill")).
-				Height(24).Padding(0, 9, 0, 9).Radius(12).AlignItems(ui.Center).Shrink(0).
-				Background(secBtnBg).Border(1, hairline).
-				Role(ui.RoleButton).Label("切换识别引擎").
-				Cursor(ui.CursorPointer).Tooltip(engTip)
-			if eng == ocr.EnginePPOCRv6 {
-				engPill.Background(inks.AccentFill).Border(1, inks.AccentBorder)
-			}
-			engCol := textSecondary
-			if eng == ocr.EnginePPOCRv6 {
-				engCol = inks.Accent
-			}
-			glasswork.ApplyLiquidButton(engPill, glasswork.CompactButtonOpts())
-			engPill.Children(func() {
-				ui.Text(c, eng.DisplayName()).FontSize(11).FontWeight(600).TextColor(engCol).SingleLine()
+			ui.Box(c).Size(28, 28).Radius(9).Center().
+				Background(inks.AccentFill).Border(1, inks.AccentBorder).Children(func() {
+				ui.Icon(c, headerIcon).Size(15.5, 15.5).TextColor(inks.Accent).Shrink(0)
 			})
-			if engPill.Clicked() && !loading {
-				if ppInstalled && srcImg != nil {
-					next := ocr.EnginePPOCRv6
+			ui.Text(c, headerTitle).FontSize(15.5).FontWeight(700).LetterSpacing(-0.25).TextColor(textPrimary).SingleLine()
+
+			if !pluginMode {
+				// Interactive engine pill: switch engines immediately if PP-OCRv6 is installed,
+				// or jump straight to Settings to download PP-OCRv6 on demand.
+				ppInstalled := o.app.PPOCRInstalled()
+				engTip := "点击前往「设置 → 文字识别」按需下载高精度 PP-OCRv6"
+				if ppInstalled {
 					if eng == ocr.EnginePPOCRv6 {
-						next = ocr.EngineSystem
+						engTip = "当前使用 PP-OCRv6，点击切换为系统原生重识别"
+					} else {
+						engTip = "当前使用系统原生，点击切换为 PP-OCRv6 重识别"
 					}
-					o.app.SetOCREngine(next)
-					o.runRecognition(srcImg, next)
-				} else {
-					o.app.ShowSettings()
+				}
+				engPill := ui.Row(c.Key("ocr-engine-pill")).
+					Height(24).Padding(0, 9, 0, 9).Radius(12).AlignItems(ui.Center).Shrink(0).
+					Background(secBtnBg).Border(1, hairline).
+					Role(ui.RoleButton).Label("切换识别引擎").
+					Cursor(ui.CursorPointer).Tooltip(engTip)
+				if eng == ocr.EnginePPOCRv6 {
+					engPill.Background(inks.AccentFill).Border(1, inks.AccentBorder)
+				}
+				engCol := textSecondary
+				if eng == ocr.EnginePPOCRv6 {
+					engCol = inks.Accent
+				}
+				glasswork.ApplyLiquidButton(engPill, glasswork.CompactButtonOpts())
+				engPill.Children(func() {
+					ui.Text(c, eng.DisplayName()).FontSize(11).FontWeight(600).TextColor(engCol).SingleLine()
+				})
+				if engPill.Clicked() && !loading {
+					if ppInstalled && srcImg != nil {
+						next := ocr.EnginePPOCRv6
+						if eng == ocr.EnginePPOCRv6 {
+							next = ocr.EngineSystem
+						}
+						o.app.SetOCREngine(next)
+						o.runRecognition(srcImg, next)
+					} else {
+						o.app.ShowSettings()
+					}
 				}
 			}
 
@@ -706,10 +867,55 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 
 		// Body
 		if loading {
-			ui.Column(c).Grow(1).Center().Gap(10).Radius(14).Background(fieldBg).Border(1, hairline).Children(func() {
-				ui.Icon(c, icons.OCR.Active).Size(28, 28).TextColor(inks.Accent)
-				ui.Text(c, "正在识别文字…").FontSize(13).FontWeight(600).TextColor(textSecondary)
-			})
+			if pluginMode {
+				elapsed := time.Since(startedAt)
+				if startedAt.IsZero() || elapsed < 0 {
+					elapsed = 0
+				}
+				reduceMotion := c.Preferences().ReduceMotion
+				msg := loadingMsg
+				if msg == "" {
+					msg = "正在等待插件响应"
+				}
+				ui.Column(c.Key("plugin-card-loading")).Grow(1).Center().Padding(20, 24, 20, 24).Gap(12).
+					Radius(14).Background(fieldBg).Border(1, hairline).Children(func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						drawOpticalSpinnerDot(c, inks.Accent, elapsed, reduceMotion)
+						ui.Text(c, fmt.Sprintf("%s… %.1fs", msg, elapsed.Seconds())).
+							FontSize(13.5).FontWeight(600).TextColor(textPrimary).SingleLine()
+					})
+					ui.Box(c).Width(240).Height(3).Radius(1.5).Draw(func(pt *ui.Painter, r ui.Rect) {
+						pt.Fill(r, inks.Accent.Alpha(0.16), 1.5)
+						if reduceMotion {
+							pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * 0.45, H: r.H}, inks.Accent.Alpha(0.75), 1.5)
+							return
+						}
+						pos := float32(math.Mod(elapsed.Seconds()*0.68, 1.35)) - 0.35
+						segW := r.W * 0.35
+						x0 := max(r.X, r.X+pos*r.W)
+						x1 := min(r.X+r.W, r.X+pos*r.W+segW)
+						if x1 > x0 {
+							pt.Fill(ui.Rect{X: x0, Y: r.Y, W: x1 - x0, H: r.H}, inks.Accent, 1.5)
+						}
+					})
+					if sourcePreview != "" {
+						ui.Box(c).MaxWidth(380).Padding(8, 12, 8, 12).Radius(10).
+							Background(inks.Hover).Border(1, hairline).Children(func() {
+							ui.Text(c, sourcePreview).FontSize(11.5).TextColor(textSecondary).LineHeight(1.4)
+						})
+					}
+				})
+				if reduceMotion {
+					c.After(500 * time.Millisecond)
+				} else {
+					c.After(100 * time.Millisecond)
+				}
+			} else {
+				ui.Column(c).Grow(1).Center().Gap(10).Radius(14).Background(fieldBg).Border(1, hairline).Children(func() {
+					ui.Icon(c, icons.OCR.Active).Size(28, 28).TextColor(inks.Accent)
+					ui.Text(c, "正在识别文字…").FontSize(13).FontWeight(600).TextColor(textSecondary)
+				})
+			}
 		} else if errMsg != "" {
 			ui.Column(c).Grow(1).Center().Padding(16).Gap(8).Radius(14).Background(fieldBg).Border(1, hairline).Children(func() {
 				ui.Text(c, errMsg).FontSize(13).FontWeight(500).TextColor(textSecondary)
@@ -723,6 +929,28 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 
 		// Footer actions
 		ui.Row(c.Key("ocr-footer")).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
+			if loading && pluginMode && onCancel != nil {
+				ui.Box(c).Grow(1)
+				cancelBtn := ui.Row(c.Key("plugin-card-cancel")).
+					Height(32).Padding(0, 14, 0, 14).Radius(16).AlignItems(ui.Center).
+					Background(secBtnBg).Border(1, hairline).
+					Role(ui.RoleButton).Label("取消插件请求").
+					Cursor(ui.CursorPointer).Tooltip("取消等待并关闭 (Esc)")
+				fg := textSecondary
+				if cancelBtn.Hovered() {
+					cancelBtn.Background(inks.DangerFill).Border(1, inks.Danger.Alpha(0.35))
+					fg = inks.Danger
+				}
+				glasswork.ApplyLiquidButton(cancelBtn, glasswork.CompactButtonOpts())
+				cancelBtn.Children(func() {
+					ui.Text(c, "取消").FontSize(12.5).FontWeight(600).TextColor(fg)
+				})
+				if cancelBtn.Clicked() {
+					onCancel()
+					o.Close()
+				}
+				return
+			}
 			if !loading && errMsg == "" && textLen > 0 {
 				ui.Box(c).Padding(3, 9, 3, 9).Radius(9).
 					Background(inks.Hover).Border(1, hairline).Children(func() {

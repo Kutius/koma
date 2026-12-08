@@ -67,6 +67,32 @@ jobs:
         run: |
           gh release upload "$GITHUB_REF_NAME" build/windows-amd64/Koma.exe \
             --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Build and upload koma-js-host (windows/amd64 + windows/arm64)
+        if: matrix.name == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          out_dir="$(pwd)/build/js-host"
+          mkdir -p "$out_dir"
+          pushd cmd/koma-js-host >/dev/null
+          for arch in amd64 arm64; do
+            stage="${out_dir}/${arch}"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS=windows GOARCH="$arch" \
+              go build -tags purego -trimpath \
+              -ldflags="-s -w -X main.hostVersion=${ver}" \
+              -o "${stage}/koma-js-host.exe" .
+            (cd "$stage" && zip -q -9 "${out_dir}/koma-js-host-windows-${arch}.zip" koma-js-host.exe)
+          done
+          popd >/dev/null
+          (cd "$out_dir" && sha256sum koma-js-host-windows-amd64.zip koma-js-host-windows-arm64.zip > koma-js-host-SHA256SUMS)
+          gh release upload "$GITHUB_REF_NAME" \
+            "${out_dir}/koma-js-host-windows-amd64.zip" \
+            "${out_dir}/koma-js-host-windows-arm64.zip" \
+            "${out_dir}/koma-js-host-SHA256SUMS" \
+            --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:
     needs: [verify, build]
@@ -87,7 +113,10 @@ jobs:
             "koma-setup-${ver}-amd64.exe" \
             "koma-setup-${ver}-arm64.exe" \
             "update-windows-amd64.json" \
-            "update-windows-arm64.json"; do
+            "update-windows-arm64.json" \
+            "koma-js-host-windows-amd64.zip" \
+            "koma-js-host-windows-arm64.zip" \
+            "koma-js-host-SHA256SUMS"; do
             if ! printf '%s\n' "$assets" | grep -Fxq "$required"; then
               echo "Missing required release asset: $required" >&2
               exit 1
