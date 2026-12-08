@@ -1332,12 +1332,12 @@ func renderLiveOCRSubControls(
 		}
 	}
 
-	if cb.OnCopy != nil && live.HasText() {
-		copyLabel, copyTip := "复制全部", "复制全部 (Ctrl+C)"
-		if hasSel {
-			copyLabel, copyTip = "复制选中", "复制选中 (Ctrl+C)"
-		}
-		if glassCTABtn(c, cb.KeyPrefix+"-copy", copyLabel, copyLabel, copyTip, icons.Copy.Idle, 26, 14, 11.5, 11, 9, 5, 0, inks, false) {
+	// When text is selected, the floating quick-copy pill directly beside the
+	// selection owns the primary Copy CTA so two competing blue copy buttons never
+	// appear on screen at once. When nothing is selected, the bottom bar provides
+	// the primary "复制全部" action.
+	if !hasSel && cb.OnCopy != nil && live.HasText() {
+		if glassCTABtn(c, cb.KeyPrefix+"-copy", "复制全部", "复制全部", "复制全部 (Ctrl+C)", icons.Copy.Idle, 26, 14, 11.5, 11, 9, 5, 0, inks, false) {
 			cb.OnCopy()
 		}
 	}
@@ -1348,6 +1348,7 @@ func renderLiveOCRSubControls(
 type liveOCRQuickPillActions struct {
 	OnOpenURL func(u string)
 	OnRedact  func()
+	IsClosed  func() bool
 }
 
 // renderLiveOCRQuickCopyPill renders a compact floating Liquid Glass action pill
@@ -1435,6 +1436,9 @@ func renderLiveOCRQuickCopyPill(
 		}
 		if glassCTABtn(c, key+"-copy", "复制", "复制文字", copyTip, icons.Copy.Idle, 26, 13.5, 11.5, 10, 8, 4, 0, inks, false) && onCopy != nil {
 			onCopy()
+			if act.IsClosed != nil && act.IsClosed() {
+				return
+			}
 		}
 
 		if isURL && act.OnOpenURL != nil {
@@ -1457,6 +1461,9 @@ func renderLiveOCRQuickCopyPill(
 			})
 			if openBtn.Clicked() {
 				act.OnOpenURL(actionURL)
+				if act.IsClosed != nil && act.IsClosed() {
+					return
+				}
 			}
 		}
 

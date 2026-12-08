@@ -80,6 +80,9 @@ type App struct {
 
 	// Preferences & settings
 	settingsPath   string
+	logDir         string
+	logMu          sync.Mutex
+	diagLogEnabled bool
 	themeMode      ThemeMode
 	systemDark     bool
 	darkMode       bool
@@ -227,6 +230,7 @@ func (a *App) SetSystemDarkForTest(dark bool) {
 // Run starts the Koma desktop application lifecycle.
 func (a *App) Run() error {
 	mygo.App.SetName("Koma")
+	_ = a.InitDiagnosticLogs()
 	a.setupUpdater()
 
 	// Stay resident in the system tray when windows close so hotkeys stay instant.
@@ -247,7 +251,9 @@ func (a *App) Run() error {
 		// Open Studio (hidden when launched silently at Windows login) so MyGo's
 		// shared D3D11 device, shaders, and DirectWrite fonts stay warm while Koma
 		// rests in the system tray for instant hotkeys and instant Studio reopen.
-		a.openEditorWindow(mygo.App.WasOpenedAtLogin())
+		startHidden := mygo.App.WasOpenedAtLogin()
+		a.LogEvent("ready", "displays=%d startHidden=%v ocrEngine=%s", len(mygo.Screen.Displays()), startHidden, a.OCREngine())
+		a.openEditorWindow(startHidden)
 	})
 
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
@@ -257,6 +263,7 @@ func (a *App) Run() error {
 	})
 
 	mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
+		a.LogEvent("quit", "graceful shutdown")
 		mygo.GlobalShortcut.UnregisterAll()
 		a.WaitHistoryIO()
 		if a.tray != nil {

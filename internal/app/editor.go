@@ -79,6 +79,7 @@ type EditorState struct {
 	historyOpen            bool
 	settingsOpen           bool
 	settingsTab            settingsTab
+	settingsHasCrashLog    bool
 	openAtLoginToggle      bool
 	autoCheckUpdatesToggle bool
 	quickSaveToggle        bool

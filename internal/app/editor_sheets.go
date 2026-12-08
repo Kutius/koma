@@ -65,6 +65,7 @@ func (e *EditorState) OpenSettingsTab(tab settingsTab) {
 	e.persistHistoryToggle = e.app.PersistHistory()
 	e.ocrAutoCopyToggle = e.app.OCRAutoCopy()
 	e.redactKeywordsInput = e.app.RedactKeywords()
+	e.settingsHasCrashLog = e.app.HasCrashLog()
 	e.syncSettingsSelectChoices()
 	e.stopRecordingHotkey()
 	e.closeSettingsSelects()
@@ -429,7 +430,7 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 
 func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 	// Balanced 2-column macOS Tahoe grouped inset layout:
-	// Left: 常规 (4) + 软件更新 (2)  |  Right: 保存偏好 (3) + 文字识别 (4)
+	// Left: 常规 (4) + 更新与诊断 (3)  |  Right: 保存偏好 (3) + 文字识别 (4)
 	ui.Row(c.Key("settings-general-columns")).Gap(20).AlignItems(ui.Start).Children(func() {
 		// Left column: General + Updates
 		ui.Column(c).Width(352).Gap(16).Children(func() {
@@ -491,7 +492,7 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 			})
 
 			ui.Column(c).Gap(7).Children(func() {
-				settingsSectionTitle(c, tk, "软件更新")
+				settingsSectionTitle(c, tk, "更新与诊断")
 				settingsGroupCard(c, tk, func() {
 					e.renderLiquidSwitchRow(c, tk, "settings-autocheck", "自动检查更新", &e.autoCheckUpdatesToggle, func(on bool) {
 						e.app.SetAutomaticUpdateChecks(on)
@@ -544,6 +545,40 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 						})
 						if checkBtn.Clicked() {
 							e.app.CheckForUpdates()
+						}
+					})
+					settingsInsetDivider(c, tk)
+
+					hasCrash := e.settingsHasCrashLog
+					ui.Row(c.Key("settings-diag-log-row")).
+						Height(40).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
+							ui.Text(c, "诊断日志").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).SingleLine()
+							if hasCrash {
+								settingsBadge(c, "含崩溃记录", tk.inks.DangerFill, tk.inks.Danger.Alpha(0.35), tk.inks.Danger, "检测到未捕获异常日志，反馈问题时可附上 crash.log")
+							}
+						})
+
+						logBtn := ui.Row(c.Key("settings-open-log-dir")).
+							Height(26).Padding(0, 11, 0, 9).Gap(5).Radius(8).
+							AlignItems(ui.Center).Shrink(0).
+							Role(ui.RoleButton).Label("打开诊断日志目录").
+							Cursor(ui.CursorPointer).Tooltip("打开本地崩溃与运行日志目录（不记录剪贴板或识别文本）")
+						logFg := tk.textPrimary
+						if logBtn.Hovered() {
+							logBtn.Background(tk.hoverFill).Border(1, tk.inks.AccentBorder)
+							logFg = tk.inks.Accent
+						} else {
+							styleSettingsFieldSurface(logBtn, tk)
+						}
+						logBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+						glasswork.ApplyLiquidButton(logBtn, glasswork.CompactButtonOpts())
+						logBtn.Children(func() {
+							ui.Icon(c, icons.FolderOpen.For(logBtn.Hovered() || logBtn.Pressed())).Size(13.5, 13.5).Shrink(0).TextColor(logFg).ContentTransition(glasswork.ContentIcon)
+							ui.Text(c, "打开目录").FontSize(11.5).FontWeight(600).TextColor(logFg).SingleLine().Shrink(0)
+						})
+						if logBtn.Clicked() {
+							e.app.OpenLogDir()
 						}
 					})
 				})

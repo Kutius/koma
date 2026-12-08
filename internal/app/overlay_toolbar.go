@@ -119,6 +119,9 @@ func (p *overlayPane) renderCleanWindowCornerChip(c *ui.Context, viewW, viewH fl
 }
 
 func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) {
+	if p.session.isClosed() || p.capture.Image == nil {
+		return
+	}
 	x0, y0, x1, y1 := p.normSel()
 	const mainBarH float32 = 44
 	const subBarH float32 = 40
@@ -186,6 +189,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		appRef := p.sessionApp()
 		if glassToolBtn(c, inks, icons.LongCapture, "长截图", FormatHotkeyTooltip("滚动长截图", appRef.LocalShortcut(LocalActionLongCapture)), false, false) {
 			p.commitLongCapture(viewW, viewH)
+			return
 		}
 		ocrTip := FormatHotkeyTooltip("提取文字", appRef.LocalShortcut(LocalActionOCR))
 		if appRef != nil && appRef.OCRAutoCopy() {
@@ -194,15 +198,21 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		if glassToolBtn(c, inks, icons.OCR, "提取文字", ocrTip, p.liveOCR.Active, false) {
 			p.liveOCRSkipAutoCopy = c.Modifiers()&ui.Alt != 0
 			p.toggleLiveOCR(viewW, viewH)
+			if p.session.isClosed() {
+				return
+			}
 		}
 		if glassToolBtn(c, inks, icons.Pin, "贴图", FormatHotkeyTooltip("贴图到桌面", appRef.LocalShortcut(LocalActionPin)), false, false) {
 			p.commitPin(viewW, viewH)
+			return
 		}
 		if glassToolBtn(c, inks, icons.EditStudio, "编辑", FormatHotkeyTooltip("在工作台继续编辑", appRef.LocalShortcut(LocalActionEditStudio)), false, false) {
 			p.commitEdit(viewW, viewH)
+			return
 		}
 		if glassToolBtn(c, inks, icons.Save, "保存", "保存 (Ctrl+S)", false, false) {
 			p.commitSave(viewW, viewH)
+			return
 		}
 		if p.capture.HDR != nil {
 			hdrBtn := ui.Row(c.Key("qq-save-hdr-btn")).
@@ -224,16 +234,23 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			})
 			if hdrBtn.Clicked() {
 				p.commitSaveHDR(viewW, viewH)
+				return
 			}
 		}
 		if glassToolBtn(c, inks, icons.Close, "取消", "取消 (Esc)", false, true) {
 			p.session.closeAll()
+			return
 		}
 
 		if glassCTABtn(c, "qq-done-btn", "完成", "完成", "完成并复制到剪贴板 (Enter / 双击选区)", icons.Check.Idle, 32, 17, 12.5, 14, 11, 5, 4, inks, false) {
 			p.commitCopy(viewW, viewH)
+			return
 		}
 	})
+
+	if p.session.isClosed() {
+		return
+	}
 
 	// Secondary Glasswork Liquid Glass Property Pill (QQ截图二级参数条)
 	if showSub {
@@ -398,6 +415,7 @@ func (p *overlayPane) renderLiveOCRSelectionPill(c *ui.Context, viewW, viewH flo
 		liveOCRQuickPillActions{
 			OnOpenURL: func(u string) { p.openLiveOCRURL(u) },
 			OnRedact:  func() { p.redactLiveOCRSelection() },
+			IsClosed:  p.session.isClosed,
 		},
 	)
 }

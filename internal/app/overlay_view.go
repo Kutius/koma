@@ -75,6 +75,9 @@ var overlayToolKeys = []struct {
 }
 
 func (p *overlayPane) hitTolPx(dipTol, viewW float32) float32 {
+	if p.capture.Image == nil {
+		return dipTol
+	}
 	iw := float32(max(1, p.capture.Image.Bounds().Dx()))
 	return dipTol * iw / max(1, viewW)
 }
@@ -1245,16 +1248,25 @@ func (p *overlayPane) view(c *ui.Context) {
 		// SIBLING layer above `surface`: Floating quick-copy pill beside active Live Text selection
 		if p.hasSelection && p.liveOCR.Active && !p.liveOCR.Loading && p.liveOCR.HasSelection() && !p.liveOCR.Dragging && p.dragMode == dragNone {
 			p.renderLiveOCRSelectionPill(c, viewW, viewH)
+			if p.session.isClosed() {
+				return
+			}
 		}
 
 		// SIBLING layer above `surface`: Compact top-left window style chip (圆角 / 圆角+投影 / 直角)
 		if p.hasSelection && p.cleanWindowBadge && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Dragging && !p.textEditing {
 			p.renderCleanWindowCornerChip(c, viewW, viewH)
+			if p.session.isClosed() {
+				return
+			}
 		}
 
 		// SIBLING layer above `surface`: Silent zero-friction QR code action pill (only when a QR code is found)
 		if p.hasSelection && p.qrFound && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Active && !p.textEditing {
 			p.renderQRPill(c, viewW, viewH)
+			if p.session.isClosed() {
+				return
+			}
 		}
 
 		// SIBLING layer above `surface`: QQ-style Glasswork Liquid Glass Toolbar!

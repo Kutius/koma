@@ -229,6 +229,7 @@ func (s *overlaySession) closeAll() {
 		prober.Close()
 	}
 
+	s.app.LogEvent("overlay", "close panes=%d", len(panes))
 	s.app.clearOverlaySession(s)
 	for _, p := range panes {
 		w := p.win
@@ -661,6 +662,7 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 		a.mu.Unlock()
 
 		pairs := matchDisplaysToCaptures(displays, captures)
+		a.LogEvent("overlay", "open mode=%d displays=%d captures=%d", mode, len(displays), len(captures))
 		for _, pair := range pairs {
 			pane := newOverlayPane(session, pair.display, pair.capture, winList)
 			session.panes = append(session.panes, pane)
@@ -1178,22 +1180,31 @@ func (p *overlayPane) normSel() (float32, float32, float32, float32) {
 }
 
 func (p *overlayPane) dipToPxF(dx, dy, viewW, viewH float32) (float32, float32) {
-	iw := float32(p.capture.Image.Bounds().Dx())
-	ih := float32(p.capture.Image.Bounds().Dy())
-	if viewW <= 0 || viewH <= 0 {
+	if p.capture.Image == nil || viewW <= 0 || viewH <= 0 {
 		return 0, 0
 	}
+	iw := float32(p.capture.Image.Bounds().Dx())
+	ih := float32(p.capture.Image.Bounds().Dy())
 	return dx * iw / viewW, dy * ih / viewH
 }
 
 func (p *overlayPane) dipToPx(dx, dy, viewW, viewH float32) (int, int) {
+	if p.capture.Image == nil {
+		return 0, 0
+	}
 	px, py := p.dipToPxF(dx, dy, viewW, viewH)
 	iw, ih := p.capture.Image.Bounds().Dx(), p.capture.Image.Bounds().Dy()
+	if iw <= 0 || ih <= 0 {
+		return 0, 0
+	}
 	return winapi.ClampInt(int(math.Round(float64(px))), 0, iw-1),
 		winapi.ClampInt(int(math.Round(float64(py))), 0, ih-1)
 }
 
 func (p *overlayPane) dipRectToPx(r ui.Rect, viewW, viewH float32) image.Rectangle {
+	if p.capture.Image == nil {
+		return image.Rectangle{}
+	}
 	x0, y0 := p.dipToPx(r.X, r.Y, viewW, viewH)
 	x1, y1 := p.dipToPx(r.X+r.W, r.Y+r.H, viewW, viewH)
 	return image.Rect(x0, y0, max(x0+1, x1), max(y0+1, y1))
@@ -1203,6 +1214,9 @@ func (p *overlayPane) dipRectToPx(r ui.Rect, viewW, viewH float32) image.Rectang
 // region directly behind a floating surface (accounting for the 42% dark veil
 // outside the selection), picking Light or Dark crystal glass with WCAG 4.5:1 ink legibility!
 func (p *overlayPane) adaptGlassForRect(r ui.Rect, viewW, viewH float32, prev *glasswork.Kind, hasPrev *bool) (glasswork.Surface, glasswork.InkColors) {
+	if p.capture.Image == nil {
+		return glasswork.Dark(), glasswork.KindDark.Inks()
+	}
 	pxBox := p.dipRectToPx(r, viewW, viewH)
 	var clearRect image.Rectangle
 	if p.hasSelection || p.dragMode == dragCreate {
@@ -1220,11 +1234,11 @@ func (p *overlayPane) adaptGlassForRect(r ui.Rect, viewW, viewH float32, prev *g
 }
 
 func (p *overlayPane) selectionPxRect(viewW, viewH float32) image.Rectangle {
-	x0, y0, x1, y1 := p.normSel()
-	iw, ih := p.capture.Image.Bounds().Dx(), p.capture.Image.Bounds().Dy()
-	if viewW <= 0 || viewH <= 0 {
+	if p.capture.Image == nil || viewW <= 0 || viewH <= 0 {
 		return image.Rectangle{}
 	}
+	x0, y0, x1, y1 := p.normSel()
+	iw, ih := p.capture.Image.Bounds().Dx(), p.capture.Image.Bounds().Dy()
 	px0 := winapi.ClampInt(int(math.Round(float64(x0)*float64(iw)/float64(viewW))), 0, iw)
 	py0 := winapi.ClampInt(int(math.Round(float64(y0)*float64(ih)/float64(viewH))), 0, ih)
 	px1 := winapi.ClampInt(int(math.Round(float64(x1)*float64(iw)/float64(viewW))), 0, iw)
@@ -1558,6 +1572,9 @@ func (p *overlayPane) copyLiveOCRTextOpts(closeAfter, autoCopy bool) {
 		mygo.Clipboard.WriteText(txt)
 	}
 	if closeAfter {
+		if app != nil {
+			app.LogEvent("ocr", "overlay copy chars=%d auto=%v", n, autoCopy)
+		}
 		p.session.closeAll()
 		if app != nil {
 			if autoCopy {

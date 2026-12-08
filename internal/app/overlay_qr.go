@@ -259,6 +259,7 @@ func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
 		if p.qrResult.IsURL() {
 			if glassCTABtn(c, "qq-qr-open", "打开", "打开链接", "在浏览器打开二维码链接", icons.ExternalLink.Active, 24, 12.5, 11.5, 9, 8, 4, 0, inks, true) {
 				p.openQRURL()
+				return
 			}
 
 			copyBtn := ui.Box(c.Key("qq-qr-copy")).
@@ -277,11 +278,17 @@ func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
 			})
 			if copyBtn.Clicked() {
 				p.copyQRResult()
+				return
 			}
 		} else if glassCTABtn(c, "qq-qr-copy", "复制", "复制二维码", "复制二维码文本", icons.Copy.Active, 24, 12.5, 11.5, 9, 8, 4, 0, inks, true) {
 			p.copyQRResult()
+			return
 		}
 	})
+
+	if p.session.isClosed() {
+		return
+	}
 
 	if bw := pill.Bounds().W; bw > 100 && math.Abs(float64(bw-p.measuredQRW)) > 1.0 {
 		p.measuredQRW = bw

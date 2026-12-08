@@ -64,6 +64,7 @@ func (b *hudBase) Active() bool {
 type globalToastHUD struct {
 	hudBase
 	msg   string
+	seq   uint64
 	timer *time.Timer
 }
 
@@ -82,6 +83,31 @@ func (h *globalToastHUD) Show(msg string) {
 	if msg == "" || !mygo.App.IsReady() {
 		return
 	}
+	h.mu.Lock()
+	h.msg = msg
+	h.seq++
+	seq := h.seq
+	h.mu.Unlock()
+
+	// Dispatch off the caller's stack so calling NotifyToast right after closing an
+	// overlay inside its ui.View never creates/shows a new native window mid-frame.
+	go mygo.RunOnMain(func() {
+		h.showOnMain(seq)
+	})
+}
+
+func (h *globalToastHUD) showOnMain(seq uint64) {
+	if !mygo.App.IsReady() {
+		return
+	}
+	if h.app != nil {
+		h.app.mu.Lock()
+		quitting := h.app.quitting
+		h.app.mu.Unlock()
+		if quitting {
+			return
+		}
+	}
 	const (
 		winW    = 380
 		winH    = 68
@@ -91,7 +117,10 @@ func (h *globalToastHUD) Show(msg string) {
 	targetRect := mygo.Rectangle{X: x, Y: y, Width: winW, Height: winH}
 
 	h.mu.Lock()
-	h.msg = msg
+	if h.seq != seq || h.msg == "" {
+		h.mu.Unlock()
+		return
+	}
 	w, prevRect := h.win, h.lastRect
 	h.stopTimerLocked()
 	h.timer = time.AfterFunc(showDur, h.Close)
@@ -131,7 +160,10 @@ func (h *globalToastHUD) Show(msg string) {
 }
 
 func (h *globalToastHUD) Close() {
-	h.closeWith(h.stopTimerLocked)
+	h.closeWith(func() {
+		h.seq++
+		h.stopTimerLocked()
+	})
 }
 
 func (h *globalToastHUD) view(c *ui.Context) {

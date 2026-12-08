@@ -147,8 +147,11 @@ func TestOverlayLiveOCREndToEndHeadless(t *testing.T) {
 	if _, ok := tt.Find("复制文字"); !ok {
 		t.Fatalf("expected floating quick-copy pill (复制文字) to appear beside selection")
 	}
-	if !tt.HasText("复制选中") {
-		t.Fatalf("expected secondary toolbar primary CTA to switch to 复制选中, got texts: %q", tt.Texts())
+	if tt.HasText("复制选中") || tt.HasText("复制全部") {
+		t.Fatalf("expected secondary toolbar to yield copy CTA while floating quick-copy pill is visible, got texts: %q", tt.Texts())
+	}
+	if !tt.HasText("已选 14 字") {
+		t.Fatalf("expected secondary toolbar to show selected char count, got texts: %q", tt.Texts())
 	}
 
 	// Double-click "Koma" (140+80=220, 70+53=123) selects the entire line
@@ -210,6 +213,9 @@ func TestStudioLiveOCREndToEndHeadless(t *testing.T) {
 	}
 	if _, ok := tt.Find("复制文字"); !ok {
 		t.Fatalf("expected Studio floating quick-copy pill to appear beside selected text")
+	}
+	if tt.HasText("复制选中") || tt.HasText("复制全部") {
+		t.Fatalf("expected Studio bottom bar to omit duplicate copy CTA while selection pill is visible, got texts: %q", tt.Texts())
 	}
 
 	// Esc exits Studio Live OCR mode cleanly
@@ -317,5 +323,59 @@ func TestOverlayCustomOCRShortcutAutoCopyAndGlobalReentry(t *testing.T) {
 	tt5.Release(420, 240)
 	if !ov5.LiveOCRActive() {
 		t.Fatalf("expected StartOCRCapture before selection to promote session to direct OCR mode")
+	}
+}
+
+func TestOverlayLiveOCRFloatingCopyPillClosesSafely(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		resetBarBefore bool
+	}{
+		{name: "steady_toolbar", resetBarBefore: false},
+		{name: "toolbar_resample_needed", resetBarBefore: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var copied string
+			a := New()
+			a.SetOCRDataDir(t.TempDir())
+			a.clipboardWriteHook = func(s string) { copied = s }
+			img := GenerateSampleCanvas()
+			ov := NewTestOverlayView(a, img, canvas.ToolSelect)
+			tt := newFastUITester(ov.View, 860, 520)
+
+			ov.ApplyLiveOCRResultForTest(winapi.OCRResult{
+				Text:  "Koma Live Text\nhello@koma.dev",
+				Lines: []string{"Koma Live Text", "hello@koma.dev"},
+				Words: []winapi.OCRWord{
+					{Text: "Koma", Rect: image.Rect(40, 40, 120, 66)},
+					{Text: "hello@koma.dev", Rect: image.Rect(40, 96, 250, 122)},
+				},
+			})
+			tt.Frame()
+
+			// Select "hello@koma.dev" to reveal the floating quick-copy pill.
+			tt.ClickAt(260, 179)
+			if got := ov.LiveOCRSelectedText(); got != "hello@koma.dev" {
+				t.Fatalf("selected text = %q, want %q", got, "hello@koma.dev")
+			}
+
+			if tc.resetBarBefore {
+				// Force renderQQGlassToolbar's adaptGlassForRect branch to trigger if
+				// overlay_view ever falls through after closeAll() nils p.capture.Image.
+				ov.pane.hasBarKind = false
+			}
+
+			if err := tt.Click("复制文字"); err != nil {
+				t.Fatalf("clicking floating copy pill failed: %v", err)
+			}
+			if copied != "hello@koma.dev" {
+				t.Fatalf("copied = %q, want %q", copied, "hello@koma.dev")
+			}
+			if !ov.Closed() {
+				t.Fatalf("expected overlay session to close after clicking floating copy pill")
+			}
+			// Extra frames after teardown must remain safe no-ops.
+			tt.Frame()
+		})
 	}
 }

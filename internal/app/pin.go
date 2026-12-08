@@ -984,11 +984,11 @@ func (p *PinWindow) view(c *ui.Context) {
 						if p.liveOCR.Loading {
 							ui.Text(c, "正在识别文字…").FontSize(11).FontWeight(600).TextColor(inks.Secondary).SingleLine()
 						} else if p.liveOCR.HasText() {
-							copyLabel := "复制全部"
 							if p.liveOCR.HasSelection() {
-								copyLabel = "复制选中"
-							}
-							if glassCTABtn(c, "pin-ocr-copy-btn", copyLabel, copyLabel, "复制 (Ctrl+C)", icons.Copy.Idle, 22, 12, 11, 8, 7, 4, 0, inks, true) {
+								ui.Textf(c, "已选 %d 字", p.liveOCR.SelectedRuneCount()).
+									FontSize(11).FontWeight(700).TextColor(inks.Accent).SingleLine().Shrink(0).
+									ContentTransition(glasswork.ContentNumeric)
+							} else if glassCTABtn(c, "pin-ocr-copy-btn", "复制全部", "复制全部", "复制全部 (Ctrl+C)", icons.Copy.Idle, 22, 12, 11, 8, 7, 4, 0, inks, true) {
 								p.copyLiveOCRText()
 							}
 							if pinIconBtn(c, icons.EditStudio, "在文本窗口编辑", false) {
