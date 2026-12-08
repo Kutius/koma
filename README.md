@@ -33,6 +33,8 @@
 | ![原位截图与标注](docs/images/overlay-light.png) | ![原位实况文字](docs/images/overlay-ocr.png) |
 | **极简主界面（浅色）** | **极简主界面（深色）** |
 | ![极简主界面浅色](docs/images/home.png) | ![极简主界面深色](docs/images/home-dark.png) |
+| **设置面板（浅色）** | **设置面板（深色）** |
+| ![设置面板浅色](docs/images/settings-light.png) | ![设置面板深色](docs/images/settings-dark.png) |
 
 ## 特性
 
@@ -100,7 +102,7 @@ go tool mygo build
 
 - 原生 UI 框架：[MyGo](https://github.com/egoist/mygo)
 - 界面图标：[Solar Icons](https://icon-sets.iconify.design/solar/)（CC BY 4.0）
-- 光学玻璃着色器与动效灵感：[liquid-glass](https://github.com/bilalgursen/liquid-glass)、[glasswork](https://github.com/kubai087/glasswork)
+- 光学玻璃着色器与动效灵感：[glisse](https://github.com/0kzh/glisse)、[liquid-glass](https://github.com/bilalgursen/liquid-glass)、[glasswork](https://github.com/kubai087/glasswork)
 - 本地高精度 OCR 模型与推理引擎：[RapidOCR](https://github.com/RapidAI/RapidOCR)（PP-OCRv6）、[ONNX Runtime](https://github.com/microsoft/onnxruntime)
 
 ## License
