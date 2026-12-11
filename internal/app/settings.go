@@ -1063,6 +1063,16 @@ func FormatHotkeyDisplay(acc string) string {
 			parts[i] = "Win"
 		case "PrintScreen":
 			parts[i] = "PrtSc"
+		case "NumDec":
+			parts[i] = "Num."
+		case "NumAdd":
+			parts[i] = "Num+"
+		case "NumSub":
+			parts[i] = "Num-"
+		case "NumMult":
+			parts[i] = "Num*"
+		case "NumDiv":
+			parts[i] = "Num/"
 		}
 	}
 	return strings.Join(parts, " + ")
@@ -1138,8 +1148,11 @@ func ParseLocalShortcutInput(ev ui.InputEvent) (acc string, clear, cancel, ignor
 			return "", true, false, false, ""
 		}
 	}
-	if _, unsupported := specialCodeNames[ev.Code]; unsupported {
-		return "", false, false, false, "不支持将该按键设为选区识字快捷键"
+	if _, unsupported := specialCodeNames[ev.Code]; unsupported || ev.Code == ui.CodeNumpadAdd || ev.Code == ui.CodeNumpadMultiply {
+		return "", false, false, false, "不支持将该按键设为选区与工作台快捷键"
+	}
+	if ev.Code == ui.CodeNumpad5 && ev.Key == ui.KeyUnknown {
+		return "", false, false, false, "请先开启 NumLock 再使用小键盘数字键"
 	}
 	keyName := localKeyNameFromEvent(ev)
 	if keyName == "" {
@@ -1362,9 +1375,58 @@ var specialKeyNames = map[ui.Key]string{
 	ui.KeyBracketLeft: "[", ui.KeyBracketRight: "]", ui.KeyBackslash: "\\", ui.KeyBackquote: "`",
 }
 
+var numpadDigitCodes = map[ui.KeyCode]struct {
+	key  ui.Key
+	name string
+}{
+	ui.CodeNumpad0: {ui.Key0, "Num0"},
+	ui.CodeNumpad1: {ui.Key1, "Num1"},
+	ui.CodeNumpad2: {ui.Key2, "Num2"},
+	ui.CodeNumpad3: {ui.Key3, "Num3"},
+	ui.CodeNumpad4: {ui.Key4, "Num4"},
+	ui.CodeNumpad5: {ui.Key5, "Num5"},
+	ui.CodeNumpad6: {ui.Key6, "Num6"},
+	ui.CodeNumpad7: {ui.Key7, "Num7"},
+	ui.CodeNumpad8: {ui.Key8, "Num8"},
+	ui.CodeNumpad9: {ui.Key9, "Num9"},
+}
+
+func numpadHotkeyName(ev ui.InputEvent) (string, bool) {
+	if d, ok := numpadDigitCodes[ev.Code]; ok {
+		// Only bind VK_NUMPAD0..9 when Windows produced the numpad digit
+		// (NumLock on) or a raw keycode without a layout Key (NumLock-off
+		// Numpad5 / synthetic CodeDown). When NumLock is off (or Shift
+		// temporarily inverts it), Windows emits VK_INSERT/VK_END/VK_UP/etc.,
+		// so fall through to ev.Key so RegisterHotKey matches the VK Windows
+		// actually delivers.
+		if ev.Key == ui.KeyUnknown || ev.Key == d.key {
+			return d.name, true
+		}
+		return "", false
+	}
+	switch ev.Code {
+	case ui.CodeNumpadDecimal:
+		if ev.Key == ui.KeyUnknown || ev.Key == ui.KeyPeriod {
+			return "NumDec", true
+		}
+	case ui.CodeNumpadAdd:
+		return "NumAdd", true
+	case ui.CodeNumpadSubtract:
+		return "NumSub", true
+	case ui.CodeNumpadMultiply:
+		return "NumMult", true
+	case ui.CodeNumpadDivide:
+		return "NumDiv", true
+	}
+	return "", false
+}
+
 func hotkeyNameFromEvent(ev ui.InputEvent) (name string, allowSolo bool) {
 	if s, ok := specialCodeNames[ev.Code]; ok {
 		return s, true
+	}
+	if s, ok := numpadHotkeyName(ev); ok {
+		return s, false
 	}
 
 	k := ev.Key

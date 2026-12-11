@@ -724,3 +724,181 @@ func TestSettingsTabSwitchKeepsHeaderYStable(t *testing.T) {
 		t.Fatalf("Settings tab header jumped vertically on tab switch: general Y=%.2f shortcuts Y=%.2f (delta=%.2f)", yGeneral, genTabAfter.Y, diff)
 	}
 }
+
+func TestNumpadHotkeyInputDisplayPersistenceAndUI(t *testing.T) {
+	// 1. Numpad digits (NumLock on) map to Num0..Num9 instead of top-row 0..9
+	digitCodes := []struct {
+		code ui.KeyCode
+		key  ui.Key
+		want string
+	}{
+		{ui.CodeNumpad0, ui.Key0, "Ctrl+Num0"},
+		{ui.CodeNumpad1, ui.Key1, "Ctrl+Num1"},
+		{ui.CodeNumpad2, ui.Key2, "Ctrl+Num2"},
+		{ui.CodeNumpad3, ui.Key3, "Ctrl+Num3"},
+		{ui.CodeNumpad4, ui.Key4, "Ctrl+Num4"},
+		{ui.CodeNumpad5, ui.Key5, "Ctrl+Num5"},
+		{ui.CodeNumpad6, ui.Key6, "Ctrl+Num6"},
+		{ui.CodeNumpad7, ui.Key7, "Ctrl+Num7"},
+		{ui.CodeNumpad8, ui.Key8, "Ctrl+Num8"},
+		{ui.CodeNumpad9, ui.Key9, "Ctrl+Num9"},
+	}
+	for _, tc := range digitCodes {
+		acc, clear, cancel, ignored, errMsg := ParseHotkeyInput(ui.InputEvent{
+			Kind: ui.InputKeyDown, Key: tc.key, Code: tc.code, Mods: ui.Ctrl,
+		})
+		if acc != tc.want || clear || cancel || ignored || errMsg != "" {
+			t.Fatalf("ParseHotkeyInput(%v) = (acc=%q clear=%v cancel=%v ignored=%v err=%q), want %q",
+				tc.code, acc, clear, cancel, ignored, errMsg, tc.want)
+		}
+	}
+
+	// 2. Numpad operators & decimal (including RawKeyPressed keys with KeyUnknown)
+	opCases := []struct {
+		ev   ui.InputEvent
+		want string
+	}{
+		{ui.InputEvent{Kind: ui.InputKeyDown, Code: ui.CodeNumpadAdd, Mods: ui.Ctrl}, "Ctrl+NumAdd"},
+		{ui.InputEvent{Kind: ui.InputKeyDown, Code: ui.CodeNumpadMultiply, Mods: ui.Alt}, "Alt+NumMult"},
+		{ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyMinus, Code: ui.CodeNumpadSubtract, Mods: ui.Ctrl}, "Ctrl+NumSub"},
+		{ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeySlash, Code: ui.CodeNumpadDivide, Mods: ui.Ctrl | ui.Shift}, "Ctrl+Shift+NumDiv"},
+		{ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyPeriod, Code: ui.CodeNumpadDecimal, Mods: ui.Ctrl}, "Ctrl+NumDec"},
+		{ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyUnknown, Code: ui.CodeNumpad5, Mods: ui.Alt}, "Alt+Num5"},
+	}
+	for _, tc := range opCases {
+		acc, clear, cancel, ignored, errMsg := ParseHotkeyInput(tc.ev)
+		if acc != tc.want || clear || cancel || ignored || errMsg != "" {
+			t.Fatalf("ParseHotkeyInput(%+v) = (acc=%q clear=%v cancel=%v ignored=%v err=%q), want %q",
+				tc.ev, acc, clear, cancel, ignored, errMsg, tc.want)
+		}
+	}
+
+	// 3. Bare numpad keys require Ctrl/Alt/Win (not silently ignored; NumLock-on decimal does not clear)
+	for _, ev := range []ui.InputEvent{
+		{Kind: ui.InputKeyDown, Key: ui.Key1, Code: ui.CodeNumpad1},
+		{Kind: ui.InputKeyDown, Code: ui.CodeNumpadAdd},
+		{Kind: ui.InputKeyDown, Code: ui.CodeNumpadMultiply},
+		{Kind: ui.InputKeyDown, Key: ui.KeyPeriod, Code: ui.CodeNumpadDecimal},
+	} {
+		_, clear, cancel, ignored, errMsg := ParseHotkeyInput(ev)
+		if clear || cancel || ignored || errMsg == "" {
+			t.Fatalf("expected modifier error for bare numpad %+v, got clear=%v cancel=%v ignored=%v err=%q",
+				ev, clear, cancel, ignored, errMsg)
+		}
+	}
+
+	// 4. NumLock off / Shift-inverted numpad navigation keys map to the actual VK Windows emits
+	acc, _, _, ignored, errMsg := ParseHotkeyInput(ui.InputEvent{
+		Kind: ui.InputKeyDown, Key: ui.KeyEnd, Code: ui.CodeNumpad1, Mods: ui.Ctrl,
+	})
+	if acc != "Ctrl+End" || ignored || errMsg != "" {
+		t.Fatalf("NumLock-off Ctrl+Numpad1 got acc=%q ignored=%v err=%q, want Ctrl+End", acc, ignored, errMsg)
+	}
+	acc, _, _, ignored, errMsg = ParseHotkeyInput(ui.InputEvent{
+		Kind: ui.InputKeyDown, Key: ui.KeyDelete, Code: ui.CodeNumpadDecimal, Mods: ui.Ctrl,
+	})
+	if acc != "Ctrl+Delete" || ignored || errMsg != "" {
+		t.Fatalf("NumLock-off Ctrl+NumpadDecimal got acc=%q ignored=%v err=%q, want Ctrl+Delete", acc, ignored, errMsg)
+	}
+	_, clear, _, _, _ := ParseHotkeyInput(ui.InputEvent{
+		Kind: ui.InputKeyDown, Key: ui.KeyDelete, Code: ui.CodeNumpadDecimal,
+	})
+	if !clear {
+		t.Fatalf("expected NumLock-off bare NumpadDecimal (VK_DELETE) to clear hotkey")
+	}
+
+	// 5. Display formatting distinguishes numpad keys clearly
+	dispCases := map[string]string{
+		"Ctrl+Num1":       "Ctrl + Num1",
+		"Ctrl+NumAdd":     "Ctrl + Num+",
+		"Alt+NumSub":      "Alt + Num-",
+		"Ctrl+NumMult":    "Ctrl + Num*",
+		"Ctrl+Shift+NumDiv": "Ctrl + Shift + Num/",
+		"Ctrl+NumDec":     "Ctrl + Num.",
+	}
+	for in, want := range dispCases {
+		if got := FormatHotkeyDisplay(in); got != want {
+			t.Fatalf("FormatHotkeyDisplay(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	// 6. Local shortcuts accept NumLock-on digits/operators with ui.Key and clearly reject raw-only numpad keys
+	acc, _, _, ignored, errMsg = ParseLocalShortcutInput(ui.InputEvent{
+		Kind: ui.InputKeyDown, Key: ui.Key1, Code: ui.CodeNumpad1,
+	})
+	if acc != "1" || ignored || errMsg != "" {
+		t.Fatalf("local Numpad1 got acc=%q ignored=%v err=%q, want 1", acc, ignored, errMsg)
+	}
+	for _, ev := range []ui.InputEvent{
+		{Kind: ui.InputKeyDown, Code: ui.CodeNumpadAdd},
+		{Kind: ui.InputKeyDown, Code: ui.CodeNumpadMultiply},
+		{Kind: ui.InputKeyDown, Key: ui.KeyUnknown, Code: ui.CodeNumpad5},
+	} {
+		_, _, _, ignored, errMsg := ParseLocalShortcutInput(ev)
+		if ignored || errMsg == "" {
+			t.Fatalf("expected explicit error for unsupported local numpad %+v, got ignored=%v err=%q", ev, ignored, errMsg)
+		}
+	}
+
+	// 7. Persistence & distinct VK conflict checks (Ctrl+Num1 vs Ctrl+1)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "numpad_settings.json")
+	a := New()
+	a.SetSettingsPath(cfgPath)
+	if err := a.SetHotkey(HotkeyArea, "Ctrl+Num1"); err != nil {
+		t.Fatalf("SetHotkey(HotkeyArea, Ctrl+Num1) failed: %v", err)
+	}
+	if err := a.SetHotkey(HotkeyFull, "Ctrl+1"); err != nil {
+		t.Fatalf("expected Ctrl+1 to coexist with Ctrl+Num1, got err: %v", err)
+	}
+	if err := a.SetHotkey(HotkeyLong, "Ctrl+Num1"); err == nil {
+		t.Fatalf("expected duplicate Ctrl+Num1 to be rejected")
+	}
+	b := New()
+	b.SetSettingsPath(cfgPath)
+	if err := b.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings failed: %v", err)
+	}
+	if got := b.Hotkey(HotkeyArea); got != "Ctrl+Num1" {
+		t.Fatalf("reloaded HotkeyArea = %q, want Ctrl+Num1", got)
+	}
+
+	// 8. Headless Settings UI recording with raw numpad keycodes
+	ed := NewEditorState(b)
+	ed.OpenSettingsTab(settingsTabShortcuts)
+	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
+	})
+	if err := tt.Click("修改区域截图快捷键"); err != nil {
+		t.Fatalf("click 修改区域截图快捷键 failed: %v", err)
+	}
+	tt.CodeDown(ui.Ctrl, ui.CodeNumpadAdd)
+	if got := b.Hotkey(HotkeyArea); got != "Ctrl+NumAdd" {
+		t.Fatalf("after CodeDown(Ctrl, CodeNumpadAdd), HotkeyArea = %q, want Ctrl+NumAdd", got)
+	}
+	if !tt.HasText("Ctrl + Num+") {
+		t.Fatalf("expected Settings UI to display Ctrl + Num+, got %q", tt.Texts())
+	}
+
+	if err := tt.Click("修改全屏截图快捷键"); err != nil {
+		t.Fatalf("click 修改全屏截图快捷键 failed: %v", err)
+	}
+	tt.CodeDown(ui.Alt, ui.CodeNumpad1)
+	if got := b.Hotkey(HotkeyFull); got != "Alt+Num1" {
+		t.Fatalf("after CodeDown(Alt, CodeNumpad1), HotkeyFull = %q, want Alt+Num1", got)
+	}
+	if !tt.HasText("Alt + Num1") {
+		t.Fatalf("expected Settings UI to display Alt + Num1, got %q", tt.Texts())
+	}
+
+	if err := tt.Click("修改提取文字快捷键"); err != nil {
+		t.Fatalf("click 修改提取文字快捷键 failed: %v", err)
+	}
+	tt.CodeDown(0, ui.CodeNumpadAdd)
+	if ed.RecordingLocalAction() != LocalActionOCR {
+		t.Fatalf("expected invalid local numpad key to keep recording active")
+	}
+	if !tt.HasText("不支持将该按键设为选区与工作台快捷键") {
+		t.Fatalf("expected explicit error banner for unsupported local NumpadAdd, got %q", tt.Texts())
+	}
+}
