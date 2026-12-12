@@ -5,9 +5,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -77,9 +80,11 @@ func TestAllSolarIconPairsValid(t *testing.T) {
 }
 
 // TestAppIconPNGUsesStraightAlphaNRGBA ensures AppIconPNG encodes straight-alpha NRGBA
-// PNG bytes without premultiplied edge channel overflow.
+// PNG bytes without premultiplied edge channel overflow, and preserves the A3
+// "Corner-Peeking Optical Frame" composition (dark fluted upper-left, ivory crop bracket,
+// luminous royal-cobalt lower-right glass slab) across tray and hi-res sizes.
 func TestAppIconPNGUsesStraightAlphaNRGBA(t *testing.T) {
-	for _, size := range []int{32, 64} {
+	for _, size := range []int{16, 32, 64, 128} {
 		data := AppIconPNG(size)
 		if len(data) == 0 {
 			t.Fatalf("AppIconPNG(%d) returned empty bytes", size)
@@ -93,6 +98,53 @@ func TestAppIconPNGUsesStraightAlphaNRGBA(t *testing.T) {
 		}
 		if img.ColorModel() != color.NRGBAModel {
 			t.Fatalf("AppIconPNG(%d) must encode straight-alpha NRGBA, got %T", size, img.ColorModel())
+		}
+		nrgba := img.(*image.NRGBA)
+		// Corner outside squircle must remain transparent (allow tiny AA feather at 16px)
+		maxCornerA := uint8(0)
+		if size <= 16 {
+			maxCornerA = 4
+		}
+		if nrgba.NRGBAAt(0, 0).A > maxCornerA {
+			t.Fatalf("AppIconPNG(%d) top-left corner outside squircle must be transparent, got alpha %d", size, nrgba.NRGBAAt(0, 0).A)
+		}
+		// Lower-right interior must be strongly royal-cobalt blue (B >> R)
+		br := nrgba.NRGBAAt(size*3/4, size*3/4)
+		if br.A < 250 || int(br.B) <= int(br.R)+80 {
+			t.Fatalf("AppIconPNG(%d) lower-right slab should be luminous royal-cobalt, got %+v", size, br)
+		}
+	}
+
+	if outDir := os.Getenv("KOMA_ICON_QA_DIR"); outDir != "" {
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", outDir, err)
+		}
+		p512 := AppIconPNG(512)
+		if err := os.WriteFile(filepath.Join(outDir, "icon_512.png"), p512, 0o644); err != nil {
+			t.Fatalf("write icon_512.png: %v", err)
+		}
+		// Build a dual-backdrop (light alabaster + dark obsidian) multi-size QA contact sheet
+		sizes := []int{16, 24, 32, 48, 64, 128}
+		const sheetW, sheetH = 680, 380
+		sheet := image.NewRGBA(image.Rect(0, 0, sheetW, sheetH))
+		draw.Draw(sheet, image.Rect(0, 0, sheetW, sheetH/2), &image.Uniform{color.RGBA{244, 242, 236, 255}}, image.Point{}, draw.Src)
+		draw.Draw(sheet, image.Rect(0, sheetH/2, sheetW, sheetH), &image.Uniform{color.RGBA{18, 19, 23, 255}}, image.Point{}, draw.Src)
+		x := 36
+		for _, sz := range sizes {
+			decoded, err := png.Decode(bytes.NewReader(AppIconPNG(sz)))
+			if err != nil {
+				t.Fatalf("decode %d: %v", sz, err)
+			}
+			yLight := (sheetH/2 - sz) / 2
+			yDark := sheetH/2 + (sheetH/2-sz)/2
+			draw.Draw(sheet, image.Rect(x, yLight, x+sz, yLight+sz), decoded, image.Point{}, draw.Over)
+			draw.Draw(sheet, image.Rect(x, yDark, x+sz, yDark+sz), decoded, image.Point{}, draw.Over)
+			x += sz + 42
+		}
+		var sb bytes.Buffer
+		_ = png.Encode(&sb, sheet)
+		if err := os.WriteFile(filepath.Join(outDir, "icon_sizes_qa.png"), sb.Bytes(), 0o644); err != nil {
+			t.Fatalf("write icon_sizes_qa.png: %v", err)
 		}
 	}
 }
