@@ -125,17 +125,6 @@ func NewEditorState(a *App) *EditorState {
 	return e
 }
 
-// ActiveTool exposes the selected tool for automated testing.
-func (e *EditorState) ActiveTool() canvas.Tool { return e.tool }
-
-// Annotations returns a deep copy of the active editor annotations (used by tests).
-func (e *EditorState) Annotations() []canvas.Annotation {
-	return canvas.CloneAnnotations(e.annotations)
-}
-
-// TextEditing reports whether Studio's inline canvas text editor is open.
-func (e *EditorState) TextEditing() bool { return e.textEditing }
-
 func (e *EditorState) selectTool(t canvas.Tool) {
 	e.commitTextEdit()
 	e.exitLiveOCR()
@@ -151,49 +140,6 @@ func (e *EditorState) beginInlineTextEdit(idx int) {
 	if e.annotSession.beginInlineTextEdit(idx) {
 		e.tool = canvas.ToolText
 	}
-}
-
-// MosaicStyle returns the active mosaic visual style.
-func (e *EditorState) MosaicStyle() canvas.MosaicStyle { return e.mosaicStyle }
-
-// SetMosaicStyle updates the active mosaic visual style.
-func (e *EditorState) SetMosaicStyle(s canvas.MosaicStyle) { e.mosaicStyle = s }
-
-// ApplyOCRWordsForTest injects recognized OCR words and runs smart redaction synchronously (used by tests).
-func (e *EditorState) ApplyOCRWordsForTest(words []winapi.OCRWord) int {
-	if e.baseImg == nil {
-		return 0
-	}
-	return e.applyAndCache(e.app, e.baseImg, words, e.baseImg.Bounds(), e.tool, e.mosaicStyle, int(math.Round(e.blockSize)), &e.annotSession)
-}
-
-// LiveOCRActive reports whether Studio's in-place Live Text OCR mode is active.
-func (e *EditorState) LiveOCRActive() bool { return e.liveOCR.Active }
-
-// LiveOCRSelectedText returns the currently selected Live Text OCR snippet in Studio.
-func (e *EditorState) LiveOCRSelectedText() string { return e.liveOCR.SelectedText() }
-
-// ApplyLiveOCRResultForTest enters Studio Live Text OCR mode with synthetic results for headless UI tests.
-func (e *EditorState) ApplyLiveOCRResultForTest(res winapi.OCRResult) {
-	if e.baseImg == nil {
-		return
-	}
-	eng := ocr.EngineSystem
-	if e.app != nil {
-		eng = e.app.OCREngine()
-	}
-	b := e.baseImg.Bounds()
-	e.liveOCR.CacheResult(res, eng, b)
-	e.cacheSmartRedactWords(e.baseImg, res.Words, b)
-	e.liveOCR.SetResult(res, eng, image.Point{}, e.baseImg, b)
-}
-
-// LoadImage replaces the active document with an independent copy of img and fits it cleanly to viewport.
-func (e *EditorState) LoadImage(img *image.RGBA, title string) {
-	if img == nil {
-		return
-	}
-	e.loadOwnedImage(canvas.CloneRGBA(img), nil, title)
 }
 
 func (e *EditorState) clearRedactCache() {
@@ -303,32 +249,6 @@ func (e *EditorState) redactLiveOCRSelection() {
 		e.tool = canvas.ToolPixelate
 		e.SetToast(fmt.Sprintf("已打码 %d 处", n))
 	}
-}
-
-// DeliverLiveOCRResultForTest injects a finished async Studio OCR job so headless tests
-// exercise the real production completion & auto-copy path.
-func (e *EditorState) DeliverLiveOCRResultForTest(res winapi.OCRResult, errMsg string) {
-	if e.baseImg == nil {
-		return
-	}
-	eng := ocr.EngineSystem
-	if e.app != nil {
-		eng = e.app.OCREngine()
-	}
-	if !e.liveOCR.Active {
-		e.liveOCR.BeginLoading(eng, false)
-	}
-	e.liveOCR.mu.Lock()
-	e.liveOCR.gen++
-	gen := e.liveOCR.gen
-	e.liveOCR.pending = &pendingLiveOCRJob{
-		gen:    gen,
-		region: e.baseImg.Bounds(),
-		res:    res,
-		eng:    eng,
-		errMsg: errMsg,
-	}
-	e.liveOCR.mu.Unlock()
 }
 
 func (e *EditorState) openLiveOCRTextWindow() {

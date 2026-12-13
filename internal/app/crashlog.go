@@ -18,13 +18,6 @@ const (
 	maxLogFileBytes  = 256 << 10 // 256 KiB cap per log file before single-generation rotation
 )
 
-// SetLogDir overrides where Koma writes crash and diagnostic logs (used by tests).
-func (a *App) SetLogDir(dir string) {
-	a.mu.Lock()
-	a.logDir = dir
-	a.mu.Unlock()
-}
-
 // LogDir returns the directory used for Koma's local crash and diagnostic logs.
 func (a *App) LogDir() string {
 	a.mu.Lock()

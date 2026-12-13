@@ -200,6 +200,67 @@ func TestModernMosaicStyles(t *testing.T) {
 	}
 }
 
+func TestAnnotationWCAGContrastInks(t *testing.T) {
+	// Bright fills (Amber, Yellow, Emerald, White) MUST choose dark ink (#0F172A) for >= 7:1 contrast!
+	brightFills := []ui.Color{
+		ui.Hex("#FF9500"), // 琥珀
+		ui.Hex("#FFCC00"), // 明黄
+		ui.Hex("#34C759"), // 翡翠
+		ui.Hex("#FFFFFF"), // 纯白
+	}
+	for _, bg := range brightFills {
+		ink := ContrastInk(bg)
+		if ink != ui.Hex("#0F172A") {
+			t.Fatalf("bright fill %+v picked ink %+v, want dark ink #0F172A", bg, ink)
+		}
+		if cr := ContrastRatio(bg, ink); cr < 7.0 {
+			t.Fatalf("contrast ratio for bright fill %+v = %.2f, want >= 7.0", bg, cr)
+		}
+	}
+	// Rich/dark fills MUST choose white ink (#FFFFFF)
+	richFills := []ui.Color{
+		ui.Hex("#FF3B30"), // 绯红
+		ui.Hex("#007AFF"), // 晴空
+		ui.Hex("#AF52DE"), // 鸢尾
+		ui.Hex("#1C1C1E"), // 石墨
+	}
+	for _, bg := range richFills {
+		ink := ContrastInk(bg)
+		if ink != ui.Hex("#FFFFFF") {
+			t.Fatalf("rich fill %+v picked ink %+v, want white ink #FFFFFF", bg, ink)
+		}
+	}
+	// Font size stepping covers full 12..72px range smoothly
+	fs := MinFontSize
+	steps := 0
+	for fs < MaxFontSize && steps < 30 {
+		next := StepFontSize(fs, 1)
+		if next <= fs {
+			t.Fatalf("StepFontSize(%v, +1) did not advance: got %v", fs, next)
+		}
+		fs = next
+		steps++
+	}
+	if fs != MaxFontSize {
+		t.Fatalf("expected StepFontSize to reach %v, ended at %v", MaxFontSize, fs)
+	}
+}
+
+func TestHitTestTextInsideHollowRect(t *testing.T) {
+	anns := []Annotation{
+		{ID: 1, Kind: ToolText, Start: PointF{X: 200, Y: 200}, FontSize: 20, Text: "标注文字"},
+		{ID: 2, Kind: ToolRect, Start: PointF{X: 100, Y: 100}, End: PointF{X: 400, Y: 350}, StrokeWidth: 3, Filled: false},
+	}
+	// Clicking text inside an unfilled rect drawn on top must still hit the text!
+	if got := HitTestAnnotation(anns, 220, 212, 8); got != 0 {
+		t.Fatalf("expected HitTestAnnotation inside hollow rect to hit text (0), got %d", got)
+	}
+	// Clicking the hollow rect's border still hits the rect!
+	if got := HitTestAnnotation(anns, 100, 200, 8); got != 1 {
+		t.Fatalf("expected HitTestAnnotation on hollow rect border to hit rect (1), got %d", got)
+	}
+}
+
 func absDiffU8(a, b uint8) uint8 {
 	if a >= b {
 		return a - b

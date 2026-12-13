@@ -15,6 +15,60 @@ import (
 	"koma/internal/winapi"
 )
 
+func TestPinImageTransforms(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 3, 2))
+	src.SetRGBA(0, 0, color.RGBA{255, 0, 0, 255}) // top-left = red
+	src.SetRGBA(2, 0, color.RGBA{0, 255, 0, 255}) // top-right = green
+
+	rot := rotateRGBA90CW(src)
+	if rot.Bounds().Dx() != 2 || rot.Bounds().Dy() != 3 {
+		t.Fatalf("rotated size = %dx%d, want 2x3", rot.Bounds().Dx(), rot.Bounds().Dy())
+	}
+	// Top-left (0,0) rotated 90 CW moves to top-right (1,0)
+	if got := rot.RGBAAt(1, 0); got.R != 255 || got.G != 0 {
+		t.Fatalf("rotated pixel at (1,0) = %+v, want red", got)
+	}
+
+	flip := flipRGBAHorizontal(src)
+	if got := flip.RGBAAt(0, 0); got.G != 255 || got.R != 0 {
+		t.Fatalf("flipped pixel at (0,0) = %+v, want green", got)
+	}
+}
+
+func TestPinWindowRightClickAndDragIsolation(t *testing.T) {
+	a := New()
+	img := image.NewRGBA(image.Rect(0, 0, 240, 160))
+	pngBytes, err := canvas.EncodePNG(img)
+	if err != nil {
+		t.Fatalf("EncodePNG: %v", err)
+	}
+	menuPopups := 0
+	pw := &PinWindow{
+		app:           a,
+		pngBytes:      pngBytes,
+		bmp:           ui.NewBitmap(img),
+		baseW:         240,
+		baseH:         160,
+		imgAspect:     160.0 / 240.0,
+		scale:         1.0,
+		opacity:       1.0,
+		onContextMenu: func() { menuPopups++ },
+	}
+	tt := newFastUITester(pw.view, 240, 160)
+
+	// Right-click opens context menu via HandleInput (without setting flagClickable on DragWindow)
+	tt.RightClickAt(120, 80)
+	if menuPopups != 1 {
+		t.Fatalf("expected 1 context menu popup on right-click, got %d", menuPopups)
+	}
+
+	// Wheel zooms cleanly without stale element bounds panic
+	tt.Wheel(120, 80, 0, -120)
+	if pw.scale <= 1.0 {
+		t.Fatalf("expected scroll up to zoom in, got scale=%.2f", pw.scale)
+	}
+}
+
 func TestParseClipboardColor(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -49,7 +103,7 @@ func TestPhase3PinLiveTextCopyEscapeAndMemoryRelease(t *testing.T) {
 	var copied string
 	a.clipboardWriteHook = func(s string) { copied = s }
 
-	img := makePhase1TestImage(420, 260)
+	img := makeTwoToneTestImage(420, 260)
 	pngBytes, err := canvas.EncodePNG(img)
 	if err != nil {
 		t.Fatalf("encode png: %v", err)
@@ -118,12 +172,7 @@ func TestPhase3PinColorPickCollapseAndQR(t *testing.T) {
 	var copied string
 	a.clipboardWriteHook = func(s string) { copied = s }
 
-	img := image.NewRGBA(image.Rect(0, 0, 300, 200))
-	for y := 0; y < 200; y++ {
-		for x := 0; x < 300; x++ {
-			img.SetRGBA(x, y, color.RGBA{R: 30, G: 98, B: 240, A: 255})
-		}
-	}
+	img := makeSolidTestImage(300, 200, color.RGBA{R: 30, G: 98, B: 240, A: 255})
 	pngBytes, _ := canvas.EncodePNG(img)
 	pw := &PinWindow{
 		app:      a,

@@ -40,7 +40,7 @@ func makeSnapHierarchyTestPane(t *testing.T) (*overlaySession, *overlayPane, *ui
 		CornerRadius: 8,
 		Maximized:    false,
 	}
-	capImg := solidTestRGBA(1200, 800, color.RGBA{R: 238, G: 242, B: 248, A: 255})
+	capImg := makeSolidTestImage(1200, 800, color.RGBA{R: 238, G: 242, B: 248, A: 255})
 	sess := &overlaySession{
 		app: a,
 	}
@@ -56,12 +56,7 @@ func makeSnapHierarchyTestPane(t *testing.T) (*overlaySession, *overlayPane, *ui
 	pane := newOverlayPane(sess, disp, winapi.MonitorCapture{Monitor: mon, Image: capImg}, []winapi.WindowInfo{win})
 	sess.panes = []*overlayPane{pane}
 
-	tt := ui.NewTesterWith(pane.view, disp.Bounds.Width, disp.Bounds.Height, ui.TesterOptions{
-		Preferences: ui.Preferences{
-			ReduceMotion:       true,
-			ReduceTransparency: true,
-		},
-	})
+	tt := newFastUITester(pane.view, disp.Bounds.Width, disp.Bounds.Height)
 	return sess, pane, tt
 }
 
@@ -413,7 +408,7 @@ func TestOverlayInitialCursorSeedRendersSnapBoxOnFirstFrame(t *testing.T) {
 		Bounds:       image.Rect(150, 90, 1050, 690), // DIP: (100,60)-(700,460)
 		CornerRadius: 8,
 	}
-	capImg := solidTestRGBA(1200, 800, color.RGBA{R: 230, G: 235, B: 242, A: 255})
+	capImg := makeSolidTestImage(1200, 800, color.RGBA{R: 230, G: 235, B: 242, A: 255})
 	sess := &overlaySession{
 		app: a,
 	}
@@ -424,12 +419,7 @@ func TestOverlayInitialCursorSeedRendersSnapBoxOnFirstFrame(t *testing.T) {
 	// Seed cursor inside the window BEFORE Frame 0 is ever built (no PointerMove yet).
 	pane.seedInitialCursorFromScreen(mygo.Point{X: 300, Y: 200}, image.Pt(450, 300), true)
 
-	tt := ui.NewTesterWith(pane.view, disp.Bounds.Width, disp.Bounds.Height, ui.TesterOptions{
-		Preferences: ui.Preferences{
-			ReduceMotion:       true,
-			ReduceTransparency: true,
-		},
-	})
+	tt := newFastUITester(pane.view, disp.Bounds.Width, disp.Bounds.Height)
 
 	// Frame 0 must preserve the seeded snap target even though root.Hovered() is false before WM_MOUSEMOVE.
 	if !pane.mouseInside || !pane.seededHover {
@@ -484,7 +474,7 @@ func BenchmarkRefreshSnapStackWindowMode(b *testing.B) {
 		CornerRadius: 8,
 	}
 	sess := &overlaySession{app: a}
-	pane := newOverlayPane(sess, disp, winapi.MonitorCapture{Monitor: mon, Image: solidTestRGBA(64, 64, color.RGBA{A: 255})}, []winapi.WindowInfo{win})
+	pane := newOverlayPane(sess, disp, winapi.MonitorCapture{Monitor: mon, Image: makeSolidTestImage(64, 64, color.RGBA{A: 255})}, []winapi.WindowInfo{win})
 	pane.mouseInside = true
 	pane.refreshSnapStack(400, 300, 1280, 720)
 

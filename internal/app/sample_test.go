@@ -10,8 +10,7 @@ import (
 )
 
 // GenerateSampleCanvas builds a crisp, realistic high-contrast dashboard UI card
-// so the user can immediately explore Koma's Pixel Ruler, Pixelate,
-// Arrows, Step Counters, and Pin windows right out of the box.
+// for headless UI tests and visual QA previews.
 func GenerateSampleCanvas() *image.RGBA {
 	const w, h = 860, 520
 	svg := `<svg xmlns="http://www.w3.org/2000/svg" width="860" height="520" viewBox="0 0 860 520">

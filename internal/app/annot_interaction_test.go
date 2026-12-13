@@ -2,16 +2,12 @@ package app
 
 import (
 	"image"
-	"image/color"
-	"os"
-	"path/filepath"
-	"strings"
+	"math"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
-	"koma/internal/ocr"
 )
 
 func TestFormatPickedColorFormats(t *testing.T) {
@@ -26,10 +22,184 @@ func TestFormatPickedColorFormats(t *testing.T) {
 	}
 }
 
-func newFastUITester(view func(*ui.Context), w, h int) *ui.Tester {
-	return ui.NewTesterWith(view, w, h, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+func TestPhase1OverlayHandleResizeDuplicateEyedropperAndCounter(t *testing.T) {
+	a := New()
+	img := makeTwoToneTestImage(860, 520)
+	h := NewTestOverlayView(a, img, canvas.ToolRect)
+	h.pane.annotations = nil
+	h.pane.selectedIdx = -1
+
+	tt := newFastUITester(h.View, 860, 520)
+
+	// 1. Draw a rectangle inside selection (140,70)-(740,410)
+	dragPoints(tt, 200, 120, 320, 200)
+	if len(h.pane.annotations) != 1 {
+		t.Fatalf("expected 1 rect annotation, got %d", len(h.pane.annotations))
+	}
+	if h.pane.selectedIdx != 0 {
+		t.Fatalf("newly drawn annotation should be selected, got %d", h.pane.selectedIdx)
+	}
+
+	// 2. While STILL in ToolRect, drag the SE handle at (320,200) -> (380,250) (handle precedence!)
+	dragPoints(tt, 320, 200, 380, 250)
+	if len(h.pane.annotations) != 1 {
+		t.Fatalf("dragging selected handle while in ToolRect should resize instead of creating a new rect, got %d anns", len(h.pane.annotations))
+	}
+	ann := h.pane.annotations[0]
+	if math.Abs(float64(ann.End.X-380)) > 2 || math.Abs(float64(ann.End.Y-250)) > 2 {
+		t.Fatalf("expected resized End near (380,250), got (%.1f,%.1f)", ann.End.X, ann.End.Y)
+	}
+
+	// 3. Ctrl+D duplicates selected annotation with +16px offset
+	tt.Key(ui.Ctrl, ui.KeyD)
+	if len(h.pane.annotations) != 2 {
+		t.Fatalf("expected Ctrl+D to duplicate annotation, got %d", len(h.pane.annotations))
+	}
+	if h.pane.selectedIdx != 1 {
+		t.Fatalf("expected duplicated annotation to be selected, got %d", h.pane.selectedIdx)
+	}
+	if math.Abs(float64(h.pane.annotations[1].Start.X-216)) > 2 {
+		t.Fatalf("expected duplicated Start.X ~216, got %.1f", h.pane.annotations[1].Start.X)
+	}
+
+	// 4. Press I to activate eyedropper, click pixel (450, 250) -> picks RGB(220,112,44)
+	tt.Key(0, ui.KeyI)
+	if !h.pane.eyedropperActive {
+		t.Fatalf("expected I to activate eyedropper")
+	}
+	tt.ClickAt(450, 250)
+	if h.pane.eyedropperActive {
+		t.Fatalf("expected click to complete eyedropper sampling")
+	}
+	picked := h.pane.activeColor()
+	if picked.R != 220 || picked.G != 112 || picked.B != 44 {
+		t.Fatalf("expected sampled color (220,112,44), got (%d,%d,%d)", picked.R, picked.G, picked.B)
+	}
+	if h.pane.annotations[1].Color != picked {
+		t.Fatalf("expected selected annotation color to update to sampled color")
+	}
+
+	// 5. Press S to toggle ToolSpotlight in overlay
+	tt.Key(0, ui.KeyS)
+	if h.pane.activeTool != canvas.ToolSpotlight {
+		t.Fatalf("expected S to activate ToolSpotlight in overlay, got %v", h.pane.activeTool)
+	}
+
+	// 6. Counter auto-decrement when deleting the latest stamped counter
+	h.pane.toggleTool(canvas.ToolCounter)
+	h.pane.placeCounter(220, 150) // #1
+	h.pane.placeCounter(260, 150) // #2
+	if h.pane.nextCounter != 3 {
+		t.Fatalf("expected nextCounter=3, got %d", h.pane.nextCounter)
+	}
+	h.pane.deleteAnnotationAt(len(h.pane.annotations) - 1)
+	if h.pane.nextCounter != 2 {
+		t.Fatalf("expected deleting latest counter #2 to decrement nextCounter back to 2, got %d", h.pane.nextCounter)
+	}
+}
+
+func TestPhase1StudioArrowEndpointHandleAndDuplicate(t *testing.T) {
+	a := New()
+	img := makeTwoToneTestImage(800, 500)
+	a.editor.LoadImage(img, "phase1-test")
+	a.editor.selectTool(canvas.ToolArrow)
+
+	tt := newFastUITester(a.editor.View, 1000, 700)
+	tt.Frame()
+
+	imgToView := func(ix, iy float32) (float32, float32) {
+		return a.editor.panX + ix*a.editor.zoom, a.editor.panY + iy*a.editor.zoom
+	}
+
+	sx, sy := imgToView(120, 120)
+	ex, ey := imgToView(280, 120)
+	dragPoints(tt, sx, sy, ex, ey)
+	if len(a.editor.annotations) != 1 {
+		t.Fatalf("expected 1 arrow annotation in Studio, got %d", len(a.editor.annotations))
+	}
+	if a.editor.selectedIdx != 0 {
+		t.Fatalf("expected new Studio arrow to be selected, got %d", a.editor.selectedIdx)
+	}
+
+	// Drag arrow End handle to (340, 220)
+	nx, ny := imgToView(340, 220)
+	dragPoints(tt, ex, ey, nx, ny)
+	if len(a.editor.annotations) != 1 {
+		t.Fatalf("dragging arrow endpoint handle should redirect instead of creating a new arrow, got %d", len(a.editor.annotations))
+	}
+	arr := a.editor.annotations[0]
+	if math.Abs(float64(arr.End.X-340)) > 4 || math.Abs(float64(arr.End.Y-220)) > 4 {
+		t.Fatalf("expected redirected arrow End near (340,220), got (%.1f,%.1f)", arr.End.X, arr.End.Y)
+	}
+
+	// Ctrl+D duplicate in Studio
+	tt.Key(ui.Ctrl, ui.KeyD)
+	if len(a.editor.annotations) != 2 {
+		t.Fatalf("expected Ctrl+D in Studio to duplicate arrow, got %d", len(a.editor.annotations))
+	}
+}
+
+func TestPhase2OverlayLoupeDrawDetachAndZoomStep(t *testing.T) {
+	a := New()
+	img := makeTwoToneTestImage(860, 520)
+	h := NewTestOverlayView(a, img, canvas.ToolSelect)
+	h.pane.annotations = nil
+	h.pane.selectedIdx = -1
+
+	tt := newFastUITester(h.View, 860, 520)
+
+	// Press Z to activate ToolLoupe
+	tt.Key(0, ui.KeyZ)
+	if h.pane.activeTool != canvas.ToolLoupe {
+		t.Fatalf("expected Z to activate ToolLoupe, got %v", h.pane.activeTool)
+	}
+
+	// Drag out a circular loupe lens at (200,120)-(300,220) (center 250,170)
+	dragPoints(tt, 200, 120, 300, 220)
+	if len(h.pane.annotations) != 1 || h.pane.annotations[0].Kind != canvas.ToolLoupe {
+		t.Fatalf("expected 1 ToolLoupe annotation, got %+v", h.pane.annotations)
+	}
+	if h.pane.annotations[0].LoupeZoom != 2.0 {
+		t.Fatalf("expected default loupe zoom 2.0, got %.1f", h.pane.annotations[0].LoupeZoom)
+	}
+
+	// Press ']' to step magnification 2x -> 3x
+	tt.Key(0, ui.KeyBracketRight)
+	if h.pane.annotations[0].LoupeZoom != 3.0 {
+		t.Fatalf("expected ']' to step loupe zoom to 3.0, got %.1f", h.pane.annotations[0].LoupeZoom)
+	}
+
+	// Drag focal target handle from lens center (250,170) -> (450,250)
+	dragPoints(tt, 250, 170, 450, 250)
+	lp := h.pane.annotations[0]
+	if !lp.HasLoupeTarget || math.Abs(float64(lp.LoupeTarget.X-450)) > 4 || math.Abs(float64(lp.LoupeTarget.Y-250)) > 4 {
+		t.Fatalf("expected detached loupe target near (450,250), got Has=%v Target=%+v", lp.HasLoupeTarget, lp.LoupeTarget)
+	}
+}
+
+func TestPhase2RepeatLastRegionViaRShortcut(t *testing.T) {
+	a := New()
+	img := makeTwoToneTestImage(860, 520)
+	want := image.Rect(160, 90, 520, 330)
+	a.RecordLastCaptureRegion("", want)
+	if !a.HasLastCaptureRegion() {
+		t.Fatalf("expected HasLastCaptureRegion() to be true")
+	}
+
+	p := newTestOverlayPane(a, img, captureModeArea)
+	tt := newFastUITester(p.view, 860, 520)
+	if p.hasSelection {
+		t.Fatalf("expected no initial selection before pressing R")
+	}
+
+	tt.Key(0, ui.KeyR)
+	if !p.hasSelection {
+		t.Fatalf("expected pressing R before selection to restore last capture region")
+	}
+	got := p.selectionPxRect(860, 520)
+	if got != want {
+		t.Fatalf("restored selection = %v, want %v", got, want)
+	}
 }
 
 func TestOverlayInlineTextSelectionMoveAndNudge(t *testing.T) {
@@ -209,206 +379,5 @@ func TestStudioTextAnnotationDragMove(t *testing.T) {
 	}
 	if anns[0].FontSize <= baseFS {
 		t.Fatalf("expected ] key to enlarge Studio text font size: before=%.1f after=%.1f", baseFS, anns[0].FontSize)
-	}
-}
-
-func TestAnnotationWCAGContrastInks(t *testing.T) {
-	// Bright fills (Amber, Yellow, Emerald, White) MUST choose dark ink (#0F172A) for >= 7:1 contrast!
-	brightFills := []ui.Color{
-		ui.Hex("#FF9500"), // 琥珀
-		ui.Hex("#FFCC00"), // 明黄
-		ui.Hex("#34C759"), // 翡翠
-		ui.Hex("#FFFFFF"), // 纯白
-	}
-	for _, bg := range brightFills {
-		ink := canvas.ContrastInk(bg)
-		if ink != ui.Hex("#0F172A") {
-			t.Fatalf("bright fill %+v picked ink %+v, want dark ink #0F172A", bg, ink)
-		}
-		if cr := canvas.ContrastRatio(bg, ink); cr < 7.0 {
-			t.Fatalf("contrast ratio for bright fill %+v = %.2f, want >= 7.0", bg, cr)
-		}
-	}
-	// Rich/dark fills MUST choose white ink (#FFFFFF)
-	richFills := []ui.Color{
-		ui.Hex("#FF3B30"), // 绯红
-		ui.Hex("#007AFF"), // 晴空
-		ui.Hex("#AF52DE"), // 鸢尾
-		ui.Hex("#1C1C1E"), // 石墨
-	}
-	for _, bg := range richFills {
-		ink := canvas.ContrastInk(bg)
-		if ink != ui.Hex("#FFFFFF") {
-			t.Fatalf("rich fill %+v picked ink %+v, want white ink #FFFFFF", bg, ink)
-		}
-	}
-	// Font size stepping covers full 12..72px range smoothly
-	fs := canvas.MinFontSize
-	steps := 0
-	for fs < canvas.MaxFontSize && steps < 30 {
-		next := canvas.StepFontSize(fs, 1)
-		if next <= fs {
-			t.Fatalf("StepFontSize(%v, +1) did not advance: got %v", fs, next)
-		}
-		fs = next
-		steps++
-	}
-	if fs != canvas.MaxFontSize {
-		t.Fatalf("expected StepFontSize to reach %v, ended at %v", canvas.MaxFontSize, fs)
-	}
-}
-
-func TestHitTestTextInsideHollowRect(t *testing.T) {
-	anns := []canvas.Annotation{
-		{ID: 1, Kind: canvas.ToolText, Start: canvas.PointF{X: 200, Y: 200}, FontSize: 20, Text: "标注文字"},
-		{ID: 2, Kind: canvas.ToolRect, Start: canvas.PointF{X: 100, Y: 100}, End: canvas.PointF{X: 400, Y: 350}, StrokeWidth: 3, Filled: false},
-	}
-	// Clicking text inside an unfilled rect drawn on top must still hit the text!
-	if got := canvas.HitTestAnnotation(anns, 220, 212, 8); got != 0 {
-		t.Fatalf("expected HitTestAnnotation inside hollow rect to hit text (0), got %d", got)
-	}
-	// Clicking the hollow rect's border still hits the rect!
-	if got := canvas.HitTestAnnotation(anns, 100, 200, 8); got != 1 {
-		t.Fatalf("expected HitTestAnnotation on hollow rect border to hit rect (1), got %d", got)
-	}
-}
-
-func TestQuickSaveAndSettingsSavePreferences(t *testing.T) {
-	tmp := t.TempDir()
-	cfgPath := filepath.Join(tmp, "settings.json")
-	saveDir := filepath.Join(tmp, "captures")
-
-	a := New()
-	a.SetSettingsPath(cfgPath)
-	a.SetSaveDir(saveDir)
-	a.SetSaveFormat(SaveFormatJPEG)
-	a.SetQuickSave(true)
-	a.SetOCREngine(ocr.EnginePPOCRv6)
-	if err := a.SetHotkey(HotkeyLong, "Alt+L"); err != nil {
-		t.Fatalf("SetHotkey(HotkeyLong) failed: %v", err)
-	}
-
-	// Verify persistence across reload
-	b := New()
-	b.SetSettingsPath(cfgPath)
-	if err := b.LoadSettings(); err != nil {
-		t.Fatalf("LoadSettings failed: %v", err)
-	}
-	if b.SaveDir() != saveDir || b.SaveFormat() != SaveFormatJPEG || !b.QuickSave() || b.Hotkey(HotkeyLong) != "Alt+L" || b.OCREngine() != ocr.EnginePPOCRv6 {
-		t.Fatalf("reloaded settings mismatch: dir=%q fmt=%q quick=%v long=%q ocr=%q",
-			b.SaveDir(), b.SaveFormat(), b.QuickSave(), b.Hotkey(HotkeyLong), b.OCREngine())
-	}
-
-	// QuickSaveImage writes a valid JPEG file into saveDir without any dialog
-	img := image.NewRGBA(image.Rect(0, 0, 64, 48))
-	for i := 0; i < len(img.Pix); i += 4 {
-		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = 10, 132, 255, 255
-	}
-	outPath, err := b.QuickSaveImage(img, nil)
-	if err != nil {
-		t.Fatalf("QuickSaveImage failed: %v", err)
-	}
-	if filepath.Dir(outPath) != saveDir || !strings.HasSuffix(outPath, ".jpg") {
-		t.Fatalf("unexpected quick save path: %q", outPath)
-	}
-	info, err := os.Stat(outPath)
-	if err != nil || info.Size() == 0 {
-		t.Fatalf("expected non-empty saved JPEG at %q, err=%v", outPath, err)
-	}
-}
-
-func TestPinImageTransforms(t *testing.T) {
-	src := image.NewRGBA(image.Rect(0, 0, 3, 2))
-	src.SetRGBA(0, 0, color.RGBA{255, 0, 0, 255}) // top-left = red
-	src.SetRGBA(2, 0, color.RGBA{0, 255, 0, 255}) // top-right = green
-
-	rot := rotateRGBA90CW(src)
-	if rot.Bounds().Dx() != 2 || rot.Bounds().Dy() != 3 {
-		t.Fatalf("rotated size = %dx%d, want 2x3", rot.Bounds().Dx(), rot.Bounds().Dy())
-	}
-	// Top-left (0,0) rotated 90 CW moves to top-right (1,0)
-	if got := rot.RGBAAt(1, 0); got.R != 255 || got.G != 0 {
-		t.Fatalf("rotated pixel at (1,0) = %+v, want red", got)
-	}
-
-	flip := flipRGBAHorizontal(src)
-	if got := flip.RGBAAt(0, 0); got.G != 255 || got.R != 0 {
-		t.Fatalf("flipped pixel at (0,0) = %+v, want green", got)
-	}
-}
-
-func TestOCRResultWindowHeadless(t *testing.T) {
-	a := New()
-	a.SetOCRDataDir(t.TempDir())
-	view := NewTestOCRView(a, "Koma 截图工具\n一帧清光，恰如其分。", 2)
-	tt := newFastUITester(view, 480, 380)
-	if !tt.HasText("文字识别") || !tt.HasText("复制并关闭") {
-		t.Fatalf("expected OCR card header and CTA, got texts: %q", tt.Texts())
-	}
-	if !tt.HasText("系统原生") {
-		t.Fatalf("expected OCR engine badge in result header, got texts: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("仅复制"); !ok {
-		t.Fatalf("expected 仅复制 button in OCR result window")
-	}
-	if _, ok := tt.Find("关闭"); !ok {
-		t.Fatalf("expected 关闭 button in OCR result window")
-	}
-	// Clicking inside the TextArea must remain editable even though the outer
-	// ocr-card is a DragWindow handle (rune count badge increases from 20 to 21).
-	if !tt.HasText("2 行 · 20 字") {
-		t.Fatalf("expected initial OCR rune count badge '2 行 · 20 字', got texts: %q", tt.Texts())
-	}
-	tt.ClickAt(200, 140)
-	tt.Type("!")
-	if !tt.HasText("2 行 · 21 字") {
-		t.Fatalf("expected OCR textarea to stay editable inside DragWindow card (21 chars), got texts: %q", tt.Texts())
-	}
-}
-
-func TestSettingsOCRControlsHeadless(t *testing.T) {
-	a := New()
-	a.SetSettingsPath(filepath.Join(t.TempDir(), "settings.json"))
-	a.SetOCRDataDir(t.TempDir())
-	a.editor.OpenSettings()
-	tt := newFastUITester(a.editor.View, 1180, 760)
-	for _, want := range []string{"文字识别", "识别引擎", "系统原生", "PP-OCRv6", "下载模型"} {
-		if !tt.HasText(want) {
-			t.Fatalf("expected Settings sheet to display %q, got texts: %q", want, tt.Texts())
-		}
-	}
-}
-
-func TestPinWindowRightClickAndDragIsolation(t *testing.T) {
-	a := New()
-	img := image.NewRGBA(image.Rect(0, 0, 240, 160))
-	pngBytes, err := canvas.EncodePNG(img)
-	if err != nil {
-		t.Fatalf("EncodePNG: %v", err)
-	}
-	menuPopups := 0
-	pw := &PinWindow{
-		app:           a,
-		pngBytes:      pngBytes,
-		bmp:           ui.NewBitmap(img),
-		baseW:         240,
-		baseH:         160,
-		imgAspect:     160.0 / 240.0,
-		scale:         1.0,
-		opacity:       1.0,
-		onContextMenu: func() { menuPopups++ },
-	}
-	tt := newFastUITester(pw.view, 240, 160)
-
-	// Right-click opens context menu via HandleInput (without setting flagClickable on DragWindow)
-	tt.RightClickAt(120, 80)
-	if menuPopups != 1 {
-		t.Fatalf("expected 1 context menu popup on right-click, got %d", menuPopups)
-	}
-
-	// Wheel zooms cleanly without stale element bounds panic
-	tt.Wheel(120, 80, 0, -120)
-	if pw.scale <= 1.0 {
-		t.Fatalf("expected scroll up to zoom in, got scale=%.2f", pw.scale)
 	}
 }

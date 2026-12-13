@@ -734,100 +734,6 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 	}()
 }
 
-// TestOverlayHandle exposes overlay state for automated UI click & render tests.
-type TestOverlayHandle struct {
-	pane *overlayPane
-	View func(*ui.Context)
-}
-
-func (h *TestOverlayHandle) ActiveTool() canvas.Tool             { return h.pane.activeTool }
-func (h *TestOverlayHandle) MosaicStyle() canvas.MosaicStyle     { return h.pane.mosaicStyle }
-func (h *TestOverlayHandle) SetMosaicStyle(s canvas.MosaicStyle) { h.pane.mosaicStyle = s }
-func (h *TestOverlayHandle) HasSelection() bool                  { return h.pane.hasSelection }
-func (h *TestOverlayHandle) ColorIdx() int                       { return h.pane.colorIdx }
-func (h *TestOverlayHandle) Annotations() []canvas.Annotation {
-	return canvas.CloneAnnotations(h.pane.annotations)
-}
-func (h *TestOverlayHandle) ApplyOCRWordsForTest(words []winapi.OCRWord) int {
-	return h.pane.applyAndCache(h.pane.sessionApp(), h.pane.capture.Image, words, h.pane.capture.Image.Bounds(), h.pane.activeTool, h.pane.mosaicStyle, int(math.Round(h.pane.blockSize)), &h.pane.annotSession)
-}
-func (h *TestOverlayHandle) LiveOCRActive() bool        { return h.pane.liveOCR.Active }
-func (h *TestOverlayHandle) LiveOCRSelectedText() string { return h.pane.liveOCR.SelectedText() }
-func (h *TestOverlayHandle) Closed() bool                { return h.pane.session.isClosed() }
-
-// AttachActiveOverlayForTest registers this test overlay as a.activeOverlay so tests can
-// verify global HotkeyOCR re-entry while an overlay is open.
-func (h *TestOverlayHandle) AttachActiveOverlayForTest() {
-	if app := h.pane.sessionApp(); app != nil {
-		app.mu.Lock()
-		app.activeOverlay = h.pane.session
-		app.mu.Unlock()
-	}
-}
-
-// DeliverLiveOCRResultForTest injects a finished async OCR job so the next frame drains
-// it through the real production completion path (including auto-copy).
-func (h *TestOverlayHandle) DeliverLiveOCRResultForTest(res winapi.OCRResult, errMsg string) {
-	sel := h.pane.selectionPxRect(h.pane.lastViewW, h.pane.lastViewH)
-	if sel.Empty() && h.pane.capture.Image != nil {
-		sel = h.pane.capture.Image.Bounds()
-	}
-	eng := ocr.EngineSystem
-	if app := h.pane.sessionApp(); app != nil {
-		eng = app.OCREngine()
-	}
-	if !h.pane.liveOCR.Active {
-		h.pane.liveOCR.BeginLoading(eng, false)
-	}
-	h.pane.liveOCR.mu.Lock()
-	h.pane.liveOCR.gen++
-	gen := h.pane.liveOCR.gen
-	h.pane.liveOCR.pending = &pendingLiveOCRJob{
-		gen:    gen,
-		region: sel,
-		res:    res,
-		eng:    eng,
-		errMsg: errMsg,
-	}
-	h.pane.liveOCR.mu.Unlock()
-}
-func (h *TestOverlayHandle) ApplyLiveOCRResultForTest(res winapi.OCRResult) {
-	sel := h.pane.selectionPxRect(h.pane.lastViewW, h.pane.lastViewH)
-	if sel.Empty() && h.pane.capture.Image != nil {
-		sel = h.pane.capture.Image.Bounds()
-	}
-	eng := ocr.EngineSystem
-	if h.pane.session != nil && h.pane.session.app != nil {
-		eng = h.pane.session.app.OCREngine()
-	}
-	h.pane.activeTool = canvas.ToolSelect
-	h.pane.selectedIdx = -1
-	h.pane.liveOCR.CacheResult(res, eng, sel)
-	h.pane.cacheSmartRedactWords(h.pane.capture.Image, res.Words, sel)
-	h.pane.liveOCR.SetResult(res, eng, sel.Min, h.pane.capture.Image, sel)
-}
-
-func (h *TestOverlayHandle) BeginLiveOCRScanForTest() {
-	sel := h.pane.selectionPxRect(h.pane.lastViewW, h.pane.lastViewH)
-	if sel.Empty() && h.pane.capture.Image != nil {
-		sel = h.pane.capture.Image.Bounds()
-	}
-	darkBg := false
-	if h.pane.capture.Image != nil {
-		if samp, ok := glasswork.SampleRegion(h.pane.capture.Image, sel); ok {
-			darkBg = samp.Luminance < 0.45
-		}
-	}
-	h.pane.activeTool = canvas.ToolSelect
-	h.pane.selectedIdx = -1
-	h.pane.liveOCR.BeginLoading(ocr.EngineSystem, darkBg)
-	h.pane.liveOCR.ScanStart = time.Now().Add(-520 * time.Millisecond)
-}
-func (h *TestOverlayHandle) TextEditing() bool   { return h.pane.textEditing }
-func (h *TestOverlayHandle) SelectionBounds() (x0, y0, x1, y1 float32) {
-	return h.pane.normSel()
-}
-
 // ColorFormat identifies the loupe color-picker display & clipboard format.
 const (
 	ColorFormatHEX = 0
@@ -877,13 +783,6 @@ func rgbToHSL(r, g, b uint8) (h, s, l int) {
 		hf *= 60
 	}
 	return int(math.Round(hf)) % 360, int(math.Round(sf * 100)), int(math.Round(lf * 100))
-}
-
-// SetSelectionBounds overrides the test overlay's selected region (e.g. fullscreen testing).
-func (h *TestOverlayHandle) SetSelectionBounds(x0, y0, x1, y1 float32) {
-	h.pane.selX0, h.pane.selY0, h.pane.selX1, h.pane.selY1 = x0, y0, x1, y1
-	h.pane.hasSelection = true
-	h.pane.hasBarKind = false
 }
 
 // ComputeToolbarLayout determines the floating QQ toolbar coordinates so BOTH the main bar
@@ -940,43 +839,6 @@ func ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW float32, sho
 		subY = clamp32(barY-subBarH-gap, margin, max(margin, viewH-subBarH-margin))
 	}
 	return barX, barY, subX, subY, placeSubBelow
-}
-
-func newTestOverlayPane(a *App, img *image.RGBA, mode overlayCaptureMode) *overlayPane {
-	session := &overlaySession{app: a, captureMode: mode}
-	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	disp := mygo.Display{Bounds: mygo.Rectangle{Width: w, Height: h}, ScaleFactor: 1, Primary: true}
-	cap := winapi.MonitorCapture{
-		Monitor: winapi.Monitor{Bounds: image.Rect(0, 0, w, h), DPI: 96, Scale: 1, Primary: true},
-		Image:   img,
-	}
-	p := newOverlayPane(session, disp, cap, nil)
-	session.panes = []*overlayPane{p}
-	return p
-}
-
-// NewTestOverlayView builds a headless-testable overlay view with a preselected
-// region and tool state for visual QA and automated click verification.
-func NewTestOverlayView(a *App, img *image.RGBA, activeTool canvas.Tool) *TestOverlayHandle {
-	p := newTestOverlayPane(a, img, captureModeArea)
-	p.hasSelection = true
-	p.selX0, p.selY0, p.selX1, p.selY1 = 140, 70, 740, 410
-	p.activeTool = activeTool
-	p.annotations = []canvas.Annotation{
-		{ID: 1, Kind: canvas.ToolPixelate, Start: canvas.PointF{X: 658, Y: 126}, End: canvas.PointF{X: 735, Y: 158}, BlockSize: 10},
-		{ID: 2, Kind: canvas.ToolArrow, Start: canvas.PointF{X: 540, Y: 132}, End: canvas.PointF{X: 642, Y: 140}, Color: ui.Hex("#FF3B30"), StrokeWidth: 4},
-		{ID: 3, Kind: canvas.ToolRect, Start: canvas.PointF{X: 238, Y: 80}, End: canvas.PointF{X: 430, Y: 192}, Color: ui.Hex("#007AFF"), StrokeWidth: 3, Rounded: true},
-		{ID: 4, Kind: canvas.ToolCounter, Start: canvas.PointF{X: 242, Y: 84}, Color: ui.Hex("#007AFF"), CounterNum: 1},
-	}
-	p.effectDirty = true
-	return &TestOverlayHandle{pane: p, View: p.view}
-}
-
-// NewTestOCROverlayView builds a headless-testable overlay view in direct OCR
-// capture mode (no initial selection) so tests can verify drag-to-OCR behavior.
-func NewTestOCROverlayView(a *App, img *image.RGBA) *TestOverlayHandle {
-	p := newTestOverlayPane(a, img, captureModeOCR)
-	return &TestOverlayHandle{pane: p, View: p.view}
 }
 
 type displayCapturePair struct {

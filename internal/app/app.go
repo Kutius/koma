@@ -221,15 +221,6 @@ func (a *App) resolveDarkLocked() bool {
 	}
 }
 
-// SetSystemDarkForTest simulates an OS-level light/dark theme change in headless tests.
-func (a *App) SetSystemDarkForTest(dark bool) {
-	a.mu.Lock()
-	a.systemDark = dark
-	a.darkMode = a.resolveDarkLocked()
-	a.mu.Unlock()
-	a.invalidateThemedWindows()
-}
-
 // Run starts the Koma desktop application lifecycle.
 func (a *App) Run() error {
 	mygo.App.SetName("Koma")
@@ -599,15 +590,6 @@ func (a *App) SetThemeMode(mode ThemeMode) {
 	a.SyncWindowTheme()
 	a.invalidateThemedWindows()
 	_ = a.SaveSettings()
-}
-
-// SetDarkMode sets an explicit light/dark appearance, syncs native window chrome, and persists the preference.
-func (a *App) SetDarkMode(dark bool) {
-	if dark {
-		a.SetThemeMode(ThemeModeDark)
-	} else {
-		a.SetThemeMode(ThemeModeLight)
-	}
 }
 
 // ShowSettings brings Studio to the front and opens the Liquid Glass Settings sheet.

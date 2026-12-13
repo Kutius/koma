@@ -674,24 +674,6 @@ func (p *PinWindow) copyImage() {
 	}
 }
 
-// ApplyLiveOCRResultForTest injects synthetic Live Text OCR results onto a PinWindow in headless tests.
-func (p *PinWindow) ApplyLiveOCRResultForTest(res winapi.OCRResult) {
-	if p.ocrImg == nil && len(p.pngBytes) > 0 {
-		p.ocrImg = decodeImageRGBA(p.pngBytes)
-	}
-	if p.ocrImg == nil {
-		return
-	}
-	p.imgW, p.imgH = p.ocrImg.Bounds().Dx(), p.ocrImg.Bounds().Dy()
-	eng := ocr.EngineSystem
-	if p.app != nil {
-		eng = p.app.OCREngine()
-	}
-	b := p.ocrImg.Bounds()
-	p.liveOCR.CacheResult(res, eng, b)
-	p.liveOCR.SetResult(res, eng, image.Point{}, p.ocrImg, b)
-}
-
 func (p *PinWindow) view(c *ui.Context) {
 	c.SetTheme(ui.DarkTheme())
 	if p.kind == pinKindImage && p.liveOCR.Active && p.ocrImg != nil {

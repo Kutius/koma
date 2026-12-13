@@ -32,21 +32,6 @@ func (s *overlaySession) initElemMapsLocked() {
 	}
 }
 
-// SetWindowElementsForTest injects deterministic element rectangles for a
-// window handle so headless UI tests can verify element-level snapping and
-// parent/child hierarchy stepping without relying on live desktop windows.
-func (s *overlaySession) SetWindowElementsForTest(hwnd uintptr, elems []winapi.SnapRect) {
-	if s == nil || hwnd == 0 {
-		return
-	}
-	s.elemMu.Lock()
-	s.initElemMapsLocked()
-	s.elemShallow[hwnd] = append([]winapi.SnapRect(nil), elems...)
-	s.elemShallowGo[hwnd] = true
-	s.elemVersion++
-	s.elemMu.Unlock()
-}
-
 func (s *overlaySession) currentElemVersion() uint64 {
 	if s == nil {
 		return 0

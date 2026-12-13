@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
-
 	"koma/internal/canvas"
 	"koma/internal/winapi"
 )
@@ -23,9 +21,7 @@ func TestOverlayHDRToolbarVisibilityAndQuickSaveHDR(t *testing.T) {
 	// 1. SDR capture: HDR button must stay absent (zero clutter on SDR monitors).
 	sdrImg := GenerateSampleCanvas()
 	sdrOv := NewTestOverlayView(a, sdrImg, canvas.ToolSelect)
-	ttSDR := ui.NewTesterWith(sdrOv.View, 1280, 720, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+	ttSDR := newFastUITester(sdrOv.View, 1280, 720)
 	if ttSDR.HasText("HDR") {
 		t.Fatalf("SDR overlay should not show HDR export button; texts=%q", ttSDR.Texts())
 	}
@@ -48,9 +44,7 @@ func TestOverlayHDRToolbarVisibilityAndQuickSaveHDR(t *testing.T) {
 
 	hdrOv := NewTestOverlayView(a, sdrImg, canvas.ToolSelect)
 	hdrOv.pane.capture.HDR = hdrFrame
-	ttHDR := ui.NewTesterWith(hdrOv.View, 1280, 720, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+	ttHDR := newFastUITester(hdrOv.View, 1280, 720)
 	if !ttHDR.HasText("HDR") {
 		t.Fatalf("HDR overlay should display compact HDR export pill; texts=%q", ttHDR.Texts())
 	}

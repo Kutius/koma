@@ -4,8 +4,6 @@ import (
 	"image"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
-
 	"koma/internal/canvas"
 )
 
@@ -58,9 +56,7 @@ func TestOverlayToolbarPaddingClickDoesNotResetSelection(t *testing.T) {
 	a := New()
 	sample := GenerateSampleCanvas()
 	ov := NewTestOverlayView(a, sample, canvas.ToolSelect)
-	tt := ui.NewTesterWith(ov.View, 860, 520, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+	tt := newFastUITester(ov.View, 860, 520)
 	if !ov.HasSelection() {
 		t.Fatalf("expected initial overlay selection")
 	}
@@ -81,20 +77,16 @@ func TestOverlayToolbarPaddingClickDoesNotResetSelection(t *testing.T) {
 // clear root background to ui.Transparent after c.SetTheme.
 func TestTransparentViewsHaveTransparentCorners(t *testing.T) {
 	a := New()
-	opts := ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	}
-
 	toast := newGlobalToastHUD(a)
 	toast.msg = "已复制"
-	ttToast := ui.NewTesterWith(toast.view, 240, 68, opts)
+	ttToast := newFastUITester(toast.view, 240, 68)
 	if got := ttToast.Image().RGBAAt(0, 0).A; got != 0 {
 		t.Fatalf("globalToastHUD corner pixel alpha=%d, want 0 (transparent root)", got)
 	}
 
 	delay := newDelayCountdownHUD(a)
 	delay.seconds = 3
-	ttDelay := ui.NewTesterWith(delay.view, 196, 66, opts)
+	ttDelay := newFastUITester(delay.view, 196, 66)
 	if got := ttDelay.Image().RGBAAt(0, 0).A; got != 0 {
 		t.Fatalf("delayCountdownHUD corner pixel alpha=%d, want 0 (transparent root)", got)
 	}

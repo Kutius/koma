@@ -115,10 +115,3 @@ func (a *App) trayUpdateLabel() string {
 	return "检查更新…"
 }
 
-// SetTestUpdateState configures updater UI state and a click callback for headless tests.
-func (a *App) SetTestUpdateState(available string, onCheck func()) {
-	a.mu.Lock()
-	a.availableUpdate = strings.TrimPrefix(strings.TrimSpace(available), "v")
-	a.checkUpdatesHook = onCheck
-	a.mu.Unlock()
-}

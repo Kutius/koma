@@ -15,7 +15,7 @@ import (
 func makePreSelectionOverlayTester(t *testing.T) (*App, *overlaySession, *overlayPane, *ui.Tester) {
 	t.Helper()
 	a := New()
-	img := solidTestRGBA(960, 600, color.RGBA{R: 48, G: 112, B: 210, A: 255})
+	img := makeSolidTestImage(960, 600, color.RGBA{R: 48, G: 112, B: 210, A: 255})
 	mon := winapi.Monitor{
 		Handle:     0x3001,
 		DeviceName: `\\.\DISPLAY1`,

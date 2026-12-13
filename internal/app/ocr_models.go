@@ -22,17 +22,6 @@ type OCRDownloadState struct {
 	ErrMsg      string
 }
 
-// SetOCRDataDir overrides where on-demand PP-OCRv6 models are stored (used by tests).
-func (a *App) SetOCRDataDir(dir string) {
-	a.mu.Lock()
-	a.ocrDataDir = strings.TrimSpace(dir)
-	p := a.ppocr
-	a.mu.Unlock()
-	if p != nil {
-		p.SetDir(a.OCRDataDir())
-	}
-}
-
 // OCRDataDir returns the local storage directory for on-demand PP-OCRv6 models and runtime.
 func (a *App) OCRDataDir() string {
 	a.mu.Lock()

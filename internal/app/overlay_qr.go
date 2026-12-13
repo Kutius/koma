@@ -294,17 +294,3 @@ func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
 	}
 }
 
-// ApplyQRResultForTest injects a decoded QR result directly into a headless test overlay.
-func (h *TestOverlayHandle) ApplyQRResultForTest(res qr.Result) {
-	if h == nil || h.pane == nil {
-		return
-	}
-	h.pane.qrMu.Lock()
-	h.pane.qrGen++
-	h.pane.qrPending = nil
-	h.pane.qrMu.Unlock()
-	h.pane.qrScannedRect = h.pane.selectionPxRect(860, 520)
-	h.pane.qrFound = res.Text != ""
-	h.pane.qrResult = res
-	h.pane.measuredQRW = 0
-}

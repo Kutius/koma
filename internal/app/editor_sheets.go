@@ -18,20 +18,6 @@ const (
 	settingsTabShortcuts settingsTab = "shortcuts"
 )
 
-// SettingsOpen reports whether the Settings sheet is currently visible.
-func (e *EditorState) SettingsOpen() bool { return e.settingsOpen }
-
-// SettingsOnShortcutsTab reports whether Settings is currently open on the Shortcuts tab.
-func (e *EditorState) SettingsOnShortcutsTab() bool {
-	return e.settingsOpen && e.settingsTab == settingsTabShortcuts
-}
-
-// RecordingHotkey reports which global hotkey action is currently listening for input ("" if none).
-func (e *EditorState) RecordingHotkey() HotkeyAction { return e.recordingHotkey }
-
-// RecordingLocalAction reports which in-app shortcut action is currently listening for input ("" if none).
-func (e *EditorState) RecordingLocalAction() LocalAction { return e.recordingLocalAction }
-
 func (e *EditorState) closeSettingsSelects() {
 	e.themeSelectOpen = false
 	e.formatSelectOpen = false

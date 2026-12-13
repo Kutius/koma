@@ -1034,45 +1034,6 @@ func (s *scrollSession) barView(c *ui.Context) {
 	})
 }
 
-// testCompositeView renders frame + preview + control bar together on one canvas
-// for headless ui.Tester click, transparency, and visual QA verification.
-func (s *scrollSession) testCompositeView(c *ui.Context) {
-	c.SetTheme(ui.DarkTheme())
-	c.Root().Background(ui.Transparent)
-	if s.handleCommonShortcuts(c) {
-		return
-	}
-	viewW, viewH := c.Size()
-
-	s.uiMu.Lock()
-	if s.closed {
-		s.uiMu.Unlock()
-		return
-	}
-	stW, stH := s.stitchedW, s.stitchedH
-	isAuto := s.autoScroll
-	state := s.state
-	scrollFrac := s.previewScrollFrac
-	s.uiMu.Unlock()
-
-	barR, prevR, showPrev := ComputeScrollOverlayLayout(
-		s.selDip.X, s.selDip.Y, s.selDip.X+s.selDip.W, s.selDip.Y+s.selDip.H,
-		viewW, viewH, 392,
-	)
-
-	ui.Box(c).Fill().Children(func() {
-		ui.Box(c).Absolute().Fill().PassThrough().Draw(func(pt *ui.Painter, _ ui.Rect) {
-			drawScrollCaptureFrame(pt, s.selDip, state)
-		})
-		if showPrev {
-			s.renderPreviewCard(c, prevR, stW, stH, state, scrollFrac)
-		}
-		ui.Box(c).Absolute().Left(barR.X).Top(barR.Y).Children(func() {
-			s.renderControlBar(c, isAuto)
-		})
-	})
-}
-
 func drawCornerBrackets(pt *ui.Painter, x0, y0, x1, y1, arm, cr, strokeW float32, col ui.Color) {
 	drawCorner := func(cx, cy, dx, dy float32) {
 		var path ui.Path
@@ -1278,62 +1239,3 @@ func scrollStatusInfo(st scrollStateKind) (label string, dot ui.Color) {
 	}
 }
 
-// TestScrollHandle exposes scrolling capture overlay state for headless UI click & render tests.
-type TestScrollHandle struct {
-	session *scrollSession
-	View    func(*ui.Context)
-}
-
-// AutoScrolling reports whether automatic scrolling is currently active.
-func (h *TestScrollHandle) AutoScrolling() bool {
-	h.session.uiMu.Lock()
-	defer h.session.uiMu.Unlock()
-	return h.session.autoScroll
-}
-
-// StitchedHeight reports the current stitched pixel height.
-func (h *TestScrollHandle) StitchedHeight() int {
-	h.session.uiMu.Lock()
-	defer h.session.uiMu.Unlock()
-	return h.session.stitchedH
-}
-
-// Closed reports whether the scroll session has been closed.
-func (h *TestScrollHandle) Closed() bool {
-	h.session.uiMu.Lock()
-	defer h.session.uiMu.Unlock()
-	return h.session.closed
-}
-
-// NewTestScrollView builds a headless-testable live scroll capture overlay with
-// pre-stitched frames for automated click, layout, and visual QA verification.
-func NewTestScrollView(a *App, frames []*image.RGBA) *TestScrollHandle {
-	if len(frames) == 0 {
-		frames = []*image.RGBA{GenerateSampleCanvas()}
-	}
-	fw, fh := frames[0].Bounds().Dx(), frames[0].Bounds().Dy()
-	disp := mygo.Display{
-		Bounds:      mygo.Rectangle{Width: 1120, Height: 680},
-		ScaleFactor: 1,
-		Primary:     true,
-	}
-	selDip := ui.Rect{X: 140, Y: 72, W: float32(min(580, fw)), H: float32(min(460, fh))}
-	params := ScrollCaptureParams{
-		Display:    disp,
-		SelDip:     selDip,
-		PhysRect:   image.Rect(140, 72, 140+fw, 72+fh),
-		FirstFrame: frames[0],
-	}
-	s := newScrollSession(a, params, frames[0])
-	for _, f := range frames[1:] {
-		res := s.stitcher.Feed(f)
-		if res.Status == stitch.StatusStitched || res.Status == stitch.StatusMaxHeight {
-			s.stitchedW = s.stitcher.Width()
-			s.stitchedH = res.TotalHeight
-		}
-	}
-	scaledH, _ := s.stitcher.RenderPreview(s.previewReady, 1.0)
-	s.previewScaledH = scaledH
-	s.previewVer++
-	return &TestScrollHandle{session: s, View: s.testCompositeView}
-}

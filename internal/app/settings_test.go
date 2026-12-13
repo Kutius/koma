@@ -163,9 +163,7 @@ func TestUpdaterStateAndSettingsControlsHeadless(t *testing.T) {
 
 	ed := NewEditorState(a)
 	ed.OpenSettings()
-	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+	tt := newFastUITester(ed.View, 1220, 780)
 
 	if !tt.HasText("v" + a.AppVersion()) {
 		t.Fatalf("expected current version v%s in settings sheet, got %q", a.AppVersion(), tt.Texts())
@@ -210,9 +208,7 @@ func TestSettingsSelectControlsHeadless(t *testing.T) {
 
 	ed := NewEditorState(a)
 	ed.OpenSettings()
-	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+	tt := newFastUITester(ed.View, 1220, 780)
 
 	// 1. Appearance Select: defaults to 跟随系统, open and switch 跟随系统 -> 深色 -> 跟随系统
 	if got := a.ThemeMode(); got != ThemeModeSystem {
@@ -413,9 +409,7 @@ func TestHotkeyOCRPersistenceMigrationAndUI(t *testing.T) {
 
 	// 4. Headless UI test: open Shortcuts tab directly via F1, record and clear HotkeyOCR.
 	ed := NewEditorState(e)
-	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+	tt := newFastUITester(ed.View, 1220, 780)
 	tt.Key(0, ui.KeyF1)
 	if !ed.SettingsOnShortcutsTab() {
 		t.Fatalf("expected F1 to open Settings directly on Shortcuts tab")
@@ -443,9 +437,7 @@ func TestOCRCaptureModeAutoStartsLiveOCR(t *testing.T) {
 	a.SetOCRDataDir(t.TempDir())
 	img := GenerateSampleCanvas()
 	ov := NewTestOCROverlayView(a, img)
-	tt := ui.NewTesterWith(ov.View, 860, 520, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+	tt := newFastUITester(ov.View, 860, 520)
 
 	if ov.HasSelection() || ov.LiveOCRActive() {
 		t.Fatalf("expected fresh OCR capture overlay to start unselected and idle")
@@ -603,9 +595,7 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 
 	// 3. Headless Settings 2-tab + F1 / ? shortcut jump UI test
 	ed := NewEditorState(d)
-	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+	tt := newFastUITester(ed.View, 1220, 780)
 	// Clicking bottom-right "?" button opens Settings directly on Shortcuts tab
 	if err := tt.Click("快捷键"); err != nil {
 		t.Fatalf("click bottom-right 快捷键 button failed: %v", err)
@@ -667,9 +657,7 @@ func TestSettingsSwitchHoverClippedToRoundedGroupCard(t *testing.T) {
 	a.SetThemeMode(ThemeModeDark)
 	ed := NewEditorState(a)
 	ed.OpenSettings()
-	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+	tt := newFastUITester(ed.View, 1220, 780)
 
 	info, ok := tt.AccessByRole(ui.RoleSwitch, "开机自启")
 	if !ok {
@@ -702,9 +690,7 @@ func TestSettingsTabSwitchKeepsHeaderYStable(t *testing.T) {
 	a := New()
 	ed := NewEditorState(a)
 	ed.OpenSettings()
-	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+	tt := newFastUITester(ed.View, 1220, 780)
 
 	genTab, ok := tt.Find("常规")
 	if !ok {
@@ -866,9 +852,7 @@ func TestNumpadHotkeyInputDisplayPersistenceAndUI(t *testing.T) {
 	// 8. Headless Settings UI recording with raw numpad keycodes
 	ed := NewEditorState(b)
 	ed.OpenSettingsTab(settingsTabShortcuts)
-	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+	tt := newFastUITester(ed.View, 1220, 780)
 	if err := tt.Click("修改区域截图快捷键"); err != nil {
 		t.Fatalf("click 修改区域截图快捷键 failed: %v", err)
 	}
@@ -977,9 +961,7 @@ func TestMatchLocalShortcutPinLegacyCtrlPAlias(t *testing.T) {
 		}
 		ui.Box(c).Fill()
 	}
-	tt := ui.NewTesterWith(view, 320, 200, ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
-	})
+	tt := newFastUITester(view, 320, 200)
 
 	// 1. Default LocalActionPin (Ctrl+T): both Ctrl+T and legacy Ctrl+P match.
 	tt.Key(ui.Ctrl, ui.KeyT)
@@ -1023,6 +1005,19 @@ func TestMatchLocalShortcutPinLegacyCtrlPAlias(t *testing.T) {
 	tt.Key(ui.Ctrl, ui.KeyP)
 	if hits != 4 {
 		t.Fatalf("reset default legacy Ctrl+P hits = %d, want 4", hits)
+	}
+}
+
+func TestSettingsOCRControlsHeadless(t *testing.T) {
+	a := New()
+	a.SetSettingsPath(filepath.Join(t.TempDir(), "settings.json"))
+	a.SetOCRDataDir(t.TempDir())
+	a.editor.OpenSettings()
+	tt := newFastUITester(a.editor.View, 1180, 760)
+	for _, want := range []string{"文字识别", "识别引擎", "系统原生", "PP-OCRv6", "下载模型"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected Settings sheet to display %q, got texts: %q", want, tt.Texts())
+		}
 	}
 }
 

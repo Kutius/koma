@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -57,13 +56,6 @@ func (a *App) SetPersistHistory(on bool) {
 
 	_ = a.SaveSettings()
 	a.scheduleHistoryDiskSync()
-}
-
-// SetHistoryDataDir overrides where optional persisted history PNGs are stored (used by tests).
-func (a *App) SetHistoryDataDir(dir string) {
-	a.mu.Lock()
-	a.historyDataDir = strings.TrimSpace(dir)
-	a.mu.Unlock()
 }
 
 // HistoryDataDir returns the local directory used for optional persisted history.
@@ -340,36 +332,6 @@ func (a *App) RequestHistoryThumb(id int) {
 			w.Update(func() {})
 		}
 	}()
-}
-
-// EnsureHistoryThumb synchronously builds and caches the preview thumbnail bitmap
-// for a history entry (primarily for deterministic callers and tests). Entries
-// whose PNG bytes cannot be decoded are marked failed so repeated calls never retry.
-func (a *App) EnsureHistoryThumb(id int) *ui.Bitmap {
-	a.mu.Lock()
-	var pngBytes []byte
-	if idx := a.findHistoryIndexLocked(id); idx >= 0 {
-		h := &a.history[idx]
-		if h.Thumb != nil {
-			bmp := h.Thumb
-			a.mu.Unlock()
-			return bmp
-		}
-		if !h.thumbFailed && len(h.PNG) > 0 {
-			pngBytes = h.PNG
-		}
-	}
-	a.mu.Unlock()
-
-	if len(pngBytes) == 0 {
-		return nil
-	}
-	bmp := buildHistoryThumbBitmap(pngBytes)
-
-	a.mu.Lock()
-	res := a.storeHistoryThumbLocked(id, bmp, false)
-	a.mu.Unlock()
-	return res
 }
 
 func buildHistoryThumbBitmap(pngBytes []byte) *ui.Bitmap {

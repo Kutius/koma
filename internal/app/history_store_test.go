@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestHistoryPersistenceOptInRoundTripAndPrivacyPurge(t *testing.T) {
@@ -25,8 +23,8 @@ func TestHistoryPersistenceOptInRoundTripAndPrivacyPurge(t *testing.T) {
 		t.Fatalf("expected PersistHistory to default to false (privacy mode)")
 	}
 
-	img1 := solidTestRGBA(64, 48, color.RGBA{R: 20, G: 110, B: 240, A: 255})
-	img2 := solidTestRGBA(80, 50, color.RGBA{R: 240, G: 90, B: 40, A: 255})
+	img1 := makeSolidTestImage(64, 48, color.RGBA{R: 20, G: 110, B: 240, A: 255})
+	img2 := makeSolidTestImage(80, 50, color.RGBA{R: 240, G: 90, B: 40, A: 255})
 
 	// 1. In default privacy mode, adding history must NOT create disk files.
 	a.AddHistoryEntry(img1, "first")
@@ -157,7 +155,7 @@ func TestHistoryPersistenceConcurrentCaptureAndPrivacyPurgeNoResurrection(t *tes
 	a.SetHistoryDataDir(histDir)
 	a.SetPersistHistory(true)
 
-	img := solidTestRGBA(64, 48, color.RGBA{R: 40, G: 120, B: 220, A: 255})
+	img := makeSolidTestImage(64, 48, color.RGBA{R: 40, G: 120, B: 220, A: 255})
 	var wg sync.WaitGroup
 	for i := 0; i < 6; i++ {
 		wg.Add(1)
@@ -244,12 +242,7 @@ func TestSettingsPersistHistoryToggleHeadless(t *testing.T) {
 	a.SetHistoryDataDir(filepath.Join(tmp, "history"))
 	a.editor.OpenSettings()
 
-	tt := ui.NewTesterWith(a.editor.View, 1180, 760, ui.TesterOptions{
-		Preferences: ui.Preferences{
-			ReduceMotion:       true,
-			ReduceTransparency: true,
-		},
-	})
+	tt := newFastUITester(a.editor.View, 1180, 760)
 
 	if a.PersistHistory() {
 		t.Fatalf("expected PersistHistory initially false")

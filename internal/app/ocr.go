@@ -755,14 +755,3 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 	})
 }
 
-// NewTestOCRView builds a headless-testable OCR result view for automated UI testing.
-func NewTestOCRView(a *App, text string, lines int) func(*ui.Context) {
-	ow := &ocrResultWindow{
-		app:     a,
-		engine:  a.OCREngine(),
-		loading: false,
-		text:    text,
-		lines:   lines,
-	}
-	return ow.view
-}

@@ -11,16 +11,6 @@ import (
 	"koma/internal/winapi"
 )
 
-func solidTestRGBA(w, h int, c color.RGBA) *image.RGBA {
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			img.SetRGBA(x, y, c)
-		}
-	}
-	return img
-}
-
 func makeDualMonitorTestSession(t *testing.T) (*overlaySession, *overlayPane, *overlayPane, *ui.Tester, *ui.Tester) {
 	t.Helper()
 	a := New()
@@ -67,11 +57,11 @@ func makeDualMonitorTestSession(t *testing.T) (*overlaySession, *overlayPane, *o
 
 	leftCap := winapi.MonitorCapture{
 		Monitor: leftMon,
-		Image:   solidTestRGBA(1000, 600, color.RGBA{R: 220, G: 225, B: 235, A: 255}),
+		Image:   makeSolidTestImage(1000, 600, color.RGBA{R: 220, G: 225, B: 235, A: 255}),
 	}
 	rightCap := winapi.MonitorCapture{
 		Monitor: rightMon,
-		Image:   solidTestRGBA(1200, 800, color.RGBA{R: 215, G: 230, B: 220, A: 255}),
+		Image:   makeSolidTestImage(1200, 800, color.RGBA{R: 215, G: 230, B: 220, A: 255}),
 	}
 
 	sess := &overlaySession{
@@ -81,14 +71,8 @@ func makeDualMonitorTestSession(t *testing.T) (*overlaySession, *overlayPane, *o
 	pRight := newOverlayPane(sess, rightDisp, rightCap, spanningWins)
 	sess.panes = []*overlayPane{pLeft, pRight}
 
-	opts := ui.TesterOptions{
-		Preferences: ui.Preferences{
-			ReduceMotion:       true,
-			ReduceTransparency: true,
-		},
-	}
-	tLeft := ui.NewTesterWith(pLeft.view, leftDisp.Bounds.Width, leftDisp.Bounds.Height, opts)
-	tRight := ui.NewTesterWith(pRight.view, rightDisp.Bounds.Width, rightDisp.Bounds.Height, opts)
+	tLeft := newFastUITester(pLeft.view, leftDisp.Bounds.Width, leftDisp.Bounds.Height)
+	tRight := newFastUITester(pRight.view, rightDisp.Bounds.Width, rightDisp.Bounds.Height)
 	return sess, pLeft, pRight, tLeft, tRight
 }
 

@@ -133,7 +133,7 @@ func TestOverlayReleaseBuffersFreesCaptureAndLoupe(t *testing.T) {
 		Float16:      make([]uint16, 16*16*4),
 	}
 	ov.pane.capture.HDR = hdrBuf
-	tt := ui.NewTester(ov.View, 860, 520)
+	tt := newFastUITester(ov.View, 860, 520)
 	tt.Move(300, 200)
 	tt.Frame()
 
@@ -187,18 +187,26 @@ func TestHistoryByteBudgetEvictsOldEntries(t *testing.T) {
 func TestWinAPICallbackReuse(t *testing.T) {
 	// Calling ListMonitors and ListVisibleWindows repeatedly must reuse a single
 	// static Win32 callback slot rather than leaking syscall.NewCallback entries.
+	var firstCount int
 	for i := 0; i < 20; i++ {
-		_ = winapi.ListMonitors()
+		mons := winapi.ListMonitors()
+		if i == 0 {
+			firstCount = len(mons)
+		} else if len(mons) != firstCount {
+			t.Fatalf("iteration %d: monitor count drifted from %d to %d", i, firstCount, len(mons))
+		}
 		_ = winapi.ListVisibleWindows()
 	}
-	winapi.TrimWorkingSet()
+	if firstCount == 0 {
+		t.Fatalf("expected at least 1 monitor from winapi.ListMonitors()")
+	}
 }
 
 func TestScrollSessionCloseReleasesBuffers(t *testing.T) {
 	a := New()
 	img := GenerateSampleCanvas()
 	h := NewTestScrollView(a, []*image.RGBA{img})
-	tt := ui.NewTester(h.View, 1120, 680)
+	tt := newFastUITester(h.View, 1120, 680)
 	tt.Frame()
 
 	weakPreview := weak.Make(h.session.previewReady)
