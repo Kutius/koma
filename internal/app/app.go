@@ -126,6 +126,7 @@ type App struct {
 	// Global hotkey accelerators ("" means disabled) and in-app action shortcuts
 	hotkeys        map[HotkeyAction]string
 	localShortcuts map[LocalAction]string
+	localBindings  map[LocalAction]parsedBinding
 
 	// Last committed capture selection in monitor-local physical pixels for instant repeat
 	lastCaptureRect image.Rectangle
@@ -139,8 +140,10 @@ func New() *App {
 		hotkeys[m.Action] = m.Default
 	}
 	localShortcuts := make(map[LocalAction]string, len(localActionOrder))
+	localBindings := make(map[LocalAction]parsedBinding, len(localActionOrder))
 	for _, m := range localActionOrder {
 		localShortcuts[m.Action] = m.Default
+		localBindings[m.Action] = defaultLocalBindings[m.Action]
 	}
 	a := &App{
 		themeMode:          ThemeModeSystem,
@@ -150,6 +153,7 @@ func New() *App {
 		ocrEngine:          ocr.EngineSystem,
 		hotkeys:            hotkeys,
 		localShortcuts:     localShortcuts,
+		localBindings:      localBindings,
 		thumbSem:           make(chan struct{}, 2),
 	}
 	a.ppocr = ocr.NewPPOCREngine("")
@@ -1251,6 +1255,43 @@ func toRGBA(src image.Image) *image.RGBA {
 	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
 	return dst
+}
+
+// writeClipboardText writes text to the OS clipboard (or test hook when configured).
+func (a *App) writeClipboardText(txt string) {
+	if a != nil {
+		a.mu.Lock()
+		hook := a.clipboardWriteHook
+		a.mu.Unlock()
+		if hook != nil {
+			hook(txt)
+			return
+		}
+	}
+	mygo.Clipboard.WriteText(txt)
+}
+
+// writeClipboardImage writes PNG bytes to the OS clipboard (or test hook when configured).
+func (a *App) writeClipboardImage(pngBytes []byte) error {
+	if a != nil {
+		a.mu.Lock()
+		hook := a.clipboardImageHook
+		a.mu.Unlock()
+		if hook != nil {
+			hook(pngBytes)
+			return nil
+		}
+	}
+	return mygo.Clipboard.WriteImage(pngBytes)
+}
+
+func (a *App) invalidateEditor() {
+	a.mu.Lock()
+	w := a.editorWin
+	a.mu.Unlock()
+	if w != nil {
+		w.Update(func() {})
+	}
 }
 
 func sleepMs(ms int) {

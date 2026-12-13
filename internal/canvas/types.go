@@ -63,6 +63,9 @@ func (t Tool) Shortcut() string {
 	return ""
 }
 
+// ToolCount returns the total number of defined annotation/editor tools.
+func ToolCount() int { return len(toolMeta) }
+
 // PointF is a 2D point in image pixel coordinates.
 type PointF struct {
 	X, Y float32

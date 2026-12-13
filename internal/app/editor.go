@@ -904,7 +904,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		e.app.OpenImageFromDisk()
 		return
 	}
-	if !c.FocusTakesText() && (e.app.MatchLocalShortcut(c, LocalActionPin) || (e.app.LocalShortcut(LocalActionPin) == DefaultLocalPin && c.Shortcut(ui.Ctrl, ui.KeyP))) {
+	if !c.FocusTakesText() && e.app.MatchLocalShortcut(c, LocalActionPin) {
 		e.pinComposite()
 		return
 	}

@@ -365,7 +365,7 @@ func (p *overlayPane) view(c *ui.Context) {
 				if p.session.isClosed() {
 					return
 				}
-			case !c.FocusTakesText() && (app.MatchLocalShortcut(c, LocalActionPin) || (app.LocalShortcut(LocalActionPin) == DefaultLocalPin && c.Shortcut(ui.Ctrl, ui.KeyP))):
+			case !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionPin):
 				p.armKeyClose(c, 0, func() {
 					p.commitPin(viewW, viewH)
 				})

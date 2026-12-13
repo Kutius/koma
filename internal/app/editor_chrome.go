@@ -226,7 +226,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			}
 			appleGlassDivider(c, tk)
 
-			ocrTip := FormatHotkeyTooltip("提取文字", e.app.OCRShortcut())
+			ocrTip := FormatHotkeyTooltip("提取文字", e.app.LocalShortcut(LocalActionOCR))
 			if e.app.OCRAutoCopy() {
 				ocrTip += " · 识别后自动复制（Alt+点击原位选字）"
 			}

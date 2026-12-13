@@ -940,7 +940,7 @@ func (s *scrollSession) handleCommonShortcuts(c *ui.Context) bool {
 		s.finishCopy()
 		return true
 	}
-	if s.app.MatchLocalShortcut(c, LocalActionPin) || (s.app.LocalShortcut(LocalActionPin) == DefaultLocalPin && c.Shortcut(ui.Ctrl, ui.KeyP)) {
+	if s.app.MatchLocalShortcut(c, LocalActionPin) {
 		s.finishPin()
 		return true
 	}
