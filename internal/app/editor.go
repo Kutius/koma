@@ -6,7 +6,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
@@ -434,7 +433,7 @@ func (e *EditorState) copyComposite() {
 		e.SetToast("图片编码失败")
 		return
 	}
-	if err := mygo.Clipboard.WriteImage(pngBytes); err != nil {
+	if err := e.app.writeClipboardImage(pngBytes); err != nil {
 		e.SetToast("写入剪贴板失败")
 		return
 	}

@@ -331,11 +331,7 @@ func (p *PinWindow) pickColorAtHover() bool {
 		return false
 	}
 	colStr := FormatPickedColor(r, g, b, p.colorFmt)
-	if p.app != nil {
-		p.app.writeClipboardText(colStr)
-	} else {
-		mygo.Clipboard.WriteText(colStr)
-	}
+	p.app.writeClipboardText(colStr)
 	p.flashHUD("已复制色号 " + colStr)
 	return true
 }
@@ -659,7 +655,7 @@ func (p *PinWindow) applyOpacityDelta(delta float64) {
 
 func (p *PinWindow) copyImage() {
 	if len(p.pngBytes) > 0 {
-		_ = mygo.Clipboard.WriteImage(p.pngBytes)
+		_ = p.app.writeClipboardImage(p.pngBytes)
 		p.flashHUD("已复制到剪贴板")
 	}
 }
@@ -939,13 +935,13 @@ func (p *PinWindow) view(c *ui.Context) {
 							} else if glassCTABtn(c, "pin-ocr-copy-btn", "复制全部", "复制全部", "复制全部 (Ctrl+C)", icons.Copy.Idle, 22, 12, 11, 8, 7, 4, 0, inks, true) {
 								p.copyLiveOCRText()
 							}
-							if pinIconBtn(c, icons.EditStudio, "在文本窗口编辑", false) {
+							if glassMiniBtn(c, inks, icons.EditStudio, "在文本窗口编辑", false, false) {
 								p.openLiveOCRTextWindow()
 							}
 						} else if p.liveOCR.ErrMsg != "" {
 							ui.Text(c, p.liveOCR.ErrMsg).FontSize(11).TextColor(inks.Secondary).SingleLine()
 						}
-						if pinIconBtn(c, icons.Close, "退出选字 (Esc)", false) {
+						if glassMiniBtn(c, inks, icons.Close, "退出选字 (Esc)", false, false) {
 							p.exitLiveOCR()
 						}
 					})
@@ -964,31 +960,32 @@ func (p *PinWindow) view(c *ui.Context) {
 				Transition(glasswork.ToolbarAppearTransition(-6))
 			bar.Clicked()
 			bar.Children(func() {
+				inks := glasswork.KindDark.Inks()
 				if hasQR {
 					tip := "复制二维码内容"
 					if qrRes.IsURL() {
 						tip = "打开二维码链接"
 					}
-					if pinIconBtn(c, icons.QRCode, tip, false) {
+					if glassMiniBtn(c, inks, icons.QRCode, tip, false, false) {
 						p.activateQR()
 					}
 				}
-				if pinIconBtn(c, icons.Copy, "复制 (Ctrl+C)", false) {
+				if glassMiniBtn(c, inks, icons.Copy, "复制 (Ctrl+C)", false, false) {
 					p.copyImage()
 				}
-				if pinIconBtn(c, icons.Save, "保存 (Ctrl+S)", false) {
+				if glassMiniBtn(c, inks, icons.Save, "保存 (Ctrl+S)", false, false) {
 					p.saveImage()
 				}
-				if pinIconBtnActive(c, icons.OCR, "原位提取文字 (Live Text)", p.liveOCR.Active, false) {
+				if glassMiniBtn(c, inks, icons.OCR, "原位提取文字 (Live Text)", p.liveOCR.Active, false) {
 					p.toggleLiveOCR()
 				}
-				if pinIconBtn(c, icons.Pen, "在工作台编辑", false) {
+				if glassMiniBtn(c, inks, icons.Pen, "在工作台编辑", false, false) {
 					p.withDecodedImage(func(img *image.RGBA) { p.app.OpenImageInEditor(img, "贴图编辑") })
 				}
-				if pinIconBtn(c, icons.Collapse, "折叠为胶囊 (H)", false) {
+				if glassMiniBtn(c, inks, icons.Collapse, "折叠为胶囊 (H)", false, false) {
 					p.toggleCollapse()
 				}
-				if pinIconBtn(c, icons.Close, "关闭 (Esc / 右键菜单)", true) {
+				if glassMiniBtn(c, inks, icons.Close, "关闭 (Esc / 右键菜单)", false, true) {
 					if p.win != nil {
 						p.win.Close()
 					}
@@ -996,36 +993,4 @@ func (p *PinWindow) view(c *ui.Context) {
 			})
 		}
 	})
-}
-
-func pinIconBtn(c *ui.Context, ic icons.IconPair, tip string, danger bool) bool {
-	return pinIconBtnActive(c, ic, tip, false, danger)
-}
-
-func pinIconBtnActive(c *ui.Context, ic icons.IconPair, tip string, active, danger bool) bool {
-	inks := glasswork.KindDark.Inks()
-	btn := ui.Box(c).Size(24, 24).Center().Radius(12).
-		Role(ui.RoleButton).Label(tip).
-		Cursor(ui.CursorPointer).Tooltip(tip)
-	hov := btn.Hovered()
-	col := inks.Primary
-	if active {
-		btn.Background(inks.AccentFill).Border(1, inks.AccentBorder)
-		col = inks.Accent
-	} else if hov {
-		if danger {
-			btn.Background(inks.DangerFill)
-			col = inks.Danger
-		} else {
-			btn.Background(inks.AccentFill)
-			col = inks.Accent
-		}
-	}
-	btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
-	glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
-	glyph := ic.For(active || hov || btn.Pressed())
-	btn.Children(func() {
-		ui.Icon(c, glyph).Size(15, 15).TextColor(col).ContentTransition(glasswork.ContentIcon)
-	})
-	return btn.Clicked()
 }

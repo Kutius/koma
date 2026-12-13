@@ -342,7 +342,7 @@ func (s *scrollSession) finishCopy() {
 	s.finishAsync(func(app *App, img *image.RGBA) {
 		pngBytes, err := canvas.EncodePNG(img)
 		if err == nil {
-			_ = mygo.Clipboard.WriteImage(pngBytes)
+			_ = app.writeClipboardImage(pngBytes)
 		}
 		app.AddHistoryEntryWithPNG(img, pngBytes, "长截图")
 		app.NotifyToast(fmt.Sprintf("已复制长截图 %d × %d 到剪贴板", img.Bounds().Dx(), img.Bounds().Dy()))

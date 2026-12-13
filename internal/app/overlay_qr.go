@@ -177,7 +177,7 @@ func (p *overlayPane) copyQRResult() {
 	if !p.qrFound || p.qrResult.Text == "" {
 		return
 	}
-	mygo.Clipboard.WriteText(p.qrResult.Text)
+	p.sessionApp().writeClipboardText(p.qrResult.Text)
 	p.finishQRToast("已复制二维码内容")
 }
 
@@ -187,7 +187,7 @@ func (p *overlayPane) openQRURL() {
 	}
 	u := p.qrResult.URL
 	if err := mygo.Shell.OpenExternal(u); err != nil {
-		mygo.Clipboard.WriteText(u)
+		p.sessionApp().writeClipboardText(u)
 		p.finishQRToast("打开链接失败，已复制链接")
 		return
 	}

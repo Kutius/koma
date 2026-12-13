@@ -263,3 +263,95 @@ func TestComputeExpandedPinBoundsPreservesDraggedPosition(t *testing.T) {
 		t.Fatalf("expected edge-clamped bounds (1520,740) 400x300, got %+v", clamped)
 	}
 }
+
+func TestCollapsedPinLightModeButtonContrast(t *testing.T) {
+	a := New()
+	a.SetDarkMode(false)
+
+	pw := &PinWindow{
+		app:       a,
+		kind:      pinKindText,
+		noteText:  "Light Mode Pill",
+		collapsed: true,
+		baseW:     260,
+		baseH:     120,
+		scale:     1.0,
+		opacity:   1.0,
+	}
+
+	const w, h = 220, 36
+	tt := newFastUITester(pw.view, w, h)
+	tt.Frame()
+	img := tt.Image()
+
+	// Sample inside both right-aligned 24x24 collapsed action buttons:
+	// actions row is Top(6) Right(6) Gap(3) => expand [163..187], close [190..214], Y [6..30].
+	checkButtonHasDarkInk := func(name string, x0, x1 int) {
+		t.Helper()
+		darkPixels := 0
+		minLuma := 255.0
+		for y := 8; y <= 28; y++ {
+			for x := x0; x <= x1; x++ {
+				px := img.RGBAAt(x, y)
+				luma := 0.2126*float64(px.R) + 0.7152*float64(px.G) + 0.0722*float64(px.B)
+				if luma < minLuma {
+					minLuma = luma
+				}
+				if luma < 140 {
+					darkPixels++
+				}
+			}
+		}
+		if darkPixels < 8 {
+			t.Fatalf("collapsed pin light-mode %s button lacks dark foreground contrast (darkPixels=%d, minLuma=%.1f)", name, darkPixels, minLuma)
+		}
+	}
+
+	checkButtonHasDarkInk("expand", 164, 186)
+	checkButtonHasDarkInk("close", 191, 213)
+
+	// Clicking the expand button restores the expanded state cleanly.
+	tt.Click("展开贴图 (H)")
+	if pw.collapsed {
+		t.Fatalf("expected clicking expand button on light-mode collapsed pin to expand it")
+	}
+}
+
+func TestClipboardWriteHooksUniformRouting(t *testing.T) {
+	a := New()
+	var copiedImg []byte
+	var copiedText string
+	a.clipboardImageHook = func(b []byte) { copiedImg = append([]byte(nil), b...) }
+	a.clipboardWriteHook = func(s string) { copiedText = s }
+
+	src := makeSolidTestImage(64, 48, color.RGBA{R: 0x1E, G: 0x62, B: 0xF0, A: 255})
+	pngBytes, err := canvas.EncodePNG(src)
+	if err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+
+	// PinWindow.copyImage routes through app.writeClipboardImage
+	pw := &PinWindow{app: a, kind: pinKindImage, pngBytes: pngBytes}
+	pw.copyImage()
+	if len(copiedImg) == 0 {
+		t.Fatalf("expected PinWindow.copyImage to route through app.clipboardImageHook")
+	}
+
+	// EditorState.copyComposite routes through app.writeClipboardImage
+	copiedImg = nil
+	ed := NewEditorState(a)
+	ed.loadOwnedImage(src, pngBytes, "clip-test")
+	ed.copyComposite()
+	if len(copiedImg) == 0 {
+		t.Fatalf("expected EditorState.copyComposite to route through app.clipboardImageHook")
+	}
+
+	// overlayPane.copyQRResult routes through app.writeClipboardText
+	ov := NewTestOverlayView(a, src, canvas.ToolSelect)
+	ov.pane.qrFound = true
+	ov.pane.qrResult = qr.Result{Text: "https://koma.app/qr"}
+	ov.pane.copyQRResult()
+	if copiedText != "https://koma.app/qr" {
+		t.Fatalf("expected overlayPane.copyQRResult to route through app.clipboardWriteHook, got %q", copiedText)
+	}
+}

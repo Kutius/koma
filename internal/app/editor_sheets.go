@@ -623,7 +623,7 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 						if settingsSurfaceBtn(c, tk, "settings-choose-dir", "更改", "更改保存目录", "选择默认保存目录") {
 							e.app.ChooseSaveDir()
 						}
-						if customDir != "" && appleMiniBtn(c, tk, icons.Close, "恢复默认保存目录") {
+						if customDir != "" && glassMiniBtn(c, tk.inks, icons.Close, "恢复默认保存目录", false, false) {
 							e.app.SetSaveDir("")
 							e.SetToast("已恢复系统默认图片目录")
 						}

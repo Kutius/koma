@@ -158,13 +158,7 @@ func (a *App) registerPinWindow(pw *PinWindow, title string, x, y, w, h int) {
 func (a *App) OpenColorPin(col ui.Color) *PinWindow {
 	col.A = 255
 	const cardW, cardH = 248, 174
-	disp := displayForPoint(0, 0, false)
-	wa := disp.WorkArea
-	if wa.Width <= 0 || wa.Height <= 0 {
-		wa = disp.Bounds
-	}
-	x := wa.X + (wa.Width-cardW)/2
-	y := wa.Y + (wa.Height-cardH)/2
+	x, y := centeredWindowPosition(displayWorkArea(activeDisplay()), cardW, cardH)
 
 	pw := &PinWindow{
 		app:         a,
@@ -198,14 +192,7 @@ func (a *App) OpenTextPin(text string) *PinWindow {
 	cardW := winapi.ClampInt(maxRunes*9+44, 260, 460)
 	estLines := max(len(lines), int(math.Ceil(float64(utf8.RuneCountInString(trimmed))/float64(max(18, (cardW-36)/8)))))
 	cardH := winapi.ClampInt(estLines*22+38, 108, 420)
-
-	disp := displayForPoint(0, 0, false)
-	wa := disp.WorkArea
-	if wa.Width <= 0 || wa.Height <= 0 {
-		wa = disp.Bounds
-	}
-	x := wa.X + (wa.Width-cardW)/2
-	y := wa.Y + (wa.Height-cardH)/2
+	x, y := centeredWindowPosition(displayWorkArea(activeDisplay()), cardW, cardH)
 
 	pw := &PinWindow{
 		app:          a,
@@ -307,10 +294,10 @@ func (p *PinWindow) renderCollapsedPinView(c *ui.Context, hovered bool) {
 		Absolute().Top(6).Right(6).Gap(3).AlignItems(ui.Center)
 	actions.Clicked()
 	actions.Children(func() {
-		if pinIconBtn(c, icons.ChevronDown, "展开贴图 (H)", false) {
+		if glassMiniBtn(c, inks, icons.ChevronDown, "展开贴图 (H)", false, false) {
 			p.toggleCollapse()
 		}
-		if pinIconBtn(c, icons.Close, "关闭 (Esc)", true) {
+		if glassMiniBtn(c, inks, icons.Close, "关闭 (Esc)", false, true) {
 			if p.win != nil {
 				p.win.Close()
 			}
@@ -507,13 +494,14 @@ func (p *PinWindow) renderSimplePinHoverBar(c *ui.Context, onCopy func()) {
 		Transition(glasswork.ToolbarAppearTransition(-5))
 	bar.Clicked()
 	bar.Children(func() {
-		if pinIconBtn(c, icons.Copy, "复制 (Ctrl+C)", false) && onCopy != nil {
+		inks := glasswork.KindDark.Inks()
+		if glassMiniBtn(c, inks, icons.Copy, "复制 (Ctrl+C)", false, false) && onCopy != nil {
 			onCopy()
 		}
-		if pinIconBtn(c, icons.Collapse, "折叠为胶囊 (H)", false) {
+		if glassMiniBtn(c, inks, icons.Collapse, "折叠为胶囊 (H)", false, false) {
 			p.toggleCollapse()
 		}
-		if pinIconBtn(c, icons.Close, "关闭 (Esc)", true) {
+		if glassMiniBtn(c, inks, icons.Close, "关闭 (Esc)", false, true) {
 			if p.win != nil {
 				p.win.Close()
 			}
@@ -525,11 +513,7 @@ func (p *PinWindow) copyTextValue(txt string) {
 	if txt == "" {
 		return
 	}
-	if p.app != nil {
-		p.app.writeClipboardText(txt)
-	} else {
-		mygo.Clipboard.WriteText(txt)
-	}
+	p.app.writeClipboardText(txt)
 	p.flashHUD("已复制到剪贴板")
 }
 

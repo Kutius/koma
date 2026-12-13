@@ -5,7 +5,6 @@ import (
 	"math"
 	"sync"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 
@@ -154,6 +153,10 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 	countdown := e.app.delayCountdown
 	e.app.mu.Unlock()
 
+	topBtn := func(ic icons.IconPair, label, tip string, active bool) bool {
+		return glassToolBtnSized(c, tk.inks, 30, 17, ic, label, tip, active, false, "")
+	}
+
 	// Top-Left Glasswork Liquid Glass Capsule
 	// On Home stage, keep it calm and uncluttered (brand + history + active countdown)
 	// so it never duplicates the central capture CTA and action bar; in Studio mode,
@@ -179,20 +182,20 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			e.ClearDocument()
 		}
 
-		appleGlassDivider(c, tk)
+		glassSep(c, tk.inks)
 
 		histTip := fmt.Sprintf("最近截图 (%d)", histCount)
-		if appleIconBtn(c, tk, icons.History, "最近截图", histTip, e.historyOpen) {
+		if topBtn(icons.History, "最近截图", histTip, e.historyOpen) {
 			e.historyOpen = !e.historyOpen
 		}
 		if e.baseImg != nil {
-			if appleIconBtn(c, tk, icons.CaptureArea, "区域截图", FormatHotkeyTooltip("区域截图", e.app.Hotkey(HotkeyArea)), false) {
+			if topBtn(icons.CaptureArea, "区域截图", FormatHotkeyTooltip("区域截图", e.app.Hotkey(HotkeyArea)), false) {
 				e.app.StartAreaCapture(true)
 			}
-			if appleIconBtn(c, tk, icons.LongCapture, "长截图", FormatHotkeyTooltip("滚动长截图", e.app.Hotkey(HotkeyLong)), false) {
+			if topBtn(icons.LongCapture, "长截图", FormatHotkeyTooltip("滚动长截图", e.app.Hotkey(HotkeyLong)), false) {
 				e.app.StartLongCapture(true)
 			}
-			if appleIconBtn(c, tk, icons.CaptureScreen, "全屏截图", FormatHotkeyTooltip("全屏截图", e.app.Hotkey(HotkeyFull)), false) {
+			if topBtn(icons.CaptureScreen, "全屏截图", FormatHotkeyTooltip("全屏截图", e.app.Hotkey(HotkeyFull)), false) {
 				e.app.CaptureFullscreen(true)
 			}
 		}
@@ -202,7 +205,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 				ui.Textf(c, "%d 秒…", countdown).FontSize(11.5).FontWeight(700).TextColor(ui.Hex("#FF9500")).
 					ContentTransition(glasswork.ContentNumericDown)
 			})
-		} else if e.baseImg != nil && appleIconBtn(c, tk, icons.CaptureDelay, "延时截图", FormatHotkeyTooltip("延时 3 秒截图", e.app.Hotkey(HotkeyDelay)), false) {
+		} else if e.baseImg != nil && topBtn(icons.CaptureDelay, "延时截图", FormatHotkeyTooltip("延时 3 秒截图", e.app.Hotkey(HotkeyDelay)), false) {
 			e.app.StartDelayedCapture(3)
 		}
 	})
@@ -218,26 +221,26 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			Transition(glasswork.PanelTransition(10, 0))
 		rightCap.Clicked()
 		rightCap.Children(func() {
-			if appleIconBtnDisabled(c, tk, icons.Undo, "撤销", "撤销 (Ctrl+Z)", len(e.undoStack) == 0) {
+			if glassToolBtnSizedDisabled(c, tk.inks, 30, 17, icons.Undo, "撤销", "撤销 (Ctrl+Z)", len(e.undoStack) == 0) {
 				e.undo()
 			}
-			if appleIconBtnDisabled(c, tk, icons.Redo, "重做", "重做 (Ctrl+Y)", len(e.redoStack) == 0) {
+			if glassToolBtnSizedDisabled(c, tk.inks, 30, 17, icons.Redo, "重做", "重做 (Ctrl+Y)", len(e.redoStack) == 0) {
 				e.redo()
 			}
-			appleGlassDivider(c, tk)
+			glassSep(c, tk.inks)
 
 			ocrTip := FormatHotkeyTooltip("提取文字", e.app.LocalShortcut(LocalActionOCR))
 			if e.app.OCRAutoCopy() {
 				ocrTip += " · 识别后自动复制（Alt+点击原位选字）"
 			}
-			if appleIconBtn(c, tk, icons.OCR, "提取文字", ocrTip, e.liveOCR.Active) {
+			if topBtn(icons.OCR, "提取文字", ocrTip, e.liveOCR.Active) {
 				e.liveOCRSkipAutoCopy = c.Modifiers()&ui.Alt != 0
 				e.toggleLiveOCR()
 			}
-			if appleIconBtn(c, tk, icons.Pin, "贴图", FormatHotkeyTooltip("贴图到桌面", e.app.LocalShortcut(LocalActionPin)), false) {
+			if topBtn(icons.Pin, "贴图", FormatHotkeyTooltip("贴图到桌面", e.app.LocalShortcut(LocalActionPin)), false) {
 				e.pinComposite()
 			}
-			if appleIconBtn(c, tk, icons.Save, "保存", "保存 (Ctrl+S)", false) {
+			if topBtn(icons.Save, "保存", "保存 (Ctrl+S)", false) {
 				e.saveComposite()
 			}
 
@@ -329,7 +332,7 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 				if appleDockPillBtn(c, tk, icons.CaptureDelay, "3s 延时") {
 					e.app.StartDelayedCapture(3)
 				}
-				appleGlassDivider(c, tk)
+				glassSep(c, tk.inks)
 				if appleDockPillBtn(c, tk, icons.ClipboardIn, "粘贴") {
 					e.app.PasteFromClipboard()
 				}
@@ -360,14 +363,14 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 						ui.Row(c).Height(20).Padding(0, 4, 0, 4).Gap(3).AlignItems(ui.Center).Children(func() {
 							ui.Textf(c, "%d × %d", it.Width, it.Height).FontSize(10.5).FontWeight(600).TextColor(tk.textSecondary).Grow(1)
 							if hov {
-								if appleMiniBtn(c, tk, icons.Copy, "复制") {
+								if glassMiniBtn(c, tk.inks, icons.Copy, "复制", false, false) {
 									actionClicked = true
 									if len(it.PNG) > 0 {
 										_ = e.app.writeClipboardImage(it.PNG)
 										e.SetToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", it.Width, it.Height))
 									}
 								}
-								if appleMiniBtn(c, tk, icons.Pin, "贴图") {
+								if glassMiniBtn(c, tk.inks, icons.Pin, "贴图", false, false) {
 									actionClicked = true
 									if img := it.DecodeImage(); img != nil {
 										e.app.OpenPinWithPNG(img, it.PNG, 0, 0, 0)
@@ -542,32 +545,24 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 					}
 					subTheme := subBarTheme{
 						inks:           tk.inks,
-						textPrimary:    tk.textPrimary,
-						textSec:        tk.textSecondary,
-						hoverFill:      tk.hoverFill,
-						hairline:       tk.hairline,
 						scopePrefix:    "studio",
 						smartRedactAcc: e.app.LocalShortcut(LocalActionSmartRedact),
-						chip: func(c *ui.Context, label string, active bool, scope string) bool {
-							return appleSubChipScoped(c, tk, label, active, scope)
-						},
-						sep: func(c *ui.Context) { appleGlassDivider(c, tk) },
 					}
 					switch e.tool {
 					case canvas.ToolSelect:
 						if e.selectedAnn() != nil {
-							if appleSubChip(c, tk, "复制", false) {
+							if glassChip(c, tk.inks, "复制", false) {
 								e.duplicateSelectedAnn(16, 16)
 							}
-							if appleSubChip(c, tk, "删除", false) {
+							if glassChip(c, tk.inks, "删除", false) {
 								e.deleteAnnotationAt(e.selectedIdx)
 							}
 						}
 						if len(e.annotations) > 0 {
 							if e.selectedAnn() != nil {
-								appleGlassDivider(c, tk)
+								glassSep(c, tk.inks)
 							}
-							if appleSubChip(c, tk, "清空标注", false) {
+							if glassChip(c, tk.inks, "清空标注", false) {
 								e.pushUndo()
 								e.annotations = nil
 								e.selectedIdx = -1
@@ -582,7 +577,7 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 
 					case canvas.ToolMeasure:
 						e.renderColorDots(c, subTheme)
-						appleGlassDivider(c, tk)
+						glassSep(c, tk.inks)
 						ui.Slider(c, &e.measureSens, 10, 75).Width(110).Label("边缘灵敏度").Tooltip("边缘灵敏度").Shrink(0)
 						ui.Textf(c, "%d", int(math.Round(e.measureSens))).
 							FontSize(11.5).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0).
@@ -594,10 +589,10 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 						ui.Textf(c, "%d × %d", w, h).
 							FontSize(12).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0).
 							ContentTransition(glasswork.ContentNumeric)
-						if appleSubChip(c, tk, "裁剪", true) {
+						if glassChip(c, tk.inks, "裁剪", true) {
 							e.applyCrop()
 						}
-						if appleSubChip(c, tk, "取消", false) {
+						if glassChip(c, tk.inks, "取消", false) {
 							e.hasCrop = false
 						}
 
@@ -612,7 +607,7 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 
 					default:
 						e.renderColorDots(c, subTheme)
-						appleGlassDivider(c, tk)
+						glassSep(c, tk.inks)
 						e.renderStrokeDots(c, subTheme)
 						e.renderShapeOptionChips(c, subTheme, e.tool)
 					}
@@ -635,11 +630,11 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 			dock.Children(func() {
 				for idx, item := range studioDockTools {
 					if idx == 1 || idx == 9 || idx == 12 {
-						appleGlassDivider(c, tk)
+						glassSep(c, tk.inks)
 					}
 					active := !e.liveOCR.Active && e.tool == item.tool
 					tip := fmt.Sprintf("%s (%s)", item.tool.Name(), item.tool.Shortcut())
-					if appleDockToolBtn(c, tk, item.ic, item.tool.Name(), tip, active) {
+					if glassToolBtnSized(c, tk.inks, 34, 17.5, item.ic, item.tool.Name(), tip, active, false, "studio-tool") {
 						e.selectTool(item.tool)
 					}
 				}
@@ -711,7 +706,7 @@ func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
 				ui.Text(c, hex).FontSize(11).FontWeight(600).TextColor(tk.textPrimary).SingleLine()
 			})
 			if chip.Clicked() {
-				mygo.Clipboard.WriteText(hex)
+				e.app.writeClipboardText(hex)
 				e.SetToast("已复制色号 " + hex)
 			}
 		}
@@ -725,7 +720,7 @@ func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
 		AlignItems(ui.Center)
 	rightPill.Clicked()
 	rightPill.Children(func() {
-		if appleMiniBtn(c, tk, icons.ZoomOut, "缩小") {
+		if glassMiniBtn(c, tk.inks, icons.ZoomOut, "缩小", false, false) {
 			e.zoomAround(e.lastViewW/2, e.lastViewH/2, 1.0/1.25)
 		}
 		zBtn := ui.Box(c).Padding(2, 6, 2, 6).Radius(8).
@@ -744,13 +739,13 @@ func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
 		if zBtn.Clicked() {
 			e.resetZoomActual()
 		}
-		if appleMiniBtn(c, tk, icons.ZoomIn, "放大") {
+		if glassMiniBtn(c, tk.inks, icons.ZoomIn, "放大", false, false) {
 			e.zoomAround(e.lastViewW/2, e.lastViewH/2, 1.25)
 		}
-		if appleMiniBtn(c, tk, icons.FitScreen, "适应窗口 (Ctrl+0)") {
+		if glassMiniBtn(c, tk.inks, icons.FitScreen, "适应窗口 (Ctrl+0)", false, false) {
 			e.fitPending = true
 		}
-		appleGlassDivider(c, tk)
+		glassSep(c, tk.inks)
 		e.renderThemeAndHelpBtns(c, tk)
 	})
 }
@@ -778,10 +773,9 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 	themeBtn := ui.Box(c.Key("theme-toggle-btn")).Size(24, 24).Center().Radius(12).
 		Role(ui.RoleButton).Label(themeTip).
 		Cursor(ui.CursorPointer).Tooltip(themeTip)
-	col := tk.textSecondary
+	col := tk.inks.Primary
 	if themeBtn.Hovered() {
-		themeBtn.Background(tk.hoverFill)
-		col = tk.textPrimary
+		themeBtn.Background(tk.inks.Hover)
 	}
 	themeBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
 	glasswork.ApplyLiquidButton(themeBtn, glasswork.CompactButtonOpts())
@@ -800,17 +794,16 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 	settingsBtn := ui.Box(c.Key("settings-toggle-btn")).Size(24, 24).Center().Radius(12).
 		Role(ui.RoleButton).Label("设置").
 		Cursor(ui.CursorPointer).Tooltip(settingsTip)
-	sCol := tk.textSecondary
+	sCol := tk.inks.Primary
 	if settingsGeneralActive {
 		settingsBtn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
 		sCol = tk.inks.Accent
 	} else if settingsBtn.Hovered() {
-		settingsBtn.Background(tk.hoverFill)
-		sCol = tk.textPrimary
+		settingsBtn.Background(tk.inks.Hover)
 	}
 	settingsBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
 	glasswork.ApplyLiquidButton(settingsBtn, glasswork.CompactButtonOpts())
-	sGlyph := icons.Settings.For(settingsGeneralActive || settingsBtn.Hovered() || settingsBtn.Pressed())
+	sGlyph := icons.Settings.For(settingsGeneralActive || settingsBtn.Pressed())
 	settingsBtn.Children(func() {
 		ui.Icon(c, sGlyph).Size(15, 15).TextColor(sCol).ContentTransition(glasswork.ContentIcon)
 		if availUpdate != "" && !e.settingsOpen {
@@ -830,17 +823,16 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 	helpBtn := ui.Box(c.Key("shortcuts-toggle-btn")).Size(24, 24).Center().Radius(12).
 		Role(ui.RoleButton).Label("快捷键").
 		Cursor(ui.CursorPointer).Tooltip("快捷键 (F1)")
-	hCol := tk.textSecondary
+	hCol := tk.inks.Primary
 	if shortcutsActive {
 		helpBtn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
 		hCol = tk.inks.Accent
 	} else if helpBtn.Hovered() {
-		helpBtn.Background(tk.hoverFill)
-		hCol = tk.textPrimary
+		helpBtn.Background(tk.inks.Hover)
 	}
 	helpBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
 	glasswork.ApplyLiquidButton(helpBtn, glasswork.CompactButtonOpts())
-	hGlyph := icons.Help.For(shortcutsActive || helpBtn.Hovered() || helpBtn.Pressed())
+	hGlyph := icons.Help.For(shortcutsActive || helpBtn.Pressed())
 	helpBtn.Children(func() {
 		ui.Icon(c, hGlyph).Size(15, 15).TextColor(hCol).ContentTransition(glasswork.ContentIcon)
 	})
@@ -907,20 +899,20 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 						ui.Textf(c, "%d×%d · %s", it.Width, it.Height, it.CapturedAt.Format("15:04")).
 							FontSize(10.5).FontWeight(500).TextColor(tk.textSecondary).Grow(1)
 						if hov {
-							if appleMiniBtn(c, tk, icons.Copy, "复制") {
+							if glassMiniBtn(c, tk.inks, icons.Copy, "复制", false, false) {
 								actionClicked = true
 								if len(it.PNG) > 0 {
 									_ = e.app.writeClipboardImage(it.PNG)
 									e.SetToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", it.Width, it.Height))
 								}
 							}
-							if appleMiniBtn(c, tk, icons.Pin, "贴图") {
+							if glassMiniBtn(c, tk.inks, icons.Pin, "贴图", false, false) {
 								actionClicked = true
 								if img := it.DecodeImage(); img != nil {
 									e.app.OpenPinWithPNG(img, it.PNG, 0, 0, 0)
 								}
 							}
-							if appleMiniBtn(c, tk, icons.Trash, "移除") {
+							if glassMiniBtn(c, tk.inks, icons.Trash, "移除", false, true) {
 								actionClicked = true
 								e.app.DeleteHistoryEntry(it.ID)
 							}
@@ -935,64 +927,6 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 			}
 		})
 	})
-}
-
-func appleGlassDivider(c *ui.Context, tk appleTokens) {
-	ui.Box(c).Size(1, 18).Background(tk.hairline).Margin(0, 3, 0, 3)
-}
-
-func appleCircleBtn(c *ui.Context, tk appleTokens, size, iconSize float32, ic icons.IconPair, label, tip string, active, hoverBold bool, lensScope string) bool {
-	rad := size / 2
-	btn := ui.Box(c).Size(size, size).Center().Radius(rad).
-		Role(ui.RoleButton).Label(label).
-		Cursor(ui.CursorPointer).Tooltip(tip)
-	hov := btn.Hovered()
-	col := tk.textSecondary
-	if active {
-		if lensScope == "" {
-			btn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
-		}
-		col = tk.inks.Accent
-	} else if hov {
-		btn.Background(tk.hoverFill)
-		col = tk.textPrimary
-	}
-	btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
-	glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
-	bold := active || btn.Pressed() || (hoverBold && hov)
-	btn.Children(func() {
-		if active && lensScope != "" {
-			glasswork.SlidingAccentLens(c, lensScope, rad, tk.inks.AccentFill, tk.inks.AccentBorder)
-		}
-		ui.Icon(c, ic.For(bold)).Size(iconSize, iconSize).TextColor(col).ContentTransition(glasswork.ContentIcon)
-	})
-	return btn.Clicked()
-}
-
-func appleIconBtn(c *ui.Context, tk appleTokens, ic icons.IconPair, label, tip string, active bool) bool {
-	return appleCircleBtn(c, tk, 30, 17, ic, label, tip, active, false, "")
-}
-
-func appleIconBtnDisabled(c *ui.Context, tk appleTokens, ic icons.IconPair, label, tip string, disabled bool) bool {
-	if disabled {
-		op := float32(0.42)
-		if tk.dark {
-			op = 0.36
-		}
-		ui.Box(c).Size(30, 30).Center().Radius(15).Opacity(op).Tooltip(tip).Children(func() {
-			ui.Icon(c, ic.Idle).Size(16.5, 16.5).TextColor(tk.textSecondary)
-		})
-		return false
-	}
-	return appleIconBtn(c, tk, ic, label, tip, false)
-}
-
-func appleDockToolBtn(c *ui.Context, tk appleTokens, ic icons.IconPair, label, tip string, active bool) bool {
-	return appleCircleBtn(c, tk, 34, 17.5, ic, label, tip, active, false, "studio-tool")
-}
-
-func appleMiniBtn(c *ui.Context, tk appleTokens, ic icons.IconPair, tip string) bool {
-	return appleCircleBtn(c, tk, 24, 15, ic, tip, tip, false, true, "")
 }
 
 func applePanelCloseBtn(c *ui.Context, tk appleTokens, tip string) bool {
@@ -1039,34 +973,6 @@ func appleDockPillBtn(c *ui.Context, tk appleTokens, ic icons.IconPair, label st
 	btn.Children(func() {
 		ui.Icon(c, glyph).Size(16.5, 16.5).TextColor(col).ContentTransition(glasswork.ContentIcon)
 		ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(tk.textPrimary)
-	})
-	return btn.Clicked()
-}
-
-func appleSubChip(c *ui.Context, tk appleTokens, label string, active bool) bool {
-	return appleSubChipScoped(c, tk, label, active, "")
-}
-
-func appleSubChipScoped(c *ui.Context, tk appleTokens, label string, active bool, lensScope string) bool {
-	btn := ui.Row(c).Height(24).Padding(0, 10, 0, 10).Radius(12).AlignItems(ui.Center).Shrink(0).
-		Role(ui.RoleButton).Label(label).Cursor(ui.CursorPointer)
-	fg := tk.textSecondary
-	if active {
-		if lensScope == "" {
-			btn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
-		}
-		fg = tk.inks.Accent
-	} else if btn.Hovered() {
-		btn.Background(tk.hoverFill)
-		fg = tk.textPrimary
-	}
-	btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
-	glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
-	btn.Children(func() {
-		if active && lensScope != "" {
-			glasswork.SlidingAccentLens(c, lensScope, 12, tk.inks.AccentFill, tk.inks.AccentBorder)
-		}
-		ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine()
 	})
 	return btn.Clicked()
 }

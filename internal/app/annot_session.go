@@ -854,15 +854,9 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 // subBarTheme adapts Studio and Overlay contextual toolbars into one shared renderer.
 type subBarTheme struct {
 	inks           glasswork.InkColors
-	textPrimary    ui.Color
-	textSec        ui.Color
-	hoverFill      ui.Color
-	hairline       ui.Color
 	scopePrefix    string
 	smartRedactAcc string
 	onSwitchTool   func(canvas.Tool)
-	chip           func(c *ui.Context, label string, active bool, scope string) bool
-	sep            func(c *ui.Context)
 }
 
 func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
@@ -916,13 +910,13 @@ func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
 		pipeBtn := ui.Box(c.Key(th.scopePrefix+"-eyedropper")).Size(22, 22).Radius(11).Center().
 			Role(ui.RoleButton).Label("画布吸管").
 			Cursor(ui.CursorPointer).Tooltip("从画面吸取颜色 (I)")
-		pipeFg := th.textSec
+		pipeFg := th.inks.Secondary
 		if s.eyedropperActive {
 			pipeBtn.Background(th.inks.AccentFill).Border(1, th.inks.AccentBorder)
 			pipeFg = th.inks.Accent
 		} else if pipeBtn.Hovered() {
-			pipeBtn.Background(th.hoverFill)
-			pipeFg = th.textPrimary
+			pipeBtn.Background(th.inks.Hover)
+			pipeFg = th.inks.Primary
 		}
 		pipeBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
 		glasswork.ApplyLiquidButton(pipeBtn, glasswork.CompactButtonOpts())
@@ -944,7 +938,7 @@ func (s *annotSession) renderStrokeDots(c *ui.Context, th subBarTheme) {
 				Role(ui.RoleButton).Label(st.Label).
 				Cursor(ui.CursorPointer).Tooltip(fmt.Sprintf("%s (%.0fpx · [ / ])", st.Label, st.Width))
 			if !active && btn.Hovered() {
-				btn.Background(th.hoverFill)
+				btn.Background(th.inks.Hover)
 			}
 			btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
 			glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
@@ -952,7 +946,7 @@ func (s *annotSession) renderStrokeDots(c *ui.Context, th subBarTheme) {
 				if active {
 					glasswork.SlidingAccentLens(c, th.scopePrefix+"-stroke", 12, th.inks.AccentFill, th.inks.AccentBorder)
 				}
-				dotCol := th.textSec
+				dotCol := th.inks.Secondary
 				if active {
 					dotCol = th.inks.Accent
 				}
@@ -975,7 +969,7 @@ var mosaicStyleOrder = []canvas.MosaicStyle{
 func (s *annotSession) renderMosaicControls(c *ui.Context, th subBarTheme, sliderW float32, busy bool, onSelectStyle func(canvas.MosaicStyle), onSmartRedact func()) {
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 		for _, st := range mosaicStyleOrder {
-			if th.chip(c, st.Name(), s.mosaicStyle == st, th.scopePrefix+"-mosaic-style") {
+			if glassChipScoped(c, th.inks, st.Name(), s.mosaicStyle == st, th.scopePrefix+"-mosaic-style") {
 				onSelectStyle(st)
 				s.mosaicStyle = st
 				if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolPixelate {
@@ -986,7 +980,7 @@ func (s *annotSession) renderMosaicControls(c *ui.Context, th subBarTheme, slide
 		}
 	})
 	if s.mosaicStyle != canvas.MosaicRedact {
-		th.sep(c)
+		glassSep(c, th.inks)
 		tip := "马赛克粒度"
 		if s.mosaicStyle == canvas.MosaicBlur {
 			tip = "模糊强度"
@@ -997,10 +991,10 @@ func (s *annotSession) renderMosaicControls(c *ui.Context, th subBarTheme, slide
 			s.applyBlockSize(curBS, true)
 		}
 		ui.Textf(c, "%d px", int(math.Round(s.blockSize))).
-			FontSize(11.5).FontWeight(600).TextColor(th.textPrimary).SingleLine().Shrink(0).
+			FontSize(11.5).FontWeight(600).TextColor(th.inks.Primary).SingleLine().Shrink(0).
 			ContentTransition(glasswork.ContentNumeric)
 	}
-	th.sep(c)
+	glassSep(c, th.inks)
 	smartLabel := "智能打码"
 	if busy {
 		smartLabel = "扫描中…"
@@ -1016,8 +1010,8 @@ func (s *annotSession) renderMosaicControls(c *ui.Context, th subBarTheme, slide
 	} else if smartBtn.Hovered() {
 		smartBtn.Background(th.inks.AccentFill).Border(1, th.inks.AccentBorder)
 	} else {
-		smartBtn.Background(th.hoverFill).Border(1, th.hairline)
-		sFg = th.textPrimary
+		smartBtn.Background(th.inks.Hover).Border(1, th.inks.Hairline)
+		sFg = th.inks.Primary
 	}
 	smartBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
 	glasswork.ApplyLiquidButton(smartBtn, glasswork.CompactButtonOpts())
@@ -1051,10 +1045,10 @@ func (s *annotSession) renderTextControls(c *ui.Context, th subBarTheme, sliderW
 		}
 	}
 	ui.Textf(c, "%d px", int(math.Round(s.fontSize))).
-		FontSize(11.5).FontWeight(600).TextColor(th.textPrimary).SingleLine().Shrink(0).
+		FontSize(11.5).FontWeight(600).TextColor(th.inks.Primary).SingleLine().Shrink(0).
 		ContentTransition(glasswork.ContentNumeric)
-	th.sep(c)
-	if th.chip(c, "底色", s.filled, "") {
+	glassSep(c, th.inks)
+	if glassChip(c, th.inks, "底色", s.filled) {
 		s.filled = !s.filled
 		if ann := s.selectedAnn(); !s.textEditing && ann != nil && ann.Kind == canvas.ToolText {
 			s.pushUndo()
@@ -1064,7 +1058,7 @@ func (s *annotSession) renderTextControls(c *ui.Context, th subBarTheme, sliderW
 			s.textEditNeedFocus = true
 		}
 	}
-	th.sep(c)
+	glassSep(c, th.inks)
 	s.renderColorDots(c, th)
 }
 
@@ -1072,14 +1066,14 @@ func (s *annotSession) renderLoupeControls(c *ui.Context, th subBarTheme) {
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 		for _, z := range canvas.LoupeZoomSteps {
 			active := math.Abs(float64(canvas.ClampLoupeZoom(s.loupeZoom)-z)) < 0.2
-			if th.chip(c, fmt.Sprintf("%.0f×", z), active, th.scopePrefix+"-loupe-zoom") {
+			if glassChipScoped(c, th.inks, fmt.Sprintf("%.0f×", z), active, th.scopePrefix+"-loupe-zoom") {
 				s.applyLoupeZoom(z)
 			}
 		}
 	})
-	th.sep(c)
+	glassSep(c, th.inks)
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-		if th.chip(c, "圆形", !s.loupeRect, th.scopePrefix+"-loupe-shape") {
+		if glassChipScoped(c, th.inks, "圆形", !s.loupeRect, th.scopePrefix+"-loupe-shape") {
 			s.loupeRect = false
 			if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLoupe && ann.LoupeRect {
 				s.pushUndo()
@@ -1087,7 +1081,7 @@ func (s *annotSession) renderLoupeControls(c *ui.Context, th subBarTheme) {
 				s.markDirty()
 			}
 		}
-		if th.chip(c, "圆角", s.loupeRect, th.scopePrefix+"-loupe-shape") {
+		if glassChipScoped(c, th.inks, "圆角", s.loupeRect, th.scopePrefix+"-loupe-shape") {
 			s.loupeRect = true
 			if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLoupe && !ann.LoupeRect {
 				s.pushUndo()
@@ -1096,8 +1090,8 @@ func (s *annotSession) renderLoupeControls(c *ui.Context, th subBarTheme) {
 			}
 		}
 	})
-	th.sep(c)
-	if th.chip(c, "像素", s.loupePixelated, "") {
+	glassSep(c, th.inks)
+	if glassChip(c, th.inks, "像素", s.loupePixelated) {
 		s.loupePixelated = !s.loupePixelated
 		if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLoupe {
 			s.pushUndo()
@@ -1105,7 +1099,7 @@ func (s *annotSession) renderLoupeControls(c *ui.Context, th subBarTheme) {
 			s.markDirty()
 		}
 	}
-	th.sep(c)
+	glassSep(c, th.inks)
 	s.renderColorDots(c, th)
 }
 
@@ -1113,34 +1107,34 @@ func (s *annotSession) renderCounterControls(c *ui.Context, th subBarTheme) {
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 		for _, st := range canvas.CounterSizeSteps {
 			active := math.Abs(float64(s.counterSize-st.Radius)) < 1.5
-			if th.chip(c, st.Label, active, th.scopePrefix+"-counter-size") {
+			if glassChipScoped(c, th.inks, st.Label, active, th.scopePrefix+"-counter-size") {
 				s.applyCounterSize(st.Radius)
 			}
 		}
 	})
-	th.sep(c)
+	glassSep(c, th.inks)
 	ui.Textf(c, "#%d", s.nextCounter).
-		FontSize(12).FontWeight(700).TextColor(th.textPrimary).SingleLine().Shrink(0).
+		FontSize(12).FontWeight(700).TextColor(th.inks.Primary).SingleLine().Shrink(0).
 		ContentTransition(glasswork.ContentNumeric)
-	if th.chip(c, "重置", false, "") {
+	if glassChip(c, th.inks, "重置", false) {
 		s.nextCounter = 1
 	}
-	th.sep(c)
+	glassSep(c, th.inks)
 	s.renderColorDots(c, th)
 }
 
 func (s *annotSession) renderShapeOptionChips(c *ui.Context, th subBarTheme, activeTool canvas.Tool) {
 	if (activeTool == canvas.ToolArrow || activeTool == canvas.ToolLine) && th.onSwitchTool != nil {
-		th.sep(c)
+		glassSep(c, th.inks)
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			if th.chip(c, "箭头", activeTool == canvas.ToolArrow, th.scopePrefix+"-arrow-kind") {
+			if glassChipScoped(c, th.inks, "箭头", activeTool == canvas.ToolArrow, th.scopePrefix+"-arrow-kind") {
 				th.onSwitchTool(canvas.ToolArrow)
 				if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLine {
 					s.pushUndo()
 					ann.Kind = canvas.ToolArrow
 				}
 			}
-			if th.chip(c, "直线", activeTool == canvas.ToolLine, th.scopePrefix+"-arrow-kind") {
+			if glassChipScoped(c, th.inks, "直线", activeTool == canvas.ToolLine, th.scopePrefix+"-arrow-kind") {
 				th.onSwitchTool(canvas.ToolLine)
 				if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolArrow {
 					s.pushUndo()
@@ -1153,48 +1147,19 @@ func (s *annotSession) renderShapeOptionChips(c *ui.Context, th subBarTheme, act
 	if activeTool != canvas.ToolRect && activeTool != canvas.ToolEllipse {
 		return
 	}
-	th.sep(c)
-	if th.chip(c, "填充", s.filled, "") {
+	glassSep(c, th.inks)
+	if glassChip(c, th.inks, "填充", s.filled) {
 		s.filled = !s.filled
 		if ann := s.selectedAnn(); ann != nil && (ann.Kind == canvas.ToolRect || ann.Kind == canvas.ToolEllipse) {
 			s.pushUndo()
 			ann.Filled = s.filled
 		}
 	}
-	if activeTool == canvas.ToolRect && th.chip(c, "圆角", s.rounded, "") {
+	if activeTool == canvas.ToolRect && glassChip(c, th.inks, "圆角", s.rounded) {
 		s.rounded = !s.rounded
 		if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolRect {
 			s.pushUndo()
 			ann.Rounded = s.rounded
 		}
 	}
-}
-
-func glassCTABtn(
-	c *ui.Context,
-	key, text, label, tip string,
-	ic *ui.SVG,
-	h, iconSize, fontSize, padR, padL, gap, marginL float32,
-	inks glasswork.InkColors,
-	compact bool,
-) bool {
-	btn := ui.Row(c.Key(key)).
-		Height(h).Padding(0, padR, 0, padL).Gap(gap).
-		Radius(h / 2).AlignItems(ui.Center).Shrink(0).
-		Role(ui.RoleButton).Label(label).
-		Material(glasswork.Tinted(inks.CTABg)).
-		Cursor(ui.CursorPointer).Tooltip(tip)
-	if marginL > 0 {
-		btn.Margin(0, 0, 0, marginL)
-	}
-	if compact {
-		glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
-	} else {
-		glasswork.ApplyLiquidButton(btn, glasswork.PrimaryButtonOpts())
-	}
-	btn.Children(func() {
-		ui.Icon(c, ic).Size(iconSize, iconSize).TextColor(inks.CTAFg).Shrink(0)
-		ui.Text(c, text).FontSize(fontSize).FontWeight(600).TextColor(inks.CTAFg).SingleLine().Shrink(0)
-	})
-	return btn.Clicked()
 }

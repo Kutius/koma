@@ -1505,11 +1505,7 @@ type liveOCRHost struct {
 }
 
 func (h liveOCRHost) writeClipboard(text string) {
-	if h.App != nil {
-		h.App.writeClipboardText(text)
-	} else {
-		mygo.Clipboard.WriteText(text)
-	}
+	h.App.writeClipboardText(text)
 }
 
 func (h liveOCRHost) Toggle() {

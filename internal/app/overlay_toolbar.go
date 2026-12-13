@@ -300,19 +300,11 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			}
 			subTheme := subBarTheme{
 				inks:           inks,
-				textPrimary:    inks.Primary,
-				textSec:        inks.Secondary,
-				hoverFill:      inks.Hover,
-				hairline:       inks.Hairline,
 				scopePrefix:    "qq",
 				smartRedactAcc: p.sessionApp().LocalShortcut(LocalActionSmartRedact),
 				onSwitchTool: func(next canvas.Tool) {
 					p.activeTool = next
 				},
-				chip: func(c *ui.Context, label string, active bool, scope string) bool {
-					return glassChipScoped(c, inks, label, active, scope)
-				},
-				sep: func(c *ui.Context) { glassSep(c, inks) },
 			}
 			switch p.activeTool {
 			case canvas.ToolPixelate:
@@ -394,23 +386,6 @@ func (p *overlayPane) renderLiveOCRSelectionPill(c *ui.Context, viewW, viewH flo
 		c, "qq-ocr-copy-pill", 0, 0, viewW/iw, viewH/ih, viewW, viewH,
 		avoid, surf, inks, p.capture.Image.Bounds(),
 	)
-}
-
-func glassStepBtn(c *ui.Context, inks glasswork.InkColors, glyph, label, tip string) bool {
-	btn := ui.Box(c).Size(22, 22).Radius(11).Center().Shrink(0).
-		Role(ui.RoleButton).Label(label).
-		Cursor(ui.CursorPointer).Tooltip(tip)
-	fg := inks.Primary
-	if btn.Hovered() {
-		btn.Background(inks.Hover)
-		fg = inks.Accent
-	}
-	btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
-	glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
-	btn.Children(func() {
-		ui.Text(c, glyph).FontSize(13).FontWeight(700).TextColor(fg).SingleLine()
-	})
-	return btn.Clicked()
 }
 
 func (p *overlayPane) drawGlassworkLoupe(pt *ui.Painter, r ui.Rect) {
@@ -596,83 +571,6 @@ func (p *overlayPane) drawGlassworkLoupe(pt *ui.Painter, r ui.Rect) {
 		drawMicroKbd(rightStartX, "Shift")
 		pt.RichText(rightStartX+shBoxW+4.5, row2MidY-swH*0.5-0.4, 0, switchSpan)
 	}
-}
-
-func glassToolBtn(c *ui.Context, inks glasswork.InkColors, ic icons.IconPair, label, tip string, active, danger bool) bool {
-	return glassToolBtnScoped(c, inks, ic, label, tip, active, danger, "")
-}
-
-func glassToolBtnScoped(c *ui.Context, inks glasswork.InkColors, ic icons.IconPair, label, tip string, active, danger bool, lensScope string) bool {
-	btn := ui.Box(c).Size(32, 32).Center().Radius(16).
-		Role(ui.RoleButton).Label(label).
-		Cursor(ui.CursorPointer).Tooltip(tip)
-	iconCol := inks.Primary
-	if active {
-		if lensScope == "" {
-			btn.Background(inks.AccentFill).Border(1, inks.AccentBorder)
-		}
-		iconCol = inks.Accent
-	} else if btn.Hovered() {
-		if danger {
-			btn.Background(inks.DangerFill)
-			iconCol = inks.Danger
-		} else {
-			btn.Background(inks.Hover)
-		}
-	}
-	btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
-	glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
-	glyph := ic.For(active || btn.Pressed() || (danger && btn.Hovered()))
-	btn.Children(func() {
-		if active && lensScope != "" {
-			glasswork.SlidingAccentLens(c, lensScope, 16, inks.AccentFill, inks.AccentBorder)
-		}
-		ui.Icon(c, glyph).Size(17, 17).TextColor(iconCol).ContentTransition(glasswork.ContentIcon)
-	})
-	return btn.Clicked()
-}
-
-func glassToolBtnDisabled(c *ui.Context, inks glasswork.InkColors, ic icons.IconPair, label, tip string, disabled bool) bool {
-	if disabled {
-		ui.Box(c).Size(30, 30).Center().Radius(15).Opacity(0.32).Tooltip(tip).Children(func() {
-			ui.Icon(c, ic.Idle).Size(16.5, 16.5).TextColor(inks.Primary)
-		})
-		return false
-	}
-	return glassToolBtn(c, inks, ic, label, tip, false, false)
-}
-
-func glassChip(c *ui.Context, inks glasswork.InkColors, label string, active bool) bool {
-	return glassChipScoped(c, inks, label, active, "")
-}
-
-func glassChipScoped(c *ui.Context, inks glasswork.InkColors, label string, active bool, lensScope string) bool {
-	btn := ui.Row(c).Height(24).Padding(0, 9, 0, 9).Radius(12).AlignItems(ui.Center).Shrink(0).
-		Role(ui.RoleButton).Label(label).Cursor(ui.CursorPointer)
-	fg := inks.Primary
-	if active {
-		if lensScope == "" {
-			btn.Background(inks.AccentFill).Border(1, inks.AccentBorder)
-		}
-		fg = inks.Accent
-	} else if btn.Hovered() {
-		btn.Background(inks.Active)
-	} else {
-		btn.Background(inks.Hover)
-	}
-	btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
-	glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
-	btn.Children(func() {
-		if active && lensScope != "" {
-			glasswork.SlidingAccentLens(c, lensScope, 12, inks.AccentFill, inks.AccentBorder)
-		}
-		ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine()
-	})
-	return btn.Clicked()
-}
-
-func glassSep(c *ui.Context, inks glasswork.InkColors) {
-	ui.Box(c).Size(1, 18).Background(inks.Hairline).Margin(0, 4, 0, 4)
 }
 
 func clamp32(v, lo, hi float32) float32 {

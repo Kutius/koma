@@ -6,7 +6,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
@@ -323,11 +322,9 @@ func (p *overlayPane) view(c *ui.Context) {
 						colStr := FormatPickedColor(r, g, b, target.colorFmt)
 						app := p.sessionApp()
 						p.armKeyClose(c, ui.KeyC, func() {
+							app.writeClipboardText(colStr)
 							if app != nil {
-								app.writeClipboardText(colStr)
 								app.NotifyToast("已复制色号 " + colStr)
-							} else {
-								mygo.Clipboard.WriteText(colStr)
 							}
 							p.session.closeAll()
 						})
