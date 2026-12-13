@@ -41,9 +41,7 @@ func makeSnapHierarchyTestPane(t *testing.T) (*overlaySession, *overlayPane, *ui
 		Maximized:    false,
 	}
 	capImg := makeSolidTestImage(1200, 800, color.RGBA{R: 238, G: 242, B: 248, A: 255})
-	sess := &overlaySession{
-		app: a,
-	}
+	sess := newOverlaySession(a, captureModeArea)
 	sess.SetWindowElementsForTest(win.Handle, []winapi.SnapRect{
 		// Sidebar panel: DIP (100,90)-(280,460)
 		{Title: "侧边栏", Bounds: image.Rect(150, 135, 420, 690), Depth: 1},
@@ -77,21 +75,21 @@ func TestSnapHierarchyWindowFirstStickyAndLazyUIA(t *testing.T) {
 	// Moving mouse around inside the window stays calmly on the full window.
 	tt.Move(220, 210)
 	target, _ = p.activeSnapTarget()
-	if !target.isWindow || p.snapPolicy != snapPolicyWindow {
-		t.Fatalf("expected mouse move to stay on full window, got policy=%v target=%+v", p.snapPolicy, target)
+	if !target.isWindow || p.currentSnapPolicy() != snapPolicyWindow {
+		t.Fatalf("expected mouse move to stay on full window, got policy=%v target=%+v", p.currentSnapPolicy(), target)
 	}
 
 	// 2. When snapped on the full top-level window, Shift+Tab and Wheel Up MUST NOT expand
 	// past the window (e.g. to Full Screen / parent desktop).
 	tt.Key(ui.Shift, ui.KeyTab)
 	target, _ = p.activeSnapTarget()
-	if !target.isWindow || target.isScreen || p.snapPolicy != snapPolicyWindow {
-		t.Fatalf("Shift+Tab on full window must stay on window, got policy=%v target=%+v", p.snapPolicy, target)
+	if !target.isWindow || target.isScreen || p.currentSnapPolicy() != snapPolicyWindow {
+		t.Fatalf("Shift+Tab on full window must stay on window, got policy=%v target=%+v", p.currentSnapPolicy(), target)
 	}
 	tt.Wheel(220, 210, 0, -120)
 	target, _ = p.activeSnapTarget()
-	if !target.isWindow || target.isScreen || p.snapPolicy != snapPolicyWindow {
-		t.Fatalf("Wheel Up on full window must stay on window, got policy=%v target=%+v", p.snapPolicy, target)
+	if !target.isWindow || target.isScreen || p.currentSnapPolicy() != snapPolicyWindow {
+		t.Fatalf("Wheel Up on full window must stay on window, got policy=%v target=%+v", p.currentSnapPolicy(), target)
 	}
 
 	// 3. Pressing Tab on full window drills INWARD into child elements (never outward to parent/screen),
@@ -99,8 +97,8 @@ func TestSnapHierarchyWindowFirstStickyAndLazyUIA(t *testing.T) {
 	tt.Move(180, 180)
 	tt.Key(0, ui.KeyTab) // Window -> Sidebar
 	target, _ = p.activeSnapTarget()
-	if target.title != "侧边栏" || target.isScreen || p.snapPolicy != snapPolicyElement {
-		t.Fatalf("expected Tab from Window to drill into '侧边栏', got policy=%v target=%+v", p.snapPolicy, target)
+	if target.title != "侧边栏" || target.isScreen || p.currentSnapPolicy() != snapPolicyElement {
+		t.Fatalf("expected Tab from Window to drill into '侧边栏', got policy=%v target=%+v", p.currentSnapPolicy(), target)
 	}
 
 	// 4. Moving mouse inside '侧边栏' (even across '导航卡片') MUST HOLD '侧边栏' steady!
@@ -119,8 +117,8 @@ func TestSnapHierarchyWindowFirstStickyAndLazyUIA(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyTab)
 	target, _ = p.activeSnapTarget()
-	if !target.isWindow || p.snapPolicy != snapPolicyWindow {
-		t.Fatalf("expected Tab from deepest child to wrap back to full Window, got policy=%v target=%+v", p.snapPolicy, target)
+	if !target.isWindow || p.currentSnapPolicy() != snapPolicyWindow {
+		t.Fatalf("expected Tab from deepest child to wrap back to full Window, got policy=%v target=%+v", p.currentSnapPolicy(), target)
 	}
 
 	// 6. Wheel Down drills in (Window -> Sidebar -> Card), Wheel Up steps back out to Window and stops there!
@@ -133,8 +131,8 @@ func TestSnapHierarchyWindowFirstStickyAndLazyUIA(t *testing.T) {
 	tt.Wheel(160, 210, 0, -120) // Card -> Sidebar
 	tt.Wheel(160, 210, 0, -120) // Sidebar -> Window
 	tt.Wheel(160, 210, 0, -120) // Clamps at Window (never expands to Full Screen)
-	if p.snapPolicy != snapPolicyWindow {
-		t.Fatalf("expected scrolling back up to Window to restore snapPolicyWindow, got %v", p.snapPolicy)
+	if p.currentSnapPolicy() != snapPolicyWindow {
+		t.Fatalf("expected scrolling back up to Window to restore snapPolicyWindow, got %v", p.currentSnapPolicy())
 	}
 	tt.Move(220, 220)
 	tt.Move(480, 280)
@@ -295,7 +293,7 @@ func TestPreSelectionLoupeShiftFormatHint(t *testing.T) {
 		ScaleFactor: 1.0,
 		Primary:     true,
 	}
-	sess := &overlaySession{app: a}
+	sess := newOverlaySession(a, captureModeArea)
 	pane := newOverlayPane(sess, disp, winapi.MonitorCapture{Monitor: mon, Image: sample}, nil)
 	sess.panes = []*overlayPane{pane}
 
@@ -322,17 +320,17 @@ func TestPreSelectionLoupeShiftFormatHint(t *testing.T) {
 		_ = png.Encode(f, img)
 	}
 
-	if pane.colorFmt != ColorFormatHEX {
-		t.Fatalf("expected initial colorFmt=HEX, got %d", pane.colorFmt)
+	if pane.currentColorFmt() != ColorFormatHEX {
+		t.Fatalf("expected initial colorFmt=HEX, got %d", pane.currentColorFmt())
 	}
 	dump("v5_loupe_hex.png", tt.Image())
 
 	// Switch to RGB and HSL via direct cycle matching Shift keydown
-	pane.colorFmt = ColorFormatRGB
+	sess.colorFmt = ColorFormatRGB
 	tt.Move(496, 290)
 	dump("v5_loupe_rgb.png", tt.Image())
 
-	pane.colorFmt = ColorFormatHSL
+	sess.colorFmt = ColorFormatHSL
 	tt.Move(497, 290)
 	dump("v5_loupe_hsl.png", tt.Image())
 
@@ -409,9 +407,7 @@ func TestOverlayInitialCursorSeedRendersSnapBoxOnFirstFrame(t *testing.T) {
 		CornerRadius: 8,
 	}
 	capImg := makeSolidTestImage(1200, 800, color.RGBA{R: 230, G: 235, B: 242, A: 255})
-	sess := &overlaySession{
-		app: a,
-	}
+	sess := newOverlaySession(a, captureModeArea)
 	pane := newOverlayPane(sess, disp, winapi.MonitorCapture{Monitor: mon, Image: capImg}, []winapi.WindowInfo{win})
 	sess.panes = []*overlayPane{pane}
 	sess.hoverPane = pane
@@ -473,7 +469,7 @@ func BenchmarkRefreshSnapStackWindowMode(b *testing.B) {
 		Bounds:       image.Rect(150, 90, 1500, 900),
 		CornerRadius: 8,
 	}
-	sess := &overlaySession{app: a}
+	sess := newOverlaySession(a, captureModeArea)
 	pane := newOverlayPane(sess, disp, winapi.MonitorCapture{Monitor: mon, Image: makeSolidTestImage(64, 64, color.RGBA{A: 255})}, []winapi.WindowInfo{win})
 	pane.mouseInside = true
 	pane.refreshSnapStack(400, 300, 1280, 720)

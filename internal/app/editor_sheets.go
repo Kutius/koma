@@ -18,18 +18,88 @@ const (
 	settingsTabShortcuts settingsTab = "shortcuts"
 )
 
-func (e *EditorState) closeSettingsSelects() {
-	e.themeSelectOpen = false
-	e.formatSelectOpen = false
-	e.winStyleSelectOpen = false
-	e.ocrEngineSelectOpen = false
+// syncedSelect tracks a glasswork.Select bound value, its popup open flag, and
+// the last App-side value synced into it. ui.SelectBaseOpen mutates *Selected
+// during afterInput on frame N and delivers trig.Changed() / OnSelect on frame
+// N+1, so per-frame sync must only pull external App changes (cur != synced)
+// without clobbering an in-flight user selection.
+type syncedSelect[T comparable] struct {
+	choice T
+	synced T
+	open   bool
 }
 
-func syncSelectChoice[T comparable](cur T, choice, synced *T) {
+func (s *syncedSelect[T]) sync(cur T) {
 	var zero T
-	if *choice == zero || cur != *synced {
-		*choice = cur
-		*synced = cur
+	if s.choice == zero || cur != s.synced {
+		s.choice = cur
+		s.synced = cur
+	}
+}
+
+func (s *syncedSelect[T]) set(v T) {
+	s.choice = v
+	s.synced = v
+}
+
+// settingsSheetState holds transient UI state for the Settings sheet so
+// EditorState stays focused on document editing and canvas navigation.
+type settingsSheetState struct {
+	settingsOpen           bool
+	settingsTab            settingsTab
+	settingsHasCrashLog    bool
+	openAtLoginToggle      bool
+	autoCheckUpdatesToggle bool
+	quickSaveToggle        bool
+	persistHistoryToggle   bool
+	themeSelect            syncedSelect[ThemeMode]
+	formatSelect           syncedSelect[string]
+	winStyleSelect         syncedSelect[WindowCaptureStyle]
+	ocrEngineSelect        syncedSelect[ocr.Engine]
+	ocrAutoCopyToggle      bool
+	redactKeywordsInput    string
+	recordingHotkey        HotkeyAction
+	recordingLocalAction   LocalAction
+	settingsErr            string
+	hotkeyRecHandles       []ui.Handle
+	localRecHandles        []ui.Handle
+}
+
+func newSettingsSheetState() settingsSheetState {
+	return settingsSheetState{
+		hotkeyRecHandles: make([]ui.Handle, len(hotkeyOrder)),
+		localRecHandles:  make([]ui.Handle, len(localActionOrder)),
+	}
+}
+
+func (s *settingsSheetState) closeSettingsSelects() {
+	s.themeSelect.open = false
+	s.formatSelect.open = false
+	s.winStyleSelect.open = false
+	s.ocrEngineSelect.open = false
+}
+
+func (s *settingsSheetState) syncSelectChoices(a *App) {
+	s.themeSelect.sync(a.ThemeMode())
+	s.formatSelect.sync(a.SaveFormat())
+	s.winStyleSelect.sync(a.WindowCaptureStyle())
+	s.ocrEngineSelect.sync(a.OCREngine())
+}
+
+func (s *settingsSheetState) anySettingsSelectOpen() bool {
+	return s.themeSelect.open || s.formatSelect.open || s.winStyleSelect.open || s.ocrEngineSelect.open
+}
+
+func (s *settingsSheetState) ensureHotkeyRecHandles() {
+	if len(s.hotkeyRecHandles) < len(hotkeyOrder) {
+		grown := make([]ui.Handle, len(hotkeyOrder))
+		copy(grown, s.hotkeyRecHandles)
+		s.hotkeyRecHandles = grown
+	}
+	if len(s.localRecHandles) < len(localActionOrder) {
+		grown := make([]ui.Handle, len(localActionOrder))
+		copy(grown, s.localRecHandles)
+		s.localRecHandles = grown
 	}
 }
 
@@ -52,7 +122,7 @@ func (e *EditorState) OpenSettingsTab(tab settingsTab) {
 	e.ocrAutoCopyToggle = e.app.OCRAutoCopy()
 	e.redactKeywordsInput = e.app.RedactKeywords()
 	e.settingsHasCrashLog = e.app.HasCrashLog()
-	e.syncSettingsSelectChoices()
+	e.syncSelectChoices(e.app)
 	e.stopRecordingHotkey()
 	e.closeSettingsSelects()
 	e.settingsTab = tab
@@ -73,17 +143,6 @@ func (e *EditorState) setSettingsTab(tab settingsTab) {
 	e.settingsErr = ""
 }
 
-func (e *EditorState) syncSettingsSelectChoices() {
-	syncSelectChoice(e.app.ThemeMode(), &e.themeChoice, &e.themeChoiceSynced)
-	syncSelectChoice(e.app.SaveFormat(), &e.formatChoice, &e.formatChoiceSynced)
-	syncSelectChoice(e.app.WindowCaptureStyle(), &e.winStyleChoice, &e.winStyleSynced)
-	syncSelectChoice(e.app.OCREngine(), &e.ocrEngineChoice, &e.ocrEngineSynced)
-}
-
-func (e *EditorState) anySettingsSelectOpen() bool {
-	return e.themeSelectOpen || e.formatSelectOpen || e.winStyleSelectOpen || e.ocrEngineSelectOpen
-}
-
 // SyncUpdaterState refreshes Settings toggles after background updater state changes.
 func (e *EditorState) SyncUpdaterState() {
 	e.autoCheckUpdatesToggle = e.app.AutomaticUpdateChecks()
@@ -96,19 +155,6 @@ func (e *EditorState) CloseSettings() {
 	e.closeSettingsSelects()
 	e.settingsOpen = false
 	e.settingsErr = ""
-}
-
-func (e *EditorState) ensureHotkeyRecHandles() {
-	if len(e.hotkeyRecHandles) < len(hotkeyOrder) {
-		grown := make([]ui.Handle, len(hotkeyOrder))
-		copy(grown, e.hotkeyRecHandles)
-		e.hotkeyRecHandles = grown
-	}
-	if len(e.localRecHandles) < len(localActionOrder) {
-		grown := make([]ui.Handle, len(localActionOrder))
-		copy(grown, e.localRecHandles)
-		e.localRecHandles = grown
-	}
 }
 
 func (e *EditorState) startRecordingHotkey(c *ui.Context, idx int, action HotkeyAction) {
@@ -280,8 +326,7 @@ func settingsSelectRow[T comparable](
 	c *ui.Context,
 	tk appleTokens,
 	rowKey, selectKey, title, label, tip string,
-	selected *T,
-	open *bool,
+	sel *syncedSelect[T],
 	width float32,
 	options []glasswork.SelectOption[T],
 	onSelect func(T),
@@ -293,8 +338,8 @@ func settingsSelectRow[T comparable](
 			Key:      selectKey,
 			Label:    label,
 			Tooltip:  tip,
-			Selected: selected,
-			Open:     open,
+			Selected: &sel.choice,
+			Open:     &sel.open,
 			Width:    width,
 			Height:   28,
 			Kind:     tk.glass.Kind,
@@ -360,7 +405,7 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 	if e.settingsTab == "" {
 		e.settingsTab = settingsTabGeneral
 	}
-	e.syncSettingsSelectChoices()
+	e.syncSelectChoices(e.app)
 	e.ensureHotkeyRecHandles()
 
 	_, viewH := c.Size()
@@ -451,13 +496,13 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 
 					settingsSelectRow(c, tk, "settings-theme-row", "settings-theme-select",
 						"外观", "选择外观", "跟随系统或切换浅色/深色外观",
-						&e.themeChoice, &e.themeSelectOpen, 132,
+						&e.themeSelect, 132,
 						[]glasswork.SelectOption[ThemeMode]{
 							{Value: ThemeModeSystem, Label: "跟随系统"},
 							{Value: ThemeModeLight, Label: "浅色"},
 							{Value: ThemeModeDark, Label: "深色"},
 						}, func(m ThemeMode) {
-							e.themeChoiceSynced = m
+							e.themeSelect.synced = m
 							e.app.SetThemeMode(m)
 						})
 					settingsInsetDivider(c, tk)
@@ -476,13 +521,13 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 
 					settingsSelectRow(c, tk, "settings-winstyle-row", "settings-winstyle-select",
 						"窗口截图", "选择窗口截图样式", "吸附截取圆角窗口时的默认样式（选区后也可临时切换）",
-						&e.winStyleChoice, &e.winStyleSelectOpen, 132,
+						&e.winStyleSelect, 132,
 						[]glasswork.SelectOption[WindowCaptureStyle]{
 							{Value: WindowCaptureRounded, Label: "透明圆角"},
 							{Value: WindowCaptureShadow, Label: "圆角 + 投影"},
 							{Value: WindowCaptureRect, Label: "原始矩形"},
 						}, func(st WindowCaptureStyle) {
-							e.winStyleSynced = st
+							e.winStyleSelect.synced = st
 							e.app.SetWindowCaptureStyle(st)
 						})
 				})
@@ -597,12 +642,12 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 
 					settingsSelectRow(c, tk, "settings-format-row", "settings-format-select",
 						"默认格式", "选择默认格式", "选择截图默认导出格式",
-						&e.formatChoice, &e.formatSelectOpen, 132,
+						&e.formatSelect, 132,
 						[]glasswork.SelectOption[string]{
 							{Value: SaveFormatPNG, Label: "PNG"},
 							{Value: SaveFormatJPEG, Label: "JPEG"},
 						}, func(v string) {
-							e.formatChoiceSynced = v
+							e.formatSelect.synced = v
 							e.app.SetSaveFormat(v)
 						})
 					settingsInsetDivider(c, tk)
@@ -643,25 +688,24 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 					}
 					settingsSelectRow(c, tk, "settings-ocr-engine-row", "settings-ocr-engine-select",
 						"识别引擎", "选择识别引擎", "选择离线文字识别引擎",
-						&e.ocrEngineChoice, &e.ocrEngineSelectOpen, 148,
+						&e.ocrEngineSelect, 148,
 						[]glasswork.SelectOption[ocr.Engine]{
 							{Value: ocr.EngineSystem, Label: "系统原生"},
 							{Value: ocr.EnginePPOCRv6, Label: "PP-OCRv6", Badge: ppocrBadge},
 						}, func(eng ocr.Engine) {
 							if eng == ocr.EngineSystem {
-								e.ocrEngineSynced = ocr.EngineSystem
+								e.ocrEngineSelect.synced = ocr.EngineSystem
 								e.app.SetOCREngine(ocr.EngineSystem)
 								e.SetToast("已切换为系统原生文字识别")
 								return
 							}
 							if ocrSt.Installed {
-								e.ocrEngineSynced = ocr.EnginePPOCRv6
+								e.ocrEngineSelect.synced = ocr.EnginePPOCRv6
 								e.app.SetOCREngine(ocr.EnginePPOCRv6)
 								e.SetToast("已切换为本地 PP-OCRv6 高精度识别")
 								return
 							}
-							e.ocrEngineChoice = ocrSt.Engine
-							e.ocrEngineSynced = ocrSt.Engine
+							e.ocrEngineSelect.set(ocrSt.Engine)
 							if !ocrSt.Downloading {
 								e.app.StartPPOCRDownload()
 								e.SetToast("开始按需下载 PP-OCRv6 本地模型…")

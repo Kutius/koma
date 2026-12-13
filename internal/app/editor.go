@@ -73,51 +73,25 @@ type EditorState struct {
 	lastMeasX   int
 	lastMeasY   int
 
-	historyOpen            bool
-	settingsOpen           bool
-	settingsTab            settingsTab
-	settingsHasCrashLog    bool
-	openAtLoginToggle      bool
-	autoCheckUpdatesToggle bool
-	quickSaveToggle        bool
-	persistHistoryToggle   bool
-	themeChoice            ThemeMode
-	themeChoiceSynced      ThemeMode
-	themeSelectOpen        bool
-	formatChoice            string
-	formatChoiceSynced      string
-	formatSelectOpen        bool
-	winStyleChoice          WindowCaptureStyle
-	winStyleSynced          WindowCaptureStyle
-	winStyleSelectOpen      bool
-	ocrEngineChoice         ocr.Engine
-	ocrEngineSynced         ocr.Engine
-	ocrEngineSelectOpen     bool
-	ocrAutoCopyToggle       bool
-	redactKeywordsInput     string
-	recordingHotkey         HotkeyAction
-	recordingLocalAction    LocalAction
-	settingsErr             string
-	hotkeyRecHandles        []ui.Handle
-	localRecHandles         []ui.Handle
-	toastMsg                string
-	toastUntil             time.Time
-	brandBmp               *ui.Bitmap
+	historyOpen bool
+	settingsSheetState
+	toastMsg   string
+	toastUntil time.Time
+	brandBmp   *ui.Bitmap
 }
 
 // NewEditorState creates an initialized Glasswork Liquid Glass Studio editor.
 func NewEditorState(a *App) *EditorState {
 	brandBmp, _ := ui.DecodeBitmap(icons.AppIconPNG(128))
 	e := &EditorState{
-		app:              a,
-		tool:             canvas.ToolArrow,
-		measureSens:      28,
-		zoom:             1.0,
-		lastMeasX:        -1,
-		lastMeasY:        -1,
-		hotkeyRecHandles: make([]ui.Handle, len(hotkeyOrder)),
-		localRecHandles:  make([]ui.Handle, len(localActionOrder)),
-		brandBmp:         brandBmp,
+		app:                a,
+		tool:               canvas.ToolArrow,
+		measureSens:        28,
+		zoom:               1.0,
+		lastMeasX:          -1,
+		lastMeasY:          -1,
+		settingsSheetState: newSettingsSheetState(),
+		brandBmp:           brandBmp,
 	}
 	e.annotSession = newAnnotSession(36, e.pushUndo, func() { e.rasterDirty = true })
 	return e

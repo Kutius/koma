@@ -379,7 +379,7 @@ func (s *overlaySession) SetWindowElementsForTest(hwnd uintptr, elems []winapi.S
 }
 
 func newTestOverlayPane(a *App, img *image.RGBA, mode overlayCaptureMode) *overlayPane {
-	session := &overlaySession{app: a, captureMode: mode}
+	session := newOverlaySession(a, mode)
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	disp := mygo.Display{Bounds: mygo.Rectangle{Width: w, Height: h}, ScaleFactor: 1, Primary: true}
 	cap := winapi.MonitorCapture{

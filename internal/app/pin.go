@@ -116,18 +116,41 @@ func (a *App) OpenPinWithPNG(img *image.RGBA, pngBytes []byte, x, y int, scaleFa
 	pw.startQRScanAsync()
 }
 
+func (p *PinWindow) window() *mygo.Window {
+	p.qrMu.Lock()
+	w := p.win
+	p.qrMu.Unlock()
+	return w
+}
+
+func (p *PinWindow) setWindow(w *mygo.Window) {
+	p.qrMu.Lock()
+	p.win = w
+	p.qrMu.Unlock()
+}
+
+func (p *PinWindow) isClickThrough() bool {
+	if p.app == nil {
+		return p.clickThrough
+	}
+	p.app.mu.Lock()
+	v := p.clickThrough
+	p.app.mu.Unlock()
+	return v
+}
+
 func (p *PinWindow) releaseResources() {
 	p.qrMu.Lock()
 	p.qrGen++
 	p.qrFound = false
 	p.qrResult = qr.Result{}
+	p.win = nil
 	p.qrMu.Unlock()
 
 	p.liveOCR.Reset()
 	p.ocrImg = nil
 	p.pngBytes = nil
 	p.bmp = nil
-	p.win = nil
 }
 
 func (p *PinWindow) startQRScanAsync() {
@@ -350,19 +373,27 @@ func (p *PinWindow) saveImage() {
 }
 
 func (p *PinWindow) setClickThrough(on bool) {
-	p.clickThrough = on
-	if p.win != nil {
-		p.win.SetIgnoreMouseEvents(on)
+	if p.app != nil {
+		p.app.mu.Lock()
+		p.clickThrough = on
+		p.app.mu.Unlock()
+	} else {
+		p.clickThrough = on
+	}
+	if w := p.window(); w != nil {
+		w.SetIgnoreMouseEvents(on)
 		if on && p.opacity > 0.92 {
 			p.opacity = 0.78
-			p.win.SetOpacity(p.opacity)
+			w.SetOpacity(p.opacity)
 		}
 	}
-	p.app.refreshTrayMenu()
-	if on {
-		p.app.NotifyToast("贴图已开启鼠标穿透（可在托盘菜单中恢复）")
-	} else {
-		p.flashHUD("已恢复贴图交互")
+	if p.app != nil {
+		p.app.refreshTrayMenu()
+		if on {
+			p.app.NotifyToast("贴图已开启鼠标穿透（可在托盘菜单中恢复）")
+		} else {
+			p.flashHUD("已恢复贴图交互")
+		}
 	}
 }
 
@@ -447,7 +478,7 @@ func (p *PinWindow) popupContextMenu() {
 		return
 	}
 	clickThroughLabel := "开启鼠标穿透"
-	if p.clickThrough {
+	if p.isClickThrough() {
 		clickThroughLabel = "关闭鼠标穿透"
 	}
 	collapseLabel := "折叠为胶囊"
@@ -462,13 +493,13 @@ func (p *PinWindow) popupContextMenu() {
 		items = append(items,
 			trayItem("复制 HEX ("+hexStr+")", "Ctrl+C", func() { p.copyTextValue(hexStr) }),
 			trayItem(collapseLabel, "H", p.toggleCollapse),
-			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.clickThrough) }),
+			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.isClickThrough()) }),
 		)
 	case pinKindText:
 		items = append(items,
 			trayItem("复制全部文本", "Ctrl+C", func() { p.copyTextValue(p.noteText) }),
 			trayItem(collapseLabel, "H", p.toggleCollapse),
-			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.clickThrough) }),
+			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.isClickThrough()) }),
 			trayItem("重置字号与透明度", "0", p.resetTransform),
 		)
 	default:
@@ -493,7 +524,7 @@ func (p *PinWindow) popupContextMenu() {
 			trayItem("向右旋转 90°", "", func() { p.transformImage(rotateRGBA90CW, "已旋转 90°") }),
 			trayItem("水平翻转", "", func() { p.transformImage(flipRGBAHorizontal, "已水平翻转") }),
 			trayItem(collapseLabel, "H", p.toggleCollapse),
-			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.clickThrough) }),
+			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.isClickThrough()) }),
 			trayItem("重置 100%", "0", p.resetTransform),
 		)
 	}
@@ -591,14 +622,20 @@ func (a *App) snapshotPins() []*PinWindow {
 
 // SetAllPinsVisible shows or hides every open pin window without destroying it.
 func (a *App) SetAllPinsVisible(visible bool) {
-	for _, p := range a.snapshotPins() {
+	a.mu.Lock()
+	wins := make([]*mygo.Window, 0, len(a.pins))
+	for _, p := range a.pins {
 		p.hidden = !visible
-		if p.win != nil {
-			if visible {
-				p.win.ShowInactive()
-			} else {
-				p.win.Hide()
-			}
+		if w := p.window(); w != nil {
+			wins = append(wins, w)
+		}
+	}
+	a.mu.Unlock()
+	for _, w := range wins {
+		if visible {
+			w.ShowInactive()
+		} else {
+			w.Hide()
 		}
 	}
 	a.refreshTrayMenu()
@@ -606,13 +643,19 @@ func (a *App) SetAllPinsVisible(visible bool) {
 
 // RestoreAllPinsClickThrough re-enables mouse interaction on every click-through pin.
 func (a *App) RestoreAllPinsClickThrough() {
-	for _, p := range a.snapshotPins() {
+	a.mu.Lock()
+	wins := make([]*mygo.Window, 0, len(a.pins))
+	for _, p := range a.pins {
 		if p.clickThrough {
 			p.clickThrough = false
-			if p.win != nil {
-				p.win.SetIgnoreMouseEvents(false)
+			if w := p.window(); w != nil {
+				wins = append(wins, w)
 			}
 		}
+	}
+	a.mu.Unlock()
+	for _, w := range wins {
+		w.SetIgnoreMouseEvents(false)
 	}
 	a.refreshTrayMenu()
 	a.NotifyToast("已恢复全部贴图交互")
@@ -620,10 +663,16 @@ func (a *App) RestoreAllPinsClickThrough() {
 
 // CloseAllPins closes all open desktop pin windows.
 func (a *App) CloseAllPins() {
-	for _, p := range a.snapshotPins() {
-		if p.win != nil {
-			p.win.Close()
+	a.mu.Lock()
+	wins := make([]*mygo.Window, 0, len(a.pins))
+	for _, p := range a.pins {
+		if w := p.window(); w != nil {
+			wins = append(wins, w)
 		}
+	}
+	a.mu.Unlock()
+	for _, w := range wins {
+		w.Close()
 	}
 }
 

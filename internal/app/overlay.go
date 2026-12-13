@@ -35,6 +35,12 @@ type overlaySession struct {
 	hoverPane   *overlayPane
 	prober      *winapi.ElementProber
 
+	// Pre-selection preferences shared across all monitor panes.
+	snapEnabled bool
+	snapPolicy  snapPolicy
+	rulerMode   bool
+	colorFmt    int
+
 	elemMu         sync.Mutex
 	elemShallow    map[uintptr][]winapi.SnapRect
 	elemShallowGo  map[uintptr]bool
@@ -46,6 +52,14 @@ type overlaySession struct {
 
 	closedMu sync.Mutex
 	closed   bool
+}
+
+func newOverlaySession(a *App, mode overlayCaptureMode) *overlaySession {
+	return &overlaySession{
+		app:         a,
+		captureMode: mode,
+		snapEnabled: true,
+	}
 }
 
 type dragMode int
@@ -87,8 +101,6 @@ type overlayPane struct {
 	mouseX, mouseY float32
 	mouseInside    bool
 	seededHover    bool
-	snapEnabled    bool
-	rulerMode      bool
 
 	hasSelection   bool
 	selX0, selY0   float32
@@ -100,14 +112,13 @@ type overlayPane struct {
 	origX1, origY1 float32
 	hoveredWinIdx  int
 
-	// Element-level snap hierarchy state (default: calm window-level snap)
-	snapPolicy      snapPolicy
-	snapStack       []localSnapTarget
-	snapLevel       int
-	snapPinned      bool
-	snapPinnedRect  ui.Rect
-	snapWantInner   bool
-	lastElemVer     uint64
+	// Per-pane derived snap hierarchy cache (policy & toggle live on overlaySession)
+	snapStack      []localSnapTarget
+	snapLevel      int
+	snapPinned     bool
+	snapPinnedRect ui.Rect
+	snapWantInner  bool
+	lastElemVer    uint64
 
 	// Clean rounded window capture state (configured via Settings or cycled via corner chip / W)
 	cleanWindow       bool
@@ -135,8 +146,6 @@ type overlayPane struct {
 	lastMeasurePxX int
 	lastMeasurePxY int
 
-	// Color picker format cycled via Shift before selection (0=HEX, 1=RGB, 2=HSL)
-	colorFmt      int
 	rootHandle    ui.Handle
 	surfaceHandle ui.Handle
 	hadSnapTarget bool
@@ -388,36 +397,82 @@ func (s *overlaySession) clearOtherSelections(keep *overlayPane) bool {
 	return cleared
 }
 
-// syncPreSelectionPrefs propagates pre-selection toggles (snap, ruler, color
-// format) across all monitor panes so cross-monitor movement feels seamless.
-func (s *overlaySession) syncPreSelectionPrefs(from *overlayPane) {
-	if s == nil || from == nil {
+func (s *overlaySession) invalidateOtherHoverPane(from *overlayPane) {
+	if s != nil && s.hoverPane != nil && s.hoverPane != from {
+		s.hoverPane.invalidateWin()
+	}
+}
+
+func (s *overlaySession) toggleSnap(from *overlayPane, viewW, viewH float32) {
+	if s == nil {
 		return
 	}
-	for _, op := range s.panes {
-		if op == from {
-			continue
+	s.snapEnabled = !s.snapEnabled
+	if !s.snapEnabled {
+		for _, op := range s.panes {
+			op.clearSnapCache()
 		}
-		op.snapEnabled = from.snapEnabled
-		op.snapPolicy = from.snapPolicy
-		if !op.snapEnabled {
-			op.hoveredWinIdx = -1
-			op.snapStack = nil
-			op.snapLevel = 0
-			op.snapPinned = false
-			op.snapWantInner = false
-			op.hadSnapTarget = false
-		}
-		if op.rulerMode != from.rulerMode {
-			op.rulerMode = from.rulerMode
-			op.lastMeasurePxX = -1
-			op.lastMeasure = winapi.MeasureResult{}
-		}
-		op.colorFmt = from.colorFmt
-		if op == s.hoverPane {
-			op.invalidateWin()
-		}
+	} else if from != nil && from.mouseInside {
+		from.refreshSnapStack(from.mouseX, from.mouseY, viewW, viewH)
 	}
+	s.invalidateOtherHoverPane(from)
+}
+
+func (s *overlaySession) toggleRulerMode(from *overlayPane) {
+	if s == nil {
+		return
+	}
+	s.rulerMode = !s.rulerMode
+	for _, op := range s.panes {
+		op.lastMeasurePxX = -1
+		op.lastMeasure = winapi.MeasureResult{}
+	}
+	s.invalidateOtherHoverPane(from)
+}
+
+func (s *overlaySession) cycleColorFmt(from *overlayPane) {
+	if s == nil {
+		return
+	}
+	s.colorFmt = (s.colorFmt + 1) % 3
+	s.invalidateOtherHoverPane(from)
+}
+
+func (p *overlayPane) isSnapEnabled() bool {
+	return p.session != nil && p.session.snapEnabled
+}
+
+func (p *overlayPane) currentSnapPolicy() snapPolicy {
+	if p.session == nil {
+		return snapPolicyWindow
+	}
+	return p.session.snapPolicy
+}
+
+func (p *overlayPane) setSnapPolicy(pol snapPolicy) {
+	if p.session != nil {
+		p.session.snapPolicy = pol
+	}
+}
+
+func (p *overlayPane) isRulerMode() bool {
+	return p.session != nil && p.session.rulerMode
+}
+
+func (p *overlayPane) currentColorFmt() int {
+	if p.session == nil {
+		return ColorFormatHEX
+	}
+	return p.session.colorFmt
+}
+
+func (p *overlayPane) clearSnapCache() {
+	p.hoveredWinIdx = -1
+	p.snapStack = nil
+	p.snapLevel = 0
+	p.snapPinned = false
+	p.snapWantInner = false
+	p.hadSnapTarget = false
 }
 
 func (p *overlayPane) invalidateWin() {
@@ -480,7 +535,7 @@ func (p *overlayPane) seedInitialCursor(localX, localY, viewW, viewH float32) {
 	p.mouseInside = true
 	p.seededHover = true
 	p.lastViewW, p.lastViewH = viewW, viewH
-	if p.snapEnabled {
+	if p.isSnapEnabled() {
 		p.refreshSnapStack(p.mouseX, p.mouseY, viewW, viewH)
 	}
 }
@@ -649,10 +704,7 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 			return
 		}
 
-		session := &overlaySession{
-			app:         a,
-			captureMode: mode,
-		}
+		session := newOverlaySession(a, mode)
 		a.mu.Lock()
 		a.activeOverlay = session
 		a.mu.Unlock()
@@ -934,6 +986,9 @@ func matchDisplaysToCaptures(displays []mygo.Display, captures []winapi.MonitorC
 }
 
 func newOverlayPane(session *overlaySession, d mygo.Display, cap winapi.MonitorCapture, wins []winapi.WindowInfo) *overlayPane {
+	if session == nil {
+		session = newOverlaySession(nil, captureModeArea)
+	}
 	scaleX := float32(cap.Monitor.Bounds.Dx()) / max(float32(1), float32(d.Bounds.Width))
 	scaleY := float32(cap.Monitor.Bounds.Dy()) / max(float32(1), float32(d.Bounds.Height))
 
@@ -972,7 +1027,6 @@ func newOverlayPane(session *overlaySession, d mygo.Display, cap winapi.MonitorC
 		lastLoupeSX:    -1,
 		lastLoupeSY:    -1,
 		localWins:      local,
-		snapEnabled:    true,
 		hoveredWinIdx:  -1,
 		lastMeasurePxX: -1,
 		lastMeasurePxY: -1,

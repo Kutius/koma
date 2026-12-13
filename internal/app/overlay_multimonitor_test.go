@@ -64,9 +64,7 @@ func makeDualMonitorTestSession(t *testing.T) (*overlaySession, *overlayPane, *o
 		Image:   makeSolidTestImage(1200, 800, color.RGBA{R: 215, G: 230, B: 220, A: 255}),
 	}
 
-	sess := &overlaySession{
-		app: a,
-	}
+	sess := newOverlaySession(a, captureModeArea)
 	pLeft := newOverlayPane(sess, leftDisp, leftCap, spanningWins)
 	pRight := newOverlayPane(sess, rightDisp, rightCap, spanningWins)
 	sess.panes = []*overlayPane{pLeft, pRight}
@@ -178,23 +176,29 @@ func TestMultiMonitorOverlaySingleActiveHoverAndSelection(t *testing.T) {
 }
 
 func TestMultiMonitorOverlayPreSelectionPrefsSync(t *testing.T) {
-	_, pLeft, pRight, tLeft, tRight := makeDualMonitorTestSession(t)
+	sess, pLeft, pRight, tLeft, tRight := makeDualMonitorTestSession(t)
 
 	tLeft.Move(500, 200)
 	tLeft.Key(0, ui.KeySpace)
-	if pLeft.snapEnabled || pRight.snapEnabled {
-		t.Fatalf("expected Space to disable snap on all monitors, got left=%v right=%v", pLeft.snapEnabled, pRight.snapEnabled)
+	if sess.snapEnabled || pLeft.isSnapEnabled() || pRight.isSnapEnabled() {
+		t.Fatalf("expected Space to disable snap on all monitors, got sess=%v left=%v right=%v",
+			sess.snapEnabled, pLeft.isSnapEnabled(), pRight.isSnapEnabled())
+	}
+	if pLeft.hoveredWinIdx != -1 || pRight.hoveredWinIdx != -1 || len(pLeft.snapStack) != 0 || len(pRight.snapStack) != 0 {
+		t.Fatalf("expected Space disabling snap to clear derived snap caches across panes")
 	}
 
 	tLeft.Key(0, ui.KeyTab)
-	if pLeft.colorFmt != 1 || pRight.colorFmt != 1 {
-		t.Fatalf("expected Tab to sync colorFmt=1 across monitors, got left=%d right=%d", pLeft.colorFmt, pRight.colorFmt)
+	if sess.colorFmt != 1 || pLeft.currentColorFmt() != 1 || pRight.currentColorFmt() != 1 {
+		t.Fatalf("expected Tab to share colorFmt=1 across monitors, got sess=%d left=%d right=%d",
+			sess.colorFmt, pLeft.currentColorFmt(), pRight.currentColorFmt())
 	}
 
 	tRight.Move(200, 180)
 	tRight.Key(0, ui.KeyM)
-	if !pLeft.rulerMode || !pRight.rulerMode {
-		t.Fatalf("expected M to sync rulerMode across monitors, got left=%v right=%v", pLeft.rulerMode, pRight.rulerMode)
+	if !sess.rulerMode || !pLeft.isRulerMode() || !pRight.isRulerMode() {
+		t.Fatalf("expected M to share rulerMode across monitors, got sess=%v left=%v right=%v",
+			sess.rulerMode, pLeft.isRulerMode(), pRight.isRulerMode())
 	}
 }
 

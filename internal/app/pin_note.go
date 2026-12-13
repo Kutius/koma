@@ -122,7 +122,7 @@ func (a *App) registerPinWindow(pw *PinWindow, title string, x, y, w, h int) {
 		CornerRadius: 12,
 		Content:      ui.View(pw.view),
 	})
-	pw.win = win
+	pw.setWindow(win)
 
 	a.mu.Lock()
 	a.pins = append(a.pins, pw)
@@ -132,8 +132,8 @@ func (a *App) registerPinWindow(pw *PinWindow, title string, x, y, w, h int) {
 	win.OnBlur(func() {
 		if pw.pendingEscClose {
 			pw.pendingEscClose = false
-			if pw.win != nil {
-				pw.win.Close()
+			if w := pw.window(); w != nil {
+				w.Close()
 			}
 		}
 	})

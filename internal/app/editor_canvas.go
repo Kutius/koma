@@ -352,7 +352,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			}
 
 			if e.cropDrag {
-				e.updateCropDrag(clamp32(ix, 0, bw), clamp32(iy, 0, bh), bw, bh, ev.Mods&ui.Shift != 0)
+				e.updateCropDrag(clamp32(ix, 0, bw), clamp32(iy, 0, bh), bw, bh, ev.Mods&ui.Shift != 0, ev.Mods&ui.Alt != 0)
 				return true
 			}
 
@@ -551,78 +551,14 @@ func (e *EditorState) hitCropHandle(ix, iy, tol float32) dragMode {
 	if !e.hasCrop {
 		return dragNone
 	}
-	x0, y0, x1, y1 := normRectF(e.cropX0, e.cropY0, e.cropX1, e.cropY1)
-	cx, cy := (x0+x1)*0.5, (y0+y1)*0.5
-	near := func(ax, ay float32) bool {
-		return math.Abs(float64(ix-ax)) <= float64(tol) && math.Abs(float64(iy-ay)) <= float64(tol)
-	}
-	switch {
-	case near(x0, y0):
-		return dragResizeNW
-	case near(x1, y0):
-		return dragResizeNE
-	case near(x0, y1):
-		return dragResizeSW
-	case near(x1, y1):
-		return dragResizeSE
-	case near(cx, y0):
-		return dragResizeN
-	case near(cx, y1):
-		return dragResizeS
-	case near(x0, cy):
-		return dragResizeW
-	case near(x1, cy):
-		return dragResizeE
-	case ix >= x0 && ix <= x1 && iy >= y0 && iy <= y1:
-		return dragMove
-	default:
-		return dragNone
-	}
+	return hitRect8Handle(e.cropX0, e.cropY0, e.cropX1, e.cropY1, ix, iy, tol)
 }
 
-func (e *EditorState) updateCropDrag(ix, iy, bw, bh float32, shift bool) {
-	switch e.cropDragMode {
-	case dragCreate:
-		nx, ny := ix, iy
-		if shift {
-			dx, dy := nx-e.cropDragStartX, ny-e.cropDragStartY
-			side := float32(math.Max(math.Abs(float64(dx)), math.Abs(float64(dy))))
-			if dx < 0 {
-				nx = clamp32(e.cropDragStartX-side, 0, bw)
-			} else {
-				nx = clamp32(e.cropDragStartX+side, 0, bw)
-			}
-			if dy < 0 {
-				ny = clamp32(e.cropDragStartY-side, 0, bh)
-			} else {
-				ny = clamp32(e.cropDragStartY+side, 0, bh)
-			}
-		}
-		e.cropX0, e.cropY0 = e.cropDragStartX, e.cropDragStartY
-		e.cropX1, e.cropY1 = nx, ny
-
-	case dragMove:
-		dx, dy := ix-e.cropDragStartX, iy-e.cropDragStartY
-		w, h := e.cropOrigX1-e.cropOrigX0, e.cropOrigY1-e.cropOrigY0
-		nx0 := clamp32(e.cropOrigX0+dx, 0, max(0, bw-w))
-		ny0 := clamp32(e.cropOrigY0+dy, 0, max(0, bh-h))
-		e.cropX0, e.cropY0, e.cropX1, e.cropY1 = nx0, ny0, nx0+w, ny0+h
-
-	case dragResizeNW:
-		e.cropX0, e.cropY0 = ix, iy
-	case dragResizeNE:
-		e.cropX1, e.cropY0 = ix, iy
-	case dragResizeSW:
-		e.cropX0, e.cropY1 = ix, iy
-	case dragResizeSE:
-		e.cropX1, e.cropY1 = ix, iy
-	case dragResizeN:
-		e.cropY0 = iy
-	case dragResizeS:
-		e.cropY1 = iy
-	case dragResizeW:
-		e.cropX0 = ix
-	case dragResizeE:
-		e.cropX1 = ix
-	}
+func (e *EditorState) updateCropDrag(ix, iy, bw, bh float32, shift, alt bool) {
+	e.cropX0, e.cropY0, e.cropX1, e.cropY1 = applyRect8Drag(
+		e.cropDragMode,
+		e.cropOrigX0, e.cropOrigY0, e.cropOrigX1, e.cropOrigY1,
+		e.cropDragStartX, e.cropDragStartY, ix, iy,
+		bw, bh, shift, alt,
+	)
 }

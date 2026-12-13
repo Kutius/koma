@@ -262,7 +262,7 @@ func (p *overlayPane) buildFullSnapStack(lw localWinRect, mx, my, viewW, viewH f
 //   - snapPolicyWindow: stays on top-level windows (0 UIA calls, 0 allocations when window unchanged)
 //   - snapPolicyElement: probes UIA on demand; holds a pinned container steady while cursor stays inside it
 func (p *overlayPane) refreshSnapStack(mx, my, viewW, viewH float32) {
-	if !p.snapEnabled || !p.mouseInside {
+	if !p.isSnapEnabled() || !p.mouseInside {
 		p.hoveredWinIdx = -1
 		p.snapStack = nil
 		p.snapLevel = 0
@@ -302,7 +302,7 @@ func (p *overlayPane) refreshSnapStack(mx, my, viewW, viewH float32) {
 	lw := p.localWins[winIdx]
 
 	// 1. Default Window mode: zero UIA probing, zero per-move allocations when staying on the same window!
-	if p.snapPolicy == snapPolicyWindow {
+	if p.currentSnapPolicy() == snapPolicyWindow {
 		if winIdx == prevWinIdx && len(p.snapStack) == 1 && p.snapStack[0].isWindow {
 			return
 		}
@@ -385,7 +385,7 @@ func findMatchingSnapRect(stack []localSnapTarget, r ui.Rect) int {
 //   - delta > 0 (Shift+Tab / Wheel Up): expand outward (child -> parent -> window;
 //     stops cleanly at the top-level window)
 func (p *overlayPane) stepSnapHierarchy(delta int, wrap bool, viewW, viewH float32) bool {
-	if p.hasSelection || !p.snapEnabled || !p.mouseInside {
+	if p.hasSelection || !p.isSnapEnabled() || !p.mouseInside {
 		return false
 	}
 
@@ -398,7 +398,7 @@ func (p *overlayPane) stepSnapHierarchy(delta int, wrap bool, viewW, viewH float
 
 	// When already on the full window and stepping outward (Shift+Tab / Wheel Up),
 	// never expand past the window.
-	if delta > 0 && p.snapPolicy == snapPolicyWindow {
+	if delta > 0 && p.currentSnapPolicy() == snapPolicyWindow {
 		return true
 	}
 
@@ -421,7 +421,7 @@ func (p *overlayPane) stepSnapHierarchy(delta int, wrap bool, viewW, viewH float
 	winLevel := findWindowLevel(stack)
 
 	curIdx := p.snapLevel
-	if p.snapPolicy == snapPolicyWindow {
+	if p.currentSnapPolicy() == snapPolicyWindow {
 		curIdx = winLevel
 	} else if curIdx < 0 {
 		curIdx = 0
@@ -431,8 +431,8 @@ func (p *overlayPane) stepSnapHierarchy(delta int, wrap bool, viewW, viewH float
 
 	// If user explicitly drilled inward from Window but async UIA elements haven't
 	// arrived yet (winLevel == 0), switch to Element policy so results auto-snap on arrival.
-	if delta < 0 && p.snapPolicy == snapPolicyWindow && winLevel == 0 {
-		p.snapPolicy = snapPolicyElement
+	if delta < 0 && p.currentSnapPolicy() == snapPolicyWindow && winLevel == 0 {
+		p.setSnapPolicy(snapPolicyElement)
 		p.snapWantInner = true
 		p.snapPinned = false
 		p.snapLevel = 0
@@ -461,10 +461,10 @@ func (p *overlayPane) stepSnapHierarchy(delta int, wrap bool, viewW, viewH float
 	p.snapWantInner = false
 	chosen := stack[next]
 	if chosen.isWindow {
-		p.snapPolicy = snapPolicyWindow
+		p.setSnapPolicy(snapPolicyWindow)
 		p.snapPinned = false
 	} else {
-		p.snapPolicy = snapPolicyElement
+		p.setSnapPolicy(snapPolicyElement)
 		p.snapPinned = true
 		p.snapPinnedRect = chosen.rect()
 	}
@@ -472,7 +472,7 @@ func (p *overlayPane) stepSnapHierarchy(delta int, wrap bool, viewW, viewH float
 }
 
 func (p *overlayPane) activeSnapTarget() (localSnapTarget, bool) {
-	if !p.snapEnabled || !p.mouseInside {
+	if !p.isSnapEnabled() || !p.mouseInside {
 		return localSnapTarget{}, false
 	}
 	if len(p.snapStack) > 0 {

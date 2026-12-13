@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"runtime"
+	"sync"
 	"testing"
 	"weak"
 
@@ -353,5 +354,89 @@ func TestClipboardWriteHooksUniformRouting(t *testing.T) {
 	ov.pane.copyQRResult()
 	if copiedText != "https://koma.app/qr" {
 		t.Fatalf("expected overlayPane.copyQRResult to route through app.clipboardWriteHook, got %q", copiedText)
+	}
+}
+
+func TestPinVisibilityAndClickThroughStateTransitions(t *testing.T) {
+	a := New()
+	a.skipPinNativeWindowForTest = true
+
+	if a.AllPinsHidden() {
+		t.Fatalf("AllPinsHidden() should be false when no pins are open")
+	}
+	if a.HasClickThroughPins() {
+		t.Fatalf("HasClickThroughPins() should be false when no pins are open")
+	}
+
+	p1 := a.OpenColorPin(ui.RGB(0x1E, 0x62, 0xF0))
+	p2 := a.OpenTextPin("concurrency check")
+	if p1 == nil || p2 == nil {
+		t.Fatalf("expected two pins created")
+	}
+	if !a.HasPins() || a.AllPinsHidden() || a.HasClickThroughPins() {
+		t.Fatalf("unexpected initial pin state: hasPins=%v allHidden=%v clickThrough=%v",
+			a.HasPins(), a.AllPinsHidden(), a.HasClickThroughPins())
+	}
+
+	// Hide and restore all pins
+	a.SetAllPinsVisible(false)
+	if !a.AllPinsHidden() {
+		t.Fatalf("expected AllPinsHidden() == true after SetAllPinsVisible(false)")
+	}
+	a.SetAllPinsVisible(true)
+	if a.AllPinsHidden() {
+		t.Fatalf("expected AllPinsHidden() == false after SetAllPinsVisible(true)")
+	}
+
+	// Toggle single pin click-through and restore all
+	p1.setClickThrough(true)
+	if !p1.isClickThrough() || p2.isClickThrough() || !a.HasClickThroughPins() {
+		t.Fatalf("expected only p1 click-through: p1=%v p2=%v any=%v",
+			p1.isClickThrough(), p2.isClickThrough(), a.HasClickThroughPins())
+	}
+	a.RestoreAllPinsClickThrough()
+	if p1.isClickThrough() || a.HasClickThroughPins() {
+		t.Fatalf("expected RestoreAllPinsClickThrough to clear click-through state")
+	}
+
+	// Concurrent reads and state transitions must stay synchronized without deadlock
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 60; i++ {
+				switch (id + i) % 4 {
+				case 0:
+					a.SetAllPinsVisible(i%2 == 0)
+					_ = a.AllPinsHidden()
+				case 1:
+					p1.setClickThrough(i%2 == 0)
+					_ = a.HasClickThroughPins()
+				case 2:
+					a.RestoreAllPinsClickThrough()
+					_ = p2.isClickThrough()
+				case 3:
+					_ = a.HasPins()
+					_ = a.AllPinsHidden()
+					_ = a.HasClickThroughPins()
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	// Final deterministic state check after concurrent stress
+	a.SetAllPinsVisible(false)
+	if !a.AllPinsHidden() {
+		t.Fatalf("expected AllPinsHidden() == true after final hide")
+	}
+	p2.setClickThrough(true)
+	if !a.HasClickThroughPins() {
+		t.Fatalf("expected HasClickThroughPins() == true after final setClickThrough(true)")
+	}
+	a.RestoreAllPinsClickThrough()
+	if a.HasClickThroughPins() {
+		t.Fatalf("expected HasClickThroughPins() == false after final restore")
 	}
 }

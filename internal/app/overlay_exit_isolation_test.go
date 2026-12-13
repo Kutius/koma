@@ -31,7 +31,7 @@ func makePreSelectionOverlayTester(t *testing.T) (*App, *overlaySession, *overla
 		ScaleFactor: 1,
 		Primary:     true,
 	}
-	sess := &overlaySession{app: a}
+	sess := newOverlaySession(a, captureModeArea)
 	pane := newOverlayPane(sess, disp, winapi.MonitorCapture{Monitor: mon, Image: img}, nil)
 	sess.panes = []*overlayPane{pane}
 	sess.hoverPane = pane

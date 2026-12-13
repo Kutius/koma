@@ -525,7 +525,7 @@ func (p *overlayPane) drawGlassworkLoupe(pt *ui.Painter, r ui.Rect) {
 	pt.Stroke(dstGrid, borderCol, gridR, 1)
 
 	cr, cg, cb, _ := winapi.ColorAt(p.capture.Image, px, py)
-	colStr := FormatPickedColor(cr, cg, cb, p.colorFmt)
+	colStr := FormatPickedColor(cr, cg, cb, p.currentColorFmt())
 
 	// Row 1: Rounded-square swatch + pure color value (zero coordinates, zero format label)
 	colSize := float32(11.5)
