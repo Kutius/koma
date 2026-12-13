@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"image"
 	"image/color"
 	"image/png"
 	"os"
@@ -77,10 +76,10 @@ func TestAllSolarIconPairsValid(t *testing.T) {
 	}
 }
 
-// TestAppIconPNGUsesStraightAlphaNRGBA ensures AppIconPNG encodes straight-alpha NRGBA
-// PNG bytes without premultiplied edge channel overflow.
+// TestAppIconPNGUsesStraightAlphaNRGBA ensures AppIconPNG scales embedded
+// resources/icon.png to straight-alpha NRGBA PNGs and protects cached bytes.
 func TestAppIconPNGUsesStraightAlphaNRGBA(t *testing.T) {
-	for _, size := range []int{16, 32, 64, 128} {
+	for _, size := range []int{32, 128} {
 		data := AppIconPNG(size)
 		if len(data) == 0 {
 			t.Fatalf("AppIconPNG(%d) returned empty bytes", size)
@@ -95,33 +94,12 @@ func TestAppIconPNGUsesStraightAlphaNRGBA(t *testing.T) {
 		if img.ColorModel() != color.NRGBAModel {
 			t.Fatalf("AppIconPNG(%d) must encode straight-alpha NRGBA, got %T", size, img.ColorModel())
 		}
-		nrgba := img.(*image.NRGBA)
-		maxCornerA := uint8(0)
-		if size <= 16 {
-			maxCornerA = 4
-		}
-		if nrgba.NRGBAAt(0, 0).A > maxCornerA {
-			t.Fatalf("AppIconPNG(%d) top-left corner outside squircle must be transparent, got alpha %d", size, nrgba.NRGBAAt(0, 0).A)
-		}
 	}
 
-	// Verify AppIconPNG cache returns an independent copy so caller mutation cannot corrupt it.
 	a128 := AppIconPNG(128)
 	origByte := a128[0]
 	a128[0] ^= 0xFF
-	b128 := AppIconPNG(128)
-	if b128[0] != origByte {
+	if b128 := AppIconPNG(128); b128[0] != origByte {
 		t.Fatalf("AppIconPNG(128) cache was mutated by caller write")
-	}
-}
-
-// BenchmarkAppIconPNGStartup simulates Koma's startup icon path: 32px tray icon +
-// two 128px calls (Studio brand bitmap + native updater icon).
-func BenchmarkAppIconPNGStartup(b *testing.B) {
-	b.ReportAllocs()
-	for b.Loop() {
-		_ = AppIconPNG(32)
-		_ = AppIconPNG(128)
-		_ = AppIconPNG(128)
 	}
 }

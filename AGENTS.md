@@ -9,9 +9,8 @@ Native Windows screenshot and annotation app (Go + MyGo Direct3D 11, `CGO_ENABLE
 $env:CGO_ENABLED="0"; go test -count=1 ./...
 go tool mygo vet ./...
 
-# Visual QA PNG previews / regenerate resources/icon.png
+# Visual QA PNG previews
 $env:KOMA_PREVIEW_DIR = ".\scratch\previews"; go test -count=1 -run TestKomaGlassworkAndToolbarClicks ./internal/app
-$env:KOMA_GEN_ICON = "1"; go test -count=1 -run TestGenerateAppIcon .
 
 # Build Koma.exe + installer (stop resident tray instance first or Koma.exe is locked)
 Get-Process -Name Koma -ErrorAction SilentlyContinue | Stop-Process -Force
