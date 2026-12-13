@@ -236,12 +236,6 @@ func slidingLensBox(c *ui.Context, scope string, radius float32) ui.Element {
 		})
 }
 
-func SlidingLens(c *ui.Context, scope string, radius float32, accent ui.Color) {
-	surf := Tinted(accent)
-	surf.Shadow = false
-	slidingLensBox(c, scope, radius).Material(surf)
-}
-
 func SlidingSoftLens(c *ui.Context, scope string, radius float32, fill ui.Color) {
 	SlidingAccentLens(c, scope, radius, fill, ui.Color{})
 }

@@ -74,9 +74,7 @@ func makeRedactAnnotation(
 	style canvas.MosaicStyle,
 	blockSize, id int,
 ) (canvas.Annotation, bool) {
-	if kind != canvas.ToolBlur {
-		kind = canvas.ToolPixelate
-	}
+	kind = canvas.ToolPixelate
 	rc = image.Rect(rc.Min.X-padX, rc.Min.Y-padY, rc.Max.X+padX, rc.Max.Y+padY).Intersect(clipBounds)
 	if rc.Dx() < 4 || rc.Dy() < 4 {
 		return canvas.Annotation{}, false
@@ -151,7 +149,7 @@ func hitRedactionAnnotation(anns []canvas.Annotation, px, py float32) int {
 	const tol float32 = 2.0
 	for i := len(anns) - 1; i >= 0; i-- {
 		a := anns[i]
-		if a.Kind != canvas.ToolPixelate && a.Kind != canvas.ToolBlur {
+		if a.Kind != canvas.ToolPixelate {
 			continue
 		}
 		minX, minY, maxX, maxY := a.Bounds()

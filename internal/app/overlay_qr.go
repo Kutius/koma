@@ -16,10 +16,9 @@ import (
 )
 
 type pendingQROutcome struct {
-	gen  uint64
-	rect image.Rectangle
-	res  qr.Result
-	ok   bool
+	gen uint64
+	res qr.Result
+	ok  bool
 }
 
 func (p *overlayPane) resetQRState() {
@@ -108,10 +107,9 @@ func (p *overlayPane) syncQRScan(viewW, viewH float32) {
 		p.qrMu.Lock()
 		if p.qrGen == gen && ctx.Err() == nil {
 			p.qrPending = &pendingQROutcome{
-				gen:  gen,
-				rect: selPx,
-				res:  res,
-				ok:   ok,
+				gen: gen,
+				res: res,
+				ok:  ok,
 			}
 		}
 		p.qrMu.Unlock()

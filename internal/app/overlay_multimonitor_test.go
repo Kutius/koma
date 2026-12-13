@@ -75,8 +75,7 @@ func makeDualMonitorTestSession(t *testing.T) (*overlaySession, *overlayPane, *o
 	}
 
 	sess := &overlaySession{
-		app:     a,
-		windows: spanningWins,
+		app: a,
 	}
 	pLeft := newOverlayPane(sess, leftDisp, leftCap, spanningWins)
 	pRight := newOverlayPane(sess, rightDisp, rightCap, spanningWins)

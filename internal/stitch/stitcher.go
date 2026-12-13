@@ -25,7 +25,6 @@ type FeedResult struct {
 	Status      FeedStatus
 	ShiftY      int
 	TotalHeight int
-	Confidence  float64
 }
 
 const sigCols = 64
@@ -53,8 +52,8 @@ type Stitcher struct {
 	prevSigs, currSigs               []rowSig
 	xs                               [sigCols]int
 	x0, x1                           int
-	framesAccepted                   int
-	totalShift, lastShiftY           int
+	framesAccepted int
+	lastShiftY     int
 }
 
 // New creates a new Stitcher initialized with firstFrame.
@@ -102,7 +101,7 @@ func (s *Stitcher) Reset(firstFrame *image.RGBA) {
 
 	s.prevSigs, s.currSigs = make([]rowSig, h), make([]rowSig, h)
 	s.computeSigs(s.prevFrame, s.prevSigs)
-	s.framesAccepted, s.totalShift, s.lastShiftY = 1, 0, 0
+	s.framesAccepted, s.lastShiftY = 1, 0
 }
 
 // Release frees all retained pixel buffers so GC can reclaim memory immediately.
@@ -114,9 +113,8 @@ func (s *Stitcher) Release() {
 	s.framesAccepted, s.lastShiftY = 0, 0
 }
 
-func (s *Stitcher) Width() int          { return s.width }
-func (s *Stitcher) TotalHeight() int    { return s.bodyH + s.footerH }
-func (s *Stitcher) FramesAccepted() int { return s.framesAccepted }
+func (s *Stitcher) Width() int       { return s.width }
+func (s *Stitcher) TotalHeight() int { return s.bodyH + s.footerH }
 
 // Feed analyzes currFrame relative to the last accepted frame and stitches newly revealed content.
 func (s *Stitcher) Feed(currFrame *image.RGBA) FeedResult {
@@ -125,7 +123,7 @@ func (s *Stitcher) Feed(currFrame *image.RGBA) FeedResult {
 	}
 	if s.prevFrame == nil {
 		s.Reset(currFrame)
-		return FeedResult{Status: StatusInit, TotalHeight: s.TotalHeight(), Confidence: 1.0}
+		return FeedResult{Status: StatusInit, TotalHeight: s.TotalHeight()}
 	}
 	if b := currFrame.Bounds(); b.Dx() != s.width || b.Dy() != s.frameH {
 		return FeedResult{Status: StatusUnchanged, TotalHeight: s.TotalHeight()}
@@ -148,7 +146,7 @@ func (s *Stitcher) Feed(currFrame *image.RGBA) FeedResult {
 		topY, botY, targetFooterH = s.resolveStickyWindow(col0, col1, activeMinTex)
 	}
 
-	dy, bestErr, secondErr, texRows, ok := s.findDownwardShift(currFrame, topY, botY, col0, col1, matchX0, matchX1, activeMinTex)
+	dy, ok := s.findDownwardShift(currFrame, topY, botY, col0, col1, matchX0, matchX1, activeMinTex)
 	if !ok {
 		if s.detectUpwardScroll(currFrame, topY, botY, col0, col1, matchX0, matchX1, activeMinTex) {
 			return FeedResult{Status: StatusScrolledUp, TotalHeight: s.TotalHeight()}
@@ -209,21 +207,13 @@ func (s *Stitcher) Feed(currFrame *image.RGBA) FeedResult {
 	copyRectBytes(s.prevFrame.Pix, s.prevFrame.Stride, currFrame, 0, s.frameH)
 	s.prevSigs, s.currSigs = s.currSigs, s.prevSigs
 	s.framesAccepted++
-	s.totalShift += dy
 	s.lastShiftY = dy
 
-	conf := 1.0
-	if secondErr > 0 {
-		conf = min(1.0, secondErr/(bestErr+1.0)/3.0)
-	}
-	if texRows == 0 {
-		conf *= 0.5
-	}
 	st := StatusStitched
 	if clampedMax || s.TotalHeight() >= s.maxHeight {
 		st = StatusMaxHeight
 	}
-	return FeedResult{Status: st, ShiftY: dy, TotalHeight: s.TotalHeight(), Confidence: conf}
+	return FeedResult{Status: st, ShiftY: dy, TotalHeight: s.TotalHeight()}
 }
 
 func (s *Stitcher) resolveStickyWindow(col0, col1 int, minTex uint32) (topY, botY, targetFooterH int) {
@@ -522,11 +512,11 @@ func (s *Stitcher) coarseMAD(prevStart, currStart, ov, rowStep, col0, col1 int, 
 	return sum / float64(cnt), true
 }
 
-func (s *Stitcher) findDownwardShift(curr *image.RGBA, topY, botY, col0, col1, matchX0, matchX1 int, minTex uint32) (bestDy int, bestErr, secondErr float64, texRows int, ok bool) {
+func (s *Stitcher) findDownwardShift(curr *image.RGBA, topY, botY, col0, col1, matchX0, matchX1 int, minTex uint32) (bestDy int, ok bool) {
 	scrollH := botY - topY
 	maxShift := scrollH - max(24, scrollH*14/100)
 	if maxShift < 2 {
-		return 0, 255, 255, 0, false
+		return 0, false
 	}
 
 	const maxCands = 8
@@ -579,7 +569,8 @@ func (s *Stitcher) findDownwardShift(curr *image.RGBA, topY, botY, col0, col1, m
 
 	var tested [56]shiftCand
 	nTested := 0
-	bestErr = math.MaxFloat64
+	bestErr := math.MaxFloat64
+	texRows := 0
 	evalFine := func(dy int) {
 		if dy < 1 || dy > maxShift {
 			return
@@ -617,7 +608,7 @@ func (s *Stitcher) findDownwardShift(curr *image.RGBA, topY, botY, col0, col1, m
 		evalFine(dy)
 	}
 	if bestDy <= 0 {
-		return 0, bestErr, 255, 0, false
+		return 0, false
 	}
 
 	// Disambiguate true repetitive-list near-ties (>=8px apart) against immutable minErr.
@@ -632,7 +623,7 @@ func (s *Stitcher) findDownwardShift(curr *image.RGBA, topY, botY, col0, col1, m
 		}
 	}
 
-	secondErr = math.MaxFloat64
+	secondErr := math.MaxFloat64
 	for _, list := range [][]shiftCand{tested[:nTested], cands[:nCands]} {
 		for _, c := range list {
 			if absInt(c.dy-bestDy) >= 8 && c.err < secondErr {
@@ -649,14 +640,14 @@ func (s *Stitcher) findDownwardShift(curr *image.RGBA, topY, botY, col0, col1, m
 
 	if bestErr <= 7.5 {
 		if texRows == 0 && secondErr < 1.5 {
-			return 0, bestErr, secondErr, texRows, false
+			return 0, false
 		}
-		return bestDy, bestErr, secondErr, texRows, true
+		return bestDy, true
 	}
 	if bestErr <= 14.0 && texRows >= 4 && secondErr >= bestErr*1.55+2.5 {
-		return bestDy, bestErr, secondErr, texRows, true
+		return bestDy, true
 	}
-	return 0, bestErr, secondErr, texRows, false
+	return 0, false
 }
 
 func (s *Stitcher) detectUpwardScroll(curr *image.RGBA, topY, botY, col0, col1, matchX0, matchX1 int, minTex uint32) bool {

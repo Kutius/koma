@@ -53,7 +53,6 @@ type annotSession struct {
 	resizingHandle   canvas.HandleKind
 	resizeOrigAnn    canvas.Annotation
 	resizeUndoPushed bool
-	resizeMoved      bool
 
 	textEditing        bool
 	textEditIdx        int
@@ -170,11 +169,8 @@ func (s *annotSession) syncPropsFromAnnotation(ann canvas.Annotation) {
 		s.filled = ann.Filled
 	case canvas.ToolCounter:
 		s.counterSize = canvas.CounterRadius(ann)
-	case canvas.ToolPixelate, canvas.ToolBlur:
+	case canvas.ToolPixelate:
 		s.mosaicStyle = ann.MosaicStyle
-		if ann.Kind == canvas.ToolBlur {
-			s.mosaicStyle = canvas.MosaicBlur
-		}
 		if ann.BlockSize >= 6 {
 			s.blockSize = float64(ann.BlockSize)
 		}
@@ -276,7 +272,6 @@ func (s *annotSession) isResizingAnn() bool {
 func (s *annotSession) resetResizeState() {
 	s.resizingHandle = canvas.HandleNone
 	s.resizeUndoPushed = false
-	s.resizeMoved = false
 }
 
 func (s *annotSession) selectedHandleAt(ix, iy, tol float32) canvas.HandleKind {
@@ -299,7 +294,6 @@ func (s *annotSession) tryStartSelectedHandleDrag(ix, iy, tol float32) bool {
 	s.resizingHandle = kind
 	s.resizeOrigAnn = ann.Clone()
 	s.resizeUndoPushed = false
-	s.resizeMoved = false
 	return true
 }
 
@@ -318,7 +312,6 @@ func (s *annotSession) updateHandleResize(ix, iy float32, shift, alt, dirtyOnMov
 		s.resizeUndoPushed = true
 	}
 	*ann = updated
-	s.resizeMoved = true
 	if dirtyOnMove && isRasterTool(ann.Kind) {
 		s.markDirty()
 	}
@@ -368,7 +361,7 @@ func (s *annotSession) applyBlockSize(bs int, fromSlider bool) {
 	}
 	bs = winapi.ClampInt(bs, 6, maxB)
 	s.blockSize = float64(bs)
-	if ann := s.selectedAnn(); ann != nil && (ann.Kind == canvas.ToolPixelate || ann.Kind == canvas.ToolBlur) && ann.BlockSize != bs {
+	if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolPixelate && ann.BlockSize != bs {
 		s.pushUndoMaybeSlider(ann.ID, fromSlider)
 		ann.BlockSize = bs
 		s.markDirty()
@@ -418,7 +411,7 @@ func (s *annotSession) stepActiveSize(activeTool canvas.Tool, delta int) {
 			}
 		}
 		s.applyCounterSize(steps[winapi.ClampInt(curIdx+delta, 0, len(steps)-1)].Radius)
-	case canvas.ToolPixelate, canvas.ToolBlur:
+	case canvas.ToolPixelate:
 		s.applyBlockSize(int(math.Round(s.blockSize))+delta*2, false)
 	case canvas.ToolLoupe:
 		next := stepLoupeZoom(s.loupeZoom, delta)
@@ -575,7 +568,7 @@ func (s *annotSession) finishMovingAnn(canceled bool) int {
 }
 
 func isRasterTool(t canvas.Tool) bool {
-	return t == canvas.ToolPixelate || t == canvas.ToolBlur || t == canvas.ToolSpotlight || t == canvas.ToolLoupe
+	return t == canvas.ToolPixelate || t == canvas.ToolSpotlight || t == canvas.ToolLoupe
 }
 
 func stepLoupeZoom(cur float32, delta int) float32 {
@@ -686,7 +679,7 @@ func (s *annotSession) finishDraftOrClickRedact(canceled, altLine bool, clipBoun
 		return
 	}
 	minX, minY, maxX, maxY := s.draftAnn.Bounds()
-	isRedact := s.draftAnn.Kind == canvas.ToolPixelate || s.draftAnn.Kind == canvas.ToolBlur
+	isRedact := s.draftAnn.Kind == canvas.ToolPixelate
 	clickTol := float32(3)
 	if isRedact {
 		clickTol = 5
@@ -743,7 +736,7 @@ func (s *annotSession) drawAnnotationsAndRedactHints(
 	if s.drawing {
 		canvas.DrawAnnotationLive(pt, s.draftAnn, ox, oy, scale, false, true)
 	}
-	if !liveOCRActive && !s.drawing && (activeTool == canvas.ToolPixelate || activeTool == canvas.ToolBlur) && hoverValid {
+	if !liveOCRActive && !s.drawing && activeTool == canvas.ToolPixelate && hoverValid {
 		if hoverRemoveIdx >= 0 && hoverRemoveIdx < len(s.annotations) {
 			minX, minY, maxX, maxY := s.annotations[hoverRemoveIdx].Bounds()
 			drawRedactionRemoveHint(pt, ui.Rect{
@@ -985,8 +978,7 @@ func (s *annotSession) renderMosaicControls(c *ui.Context, th subBarTheme, slide
 			if th.chip(c, st.Name(), s.mosaicStyle == st, th.scopePrefix+"-mosaic-style") {
 				onSelectStyle(st)
 				s.mosaicStyle = st
-				if ann := s.selectedAnn(); ann != nil && (ann.Kind == canvas.ToolPixelate || ann.Kind == canvas.ToolBlur) {
-					ann.Kind = canvas.ToolPixelate
+				if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolPixelate {
 					ann.MosaicStyle = st
 					s.markDirty()
 				}

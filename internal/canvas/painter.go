@@ -27,13 +27,13 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 	}
 
 	switch a.Kind {
-	case ToolPixelate, ToolBlur:
+	case ToolPixelate:
 		if isPreview || selected {
 			r := boundsRect()
 			rad := max(float32(3), min(float32(10)*zoom, min(r.W, r.H)*0.28))
 			if isPreview {
 				fill := ui.Hex("#38BDF8").Alpha(0.18)
-				if a.Kind == ToolBlur || a.MosaicStyle == MosaicBlur {
+				if a.MosaicStyle == MosaicBlur {
 					fill = ui.Hex("#A855F7").Alpha(0.20)
 				} else if a.MosaicStyle == MosaicRedact {
 					fill = ui.Hex("#1E2028").Alpha(0.36)
@@ -142,7 +142,7 @@ func drawSelectionOverlay(p *ui.Painter, a Annotation, ox, oy, zoom float32, bou
 		drawHandleDot(sx, sy, 4.5)
 		drawHandleDot(ex, ey, 4.5)
 
-	case ToolRect, ToolEllipse, ToolPixelate, ToolBlur, ToolSpotlight, ToolLoupe:
+	case ToolRect, ToolEllipse, ToolPixelate, ToolSpotlight, ToolLoupe:
 		sr := boundsRect()
 		p.StrokeDashed(sr, ui.Hex("#38BDF8"), 3, 1.4)
 		for _, pt := range [4][2]float32{

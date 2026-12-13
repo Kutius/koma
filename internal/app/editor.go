@@ -21,7 +21,6 @@ import (
 type EditorState struct {
 	app *App
 
-	title   string
 	baseImg *image.RGBA
 	basePNG []byte // compressed backing copy so ParkForTray drops uncompressed RGBA cleanly
 	annotSession
@@ -133,9 +132,6 @@ func (e *EditorState) ActiveTool() canvas.Tool { return e.tool }
 func (e *EditorState) Annotations() []canvas.Annotation {
 	return canvas.CloneAnnotations(e.annotations)
 }
-
-// SelectedIdx returns the index of the currently selected annotation, or -1.
-func (e *EditorState) SelectedIdx() int { return e.selectedIdx }
 
 // TextEditing reports whether Studio's inline canvas text editor is open.
 func (e *EditorState) TextEditing() bool { return e.textEditing }
@@ -362,13 +358,9 @@ func (e *EditorState) triggerSmartRedact() {
 		return
 	}
 	e.exitLiveOCR()
-	kind := e.tool
-	if kind != canvas.ToolBlur {
-		kind = canvas.ToolPixelate
-		e.tool = canvas.ToolPixelate
-	}
+	e.tool = canvas.ToolPixelate
 	appRef := e.app
-	if msg, ok := e.startSmartRedact(appRef, e.baseImg, e.baseImg.Bounds(), kind, e.mosaicStyle,
+	if msg, ok := e.startSmartRedact(appRef, e.baseImg, e.baseImg.Bounds(), canvas.ToolPixelate, e.mosaicStyle,
 		int(math.Round(e.blockSize)), &e.annotSession,
 		"已智能打码 %d 处敏感信息", "未发现新的敏感信息 · 单击文字可精准打码",
 		func() {
@@ -403,7 +395,6 @@ func (e *EditorState) loadOwnedImage(img *image.RGBA, pngBytes []byte, title str
 	}
 	e.cancelTextEdit()
 	e.resetDocumentState(true)
-	e.title = title
 	e.baseImg = img
 	e.basePNG = pngBytes
 	e.fitPending = true
@@ -687,12 +678,8 @@ type appleTokens struct {
 	textTertiary  ui.Color
 	accent        ui.Color
 	ctaBg         ui.Color
-	ctaFg         ui.Color
-	ctaKeyBg      ui.Color
-	ctaKeyBorder  ui.Color
 	hoverFill     ui.Color
 	hairline      ui.Color
-	cardBg        ui.Color
 	groupBg       ui.Color
 	groupBorder   ui.Color
 	scrim         ui.Color
@@ -709,14 +696,11 @@ func (e *EditorState) tokens() appleTokens {
 	g.Density, g.Floor, g.Blur = 0.35, 0, 3.6
 	inks := kind.Inks()
 	tk := appleTokens{
-		dark:         dark,
-		glass:        g,
-		inks:         inks,
-		accent:       inks.Accent,
-		ctaBg:        inks.CTABg,
-		ctaFg:        inks.CTAFg,
-		ctaKeyBg:     ui.RGBA(255, 255, 255, 0.18),
-		ctaKeyBorder: ui.RGBA(255, 255, 255, 0.28),
+		dark:   dark,
+		glass:  g,
+		inks:   inks,
+		accent: inks.Accent,
+		ctaBg:  inks.CTABg,
 	}
 	if dark {
 		tk.canvasBg = ui.Hex("#09090B")
@@ -726,7 +710,6 @@ func (e *EditorState) tokens() appleTokens {
 		tk.textTertiary = ui.Hex("#6F6E6A")
 		tk.hoverFill = ui.RGBA(255, 255, 255, 0.095)
 		tk.hairline = ui.RGBA(255, 255, 255, 0.085)
-		tk.cardBg = ui.RGB(28, 28, 31)
 		tk.groupBg = ui.RGBA(255, 255, 255, 0.048)
 		tk.groupBorder = ui.RGBA(255, 255, 255, 0.08)
 		tk.scrim = ui.RGBA(0, 0, 0, 0.42)
@@ -739,7 +722,6 @@ func (e *EditorState) tokens() appleTokens {
 	tk.textTertiary = ui.Hex("#8C8A83")
 	tk.hoverFill = ui.RGBA(20, 19, 16, 0.055)
 	tk.hairline = ui.RGBA(20, 19, 16, 0.09)
-	tk.cardBg = ui.Hex("#FFFFFF")
 	tk.groupBg = ui.RGBA(255, 255, 255, 0.50)
 	tk.groupBorder = ui.RGBA(255, 255, 255, 0.72)
 	tk.scrim = ui.RGBA(18, 20, 26, 0.10)

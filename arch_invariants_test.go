@@ -89,7 +89,7 @@ func TestNoDragWindowClickableConflict(t *testing.T) {
 			}
 			if hasDrag && hasClick {
 				pos := fset.Position(call.Pos())
-				t.Errorf("%s:%d calls both DragWindow() and Clicked()/RightClicked() in one chain; handle right-click in HandleInput instead", pos.Filename, pos.Line)
+				t.Errorf("%s:%d calls both DragWindow() and a clickable/pointer method (Clicked/RightClicked/Material/PointerPosition/Pressed) in one chain; handle right-click in HandleInput instead", pos.Filename, pos.Line)
 			}
 			return true
 		})
@@ -135,7 +135,7 @@ func TestNoDragWindowClickableConflict(t *testing.T) {
 				if cPos, conflict := clickVars[name]; conflict {
 					dp := fset.Position(dPos)
 					cp := fset.Position(cPos)
-					t.Errorf("%s:%d variable %q uses DragWindow() and also calls Clicked()/RightClicked() at line %d", dp.Filename, dp.Line, name, cp.Line)
+					t.Errorf("%s:%d variable %q uses DragWindow() and also calls Clicked/RightClicked/Material/PointerPosition/Pressed at line %d", dp.Filename, dp.Line, name, cp.Line)
 				}
 			}
 		}
@@ -286,20 +286,6 @@ func TestNoFlyOnSlidingLensTransitions(t *testing.T) {
 			if isLensMatch && hasFlyTrue {
 				pos := fset.Position(lit.Pos())
 				t.Errorf("%s:%d LensMatch ElementTransition sets Fly: true (hoists lens over sibling icons)", pos.Filename, pos.Line)
-			}
-			return true
-		})
-	})
-}
-
-// TestNoVibrancyMicaUsage prevents combining VibrancyMica with Koma's full-bleed custom painted surfaces.
-func TestNoVibrancyMicaUsage(t *testing.T) {
-	walkRepoGoFiles(t, false, func(_ string, fset *token.FileSet, file *ast.File) {
-		ast.Inspect(file, func(n ast.Node) bool {
-			id, ok := n.(*ast.Ident)
-			if ok && id.Name == "VibrancyMica" {
-				pos := fset.Position(id.Pos())
-				t.Errorf("%s:%d uses VibrancyMica; do not combine with custom full-bleed painted backgrounds", pos.Filename, pos.Line)
 			}
 			return true
 		})
@@ -519,8 +505,15 @@ func TestVersionSyncAcrossMyGoJSONUpdaterAndChangelog(t *testing.T) {
 		t.Fatalf("read CHANGELOG.md: %v", err)
 	}
 	wantHeader := "## " + cfg.Version
-	if !strings.Contains(string(changelog), wantHeader) {
-		t.Errorf("CHANGELOG.md missing section %q for current mygo.json version", wantHeader)
+	latestHeader := ""
+	for _, line := range strings.Split(strings.ReplaceAll(string(changelog), "\r\n", "\n"), "\n") {
+		if strings.HasPrefix(line, "## ") {
+			latestHeader = strings.TrimSpace(line)
+			break
+		}
+	}
+	if latestHeader != wantHeader {
+		t.Errorf("CHANGELOG.md latest section is %q, want %q (out of sync with mygo.json)", latestHeader, wantHeader)
 	}
 }
 

@@ -566,11 +566,6 @@ func (a *App) OCRShortcut() string {
 	return a.LocalShortcut(LocalActionOCR)
 }
 
-// OCRShortcutBinding returns the parsed modifier and key for the in-app OCR shortcut.
-func (a *App) OCRShortcutBinding() (ui.Modifiers, ui.Key, bool) {
-	return a.LocalShortcutBinding(LocalActionOCR)
-}
-
 // SetOCRShortcut updates or clears (acc == "") the in-app OCR shortcut.
 func (a *App) SetOCRShortcut(acc string) error {
 	return a.SetLocalShortcut(LocalActionOCR, acc)

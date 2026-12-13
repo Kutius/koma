@@ -336,10 +336,6 @@ func captureMonitorOrPrimary(mons []Monitor, target *Monitor) (*image.RGBA, Moni
 	return img, Monitor{Bounds: b, Work: b, DPI: 96, Scale: 1, Primary: true, SDRWhiteNits: 80.0}, err
 }
 
-func CapturePrimaryMonitor() (*image.RGBA, Monitor, error) {
-	return captureMonitorOrPrimary(ListMonitors(), nil)
-}
-
 func CaptureActiveMonitor() (*image.RGBA, Monitor, error) {
 	mons := ListMonitors()
 	if px, py, ok := GetCursorPosPx(); ok {

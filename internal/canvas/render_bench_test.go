@@ -124,7 +124,7 @@ func BenchmarkEncodePNG_1080p(b *testing.B) {
 func BenchmarkRenderRasterEffects_Mixed(b *testing.B) {
 	base := makeBenchImage(1280, 720)
 	anns := []Annotation{
-		{ID: 1, Kind: ToolBlur, Start: PointF{X: 80, Y: 60}, End: PointF{X: 480, Y: 300}, BlockSize: 16},
+		{ID: 1, Kind: ToolPixelate, MosaicStyle: MosaicBlur, Start: PointF{X: 80, Y: 60}, End: PointF{X: 480, Y: 300}, BlockSize: 16},
 		{ID: 2, Kind: ToolPixelate, Start: PointF{X: 600, Y: 100}, End: PointF{X: 980, Y: 360}, BlockSize: 12},
 		{ID: 3, Kind: ToolSpotlight, Start: PointF{X: 200, Y: 400}, End: PointF{X: 700, Y: 650}, Color: ui.Hex("#FFFFFF")},
 	}

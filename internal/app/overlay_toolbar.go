@@ -315,7 +315,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 				sep: func(c *ui.Context) { glassSep(c, inks) },
 			}
 			switch p.activeTool {
-			case canvas.ToolPixelate, canvas.ToolBlur:
+			case canvas.ToolPixelate:
 				p.renderMosaicControls(c, subTheme, 92, p.isRedactBusy(), func(_ canvas.MosaicStyle) {
 					p.activeTool = canvas.ToolPixelate
 				}, func() {
@@ -464,8 +464,7 @@ func (p *overlayPane) drawGlassworkLoupe(pt *ui.Painter, r ui.Rect) {
 
 	card := ui.Rect{X: lx, Y: ly, W: cardW, H: cardH}
 	if !p.hasLoupeKnd || math.Abs(float64(lx-p.lastLoupeAdX)) >= 20 || math.Abs(float64(ly-p.lastLoupeAdY)) >= 20 {
-		p.loupeSurf, p.loupeInks = p.adaptGlassForRect(card, r.W, r.H, &p.loupeKind, &p.hasLoupeKnd)
-		p.loupeSurf = glasswork.Pill(p.loupeKind)
+		_, p.loupeInks = p.adaptGlassForRect(card, r.W, r.H, &p.loupeKind, &p.hasLoupeKnd)
 		p.lastLoupeAdX, p.lastLoupeAdY = lx, ly
 	}
 	inks := p.loupeInks

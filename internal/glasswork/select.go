@@ -32,7 +32,6 @@ var NeckWidth float
 var IsDark float
 var Frost float
 var BorderAlpha float
-var BorderWidth float
 var TintColor vec4
 ` + kageCommon + `
 func evalPopupDist(pos vec2, pCenter vec2, pHalf vec2, pRad float, aCenter vec2, aHalf vec2, aRad float) float {
@@ -124,7 +123,6 @@ var (
 	uSelIsDark       = liquidSelectPopupShader.Uniform("IsDark")
 	uSelFrost        = liquidSelectPopupShader.Uniform("Frost")
 	uSelBorderAlpha  = liquidSelectPopupShader.Uniform("BorderAlpha")
-	uSelBorderWidth  = liquidSelectPopupShader.Uniform("BorderWidth")
 	uSelTintColor    = liquidSelectPopupShader.Uniform("TintColor")
 
 	liquidSelectValuesPool = sync.Pool{New: func() any { return liquidSelectPopupShader.NewValues() }}
@@ -492,7 +490,6 @@ func drawSelectPopupGlass(pt *ui.Painter, r ui.Rect, trigW, trigH, gap, cornerR,
 	vals.Float(uSelIsDark, isDark)
 	vals.Float(uSelFrost, frost)
 	vals.Float(uSelBorderAlpha, borderAlpha)
-	vals.Float(uSelBorderWidth, 1.0)
 	vals.Color(uSelTintColor, tint)
 
 	liquidSelectPopupShader.Draw(pt, shaderBox, shader.Options{BackdropBlur: 18.0, Values: vals})

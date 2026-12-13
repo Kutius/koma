@@ -30,16 +30,6 @@ type AnnotationHandle struct {
 	Pos  PointF
 }
 
-// SupportsResizeHandles reports whether annotations of kind expose direct-manipulation handles.
-func SupportsResizeHandles(kind Tool) bool {
-	switch kind {
-	case ToolRect, ToolEllipse, ToolPixelate, ToolBlur, ToolSpotlight, ToolLoupe, ToolArrow, ToolLine:
-		return true
-	default:
-		return false
-	}
-}
-
 // AnnotationHandles returns the interactive control handles for a in image pixel coordinates.
 func AnnotationHandles(a Annotation) []AnnotationHandle {
 	switch a.Kind {
@@ -62,7 +52,7 @@ func AnnotationHandles(a Annotation) []AnnotationHandle {
 			{Kind: HandleS, Pos: PointF{X: cx, Y: maxY}},
 			{Kind: HandleW, Pos: PointF{X: minX, Y: cy}},
 		}
-	case ToolRect, ToolEllipse, ToolPixelate, ToolBlur, ToolSpotlight:
+	case ToolRect, ToolEllipse, ToolPixelate, ToolSpotlight:
 		minX, minY, maxX, maxY := a.Bounds()
 		cx, cy := (minX+maxX)*0.5, (minY+maxY)*0.5
 		return []AnnotationHandle{
@@ -140,7 +130,7 @@ func ApplyHandleDrag(orig Annotation, kind HandleKind, x, y float32, shift, alt 
 		}
 		return out
 
-	case ToolRect, ToolEllipse, ToolPixelate, ToolBlur, ToolSpotlight, ToolLoupe:
+	case ToolRect, ToolEllipse, ToolPixelate, ToolSpotlight, ToolLoupe:
 		if orig.Kind == ToolLoupe && kind == HandleLoupeTarget {
 			minX, minY, maxX, maxY := orig.Bounds()
 			cx, cy := (minX+maxX)*0.5, (minY+maxY)*0.5

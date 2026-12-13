@@ -42,8 +42,7 @@ func makeSnapHierarchyTestPane(t *testing.T) (*overlaySession, *overlayPane, *ui
 	}
 	capImg := solidTestRGBA(1200, 800, color.RGBA{R: 238, G: 242, B: 248, A: 255})
 	sess := &overlaySession{
-		app:     a,
-		windows: []winapi.WindowInfo{win},
+		app: a,
 	}
 	sess.SetWindowElementsForTest(win.Handle, []winapi.SnapRect{
 		// Sidebar panel: DIP (100,90)-(280,460)
@@ -416,8 +415,7 @@ func TestOverlayInitialCursorSeedRendersSnapBoxOnFirstFrame(t *testing.T) {
 	}
 	capImg := solidTestRGBA(1200, 800, color.RGBA{R: 230, G: 235, B: 242, A: 255})
 	sess := &overlaySession{
-		app:     a,
-		windows: []winapi.WindowInfo{win},
+		app: a,
 	}
 	pane := newOverlayPane(sess, disp, winapi.MonitorCapture{Monitor: mon, Image: capImg}, []winapi.WindowInfo{win})
 	sess.panes = []*overlayPane{pane}
@@ -485,7 +483,7 @@ func BenchmarkRefreshSnapStackWindowMode(b *testing.B) {
 		Bounds:       image.Rect(150, 90, 1500, 900),
 		CornerRadius: 8,
 	}
-	sess := &overlaySession{app: a, windows: []winapi.WindowInfo{win}}
+	sess := &overlaySession{app: a}
 	pane := newOverlayPane(sess, disp, winapi.MonitorCapture{Monitor: mon, Image: solidTestRGBA(64, 64, color.RGBA{A: 255})}, []winapi.WindowInfo{win})
 	pane.mouseInside = true
 	pane.refreshSnapStack(400, 300, 1280, 720)

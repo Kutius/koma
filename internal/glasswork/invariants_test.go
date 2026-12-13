@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"math"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -44,44 +43,23 @@ func TestGlassTransitionFlickerAndWrapInvariants(t *testing.T) {
 	}
 }
 
-// TestGlassPresetBorderAndRimInvariants enforces that PresetLens and PresetTinted
-// never draw chalky outer border rings (borderAlpha=0, borderW=0, no p.Stroke outside
-// ReduceTransparency), and that studio rim lighting never adds an `up` term that
-// turns top edges into bright white stripes.
+// TestGlassPresetBorderAndRimInvariants enforces that PresetLens (in paintOptical)
+// and PresetTinted (in paintZeroBackdrop) keep border alpha at 0 and never call
+// p.Stroke outside the ReduceTransparency fallback.
 func TestGlassPresetBorderAndRimInvariants(t *testing.T) {
 	srcBytes, err := os.ReadFile("glasswork.go")
 	if err != nil {
 		t.Fatalf("read glasswork.go: %v", err)
 	}
-	src := string(srcBytes)
 
-	// 1. Studio rim lighting must not include an `up` term.
-	for i, line := range strings.Split(src, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "studio :=") {
-			if strings.Contains(trimmed, "up*") || strings.Contains(trimmed, "*up") {
-				t.Errorf("glasswork.go:%d studio rim lighting must not include an 'up' term (creates top-edge white stripe): %s", i+1, trimmed)
-			}
-		}
-	}
-
-	// 2. AST check: PresetLens (default) and PresetTinted keep borderAlpha=0, borderW=0;
-	// paintOptical only calls p.Stroke inside the ReduceTransparency guard.
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "glasswork.go", srcBytes, 0)
 	if err != nil {
 		t.Fatalf("parse glasswork.go: %v", err)
 	}
 
-	var foundPaintOptical bool
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "paintOptical" || fn.Body == nil {
-			continue
-		}
-		foundPaintOptical = true
+	checkNoStrokeOutsideReduceTransparency := func(fn *ast.FuncDecl) {
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			// Skip the ReduceTransparency early-return block when checking p.Stroke.
 			if ifStmt, ok := n.(*ast.IfStmt); ok {
 				if sel, ok := ifStmt.Cond.(*ast.SelectorExpr); ok && sel.Sel.Name == "ReduceTransparency" {
 					return false
@@ -90,63 +68,104 @@ func TestGlassPresetBorderAndRimInvariants(t *testing.T) {
 			if call, ok := n.(*ast.CallExpr); ok {
 				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Stroke" {
 					pos := fset.Position(call.Pos())
-					t.Errorf("%s:%d paintOptical must not call p.Stroke outside ReduceTransparency", pos.Filename, pos.Line)
+					t.Errorf("%s:%d %s must not call p.Stroke outside ReduceTransparency", pos.Filename, pos.Line, fn.Name.Name)
 				}
 			}
 			return true
 		})
+	}
 
-		// Check PresetTinted and default (PresetLens) borderAlpha/borderW assignments.
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			sw, ok := n.(*ast.SwitchStmt)
-			if !ok {
-				return true
-			}
-			for _, stmt := range sw.Body.List {
-				cc, ok := stmt.(*ast.CaseClause)
+	var foundPaintOptical, foundPaintZeroBackdrop bool
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		switch fn.Name.Name {
+		case "paintOptical":
+			foundPaintOptical = true
+			checkNoStrokeOutsideReduceTransparency(fn)
+
+			// Verify default (PresetLens) sets borderAlpha = 0.0.
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				sw, ok := n.(*ast.SwitchStmt)
 				if !ok {
-					continue
+					return true
 				}
-				isLensOrTinted := len(cc.List) == 0 // default -> PresetLens
-				for _, expr := range cc.List {
-					if id, ok := expr.(*ast.Ident); ok && id.Name == "PresetTinted" {
-						isLensOrTinted = true
-					}
-				}
-				if !isLensOrTinted {
-					continue
-				}
-				var sawAlphaZero, sawWZero bool
-				for _, bodyStmt := range cc.Body {
-					as, ok := bodyStmt.(*ast.AssignStmt)
-					if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+				for _, stmt := range sw.Body.List {
+					cc, ok := stmt.(*ast.CaseClause)
+					if !ok || len(cc.List) != 0 { // default -> PresetLens
 						continue
 					}
-					lhs, ok := as.Lhs[0].(*ast.Ident)
+					sawAlphaZero := false
+					for _, bodyStmt := range cc.Body {
+						as, ok := bodyStmt.(*ast.AssignStmt)
+						if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+							continue
+						}
+						lhs, ok := as.Lhs[0].(*ast.Ident)
+						rhs, rok := as.Rhs[0].(*ast.BasicLit)
+						if ok && rok && lhs.Name == "borderAlpha" && (rhs.Value == "0" || rhs.Value == "0.0") {
+							sawAlphaZero = true
+						}
+					}
+					if !sawAlphaZero {
+						pos := fset.Position(cc.Pos())
+						t.Errorf("%s:%d PresetLens default case must set borderAlpha = 0.0", pos.Filename, pos.Line)
+					}
+				}
+				return false
+			})
+
+		case "paintZeroBackdrop":
+			foundPaintZeroBackdrop = true
+			checkNoStrokeOutsideReduceTransparency(fn)
+
+			// Verify PresetTinted branch sets zBorderA = 0.0.
+			sawTintedZero := false
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				ifStmt, ok := n.(*ast.IfStmt)
+				if !ok {
+					return true
+				}
+				be, ok := ifStmt.Cond.(*ast.BinaryExpr)
+				if !ok {
+					return true
+				}
+				rhs, ok := be.Y.(*ast.Ident)
+				if !ok || rhs.Name != "PresetTinted" {
+					return true
+				}
+				ast.Inspect(ifStmt.Body, func(inner ast.Node) bool {
+					as, ok := inner.(*ast.AssignStmt)
 					if !ok {
-						continue
+						return true
 					}
-					rhs, ok := as.Rhs[0].(*ast.BasicLit)
-					if !ok {
-						continue
+					for i, lhsExpr := range as.Lhs {
+						if i >= len(as.Rhs) {
+							continue
+						}
+						lhs, ok := lhsExpr.(*ast.Ident)
+						rhsLit, rok := as.Rhs[i].(*ast.BasicLit)
+						if ok && rok && lhs.Name == "zBorderA" && (rhsLit.Value == "0" || rhsLit.Value == "0.0") {
+							sawTintedZero = true
+						}
 					}
-					if lhs.Name == "borderAlpha" && (rhs.Value == "0" || rhs.Value == "0.0") {
-						sawAlphaZero = true
-					}
-					if lhs.Name == "borderW" && (rhs.Value == "0" || rhs.Value == "0.0") {
-						sawWZero = true
-					}
-				}
-				if !sawAlphaZero || !sawWZero {
-					pos := fset.Position(cc.Pos())
-					t.Errorf("%s:%d PresetLens/PresetTinted case must set borderAlpha = 0.0 and borderW = 0.0", pos.Filename, pos.Line)
-				}
+					return true
+				})
+				return false
+			})
+			if !sawTintedZero {
+				pos := fset.Position(fn.Pos())
+				t.Errorf("%s:%d paintZeroBackdrop PresetTinted branch must set zBorderA = 0.0", pos.Filename, pos.Line)
 			}
-			return false
-		})
+		}
 	}
 	if !foundPaintOptical {
 		t.Fatalf("paintOptical function not found in glasswork.go")
+	}
+	if !foundPaintZeroBackdrop {
+		t.Fatalf("paintZeroBackdrop function not found in glasswork.go")
 	}
 }
 

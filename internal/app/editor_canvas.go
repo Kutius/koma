@@ -135,7 +135,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			} else if m != dragNone {
 				cur = resizeCursorForMode(m, ui.CursorCrosshair)
 			}
-		case (e.tool == canvas.ToolPixelate || e.tool == canvas.ToolBlur) && !e.drawing && e.hoverValid:
+		case e.tool == canvas.ToolPixelate && !e.drawing && e.hoverValid:
 			hx, hy := float32(e.hoverImgX), float32(e.hoverImgY)
 			if hit := hitRedactionAnnotation(e.annotations, hx, hy); hit >= 0 {
 				hoverRemoveIdx = hit

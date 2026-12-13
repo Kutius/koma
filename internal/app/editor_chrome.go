@@ -575,7 +575,7 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 							}
 						}
 
-					case canvas.ToolPixelate, canvas.ToolBlur:
+					case canvas.ToolPixelate:
 						e.renderMosaicControls(c, subTheme, 100, e.isRedactBusy(), func(_ canvas.MosaicStyle) {
 							e.tool = canvas.ToolPixelate
 						}, e.triggerSmartRedact)

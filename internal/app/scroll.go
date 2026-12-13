@@ -73,7 +73,6 @@ type scrollSession struct {
 	uiMu              sync.Mutex
 	stitchedW         int
 	stitchedH         int
-	framesCount       int
 	autoScroll        bool
 	state             scrollStateKind
 	warningUntil      time.Time
@@ -260,7 +259,6 @@ func newScrollSession(a *App, params ScrollCaptureParams, first *image.RGBA) *sc
 		stitcher:          st,
 		stitchedW:         st.Width(),
 		stitchedH:         st.TotalHeight(),
-		framesCount:       1,
 		state:             scrollStateManual,
 		previewReady:      initPreview,
 		previewScaledH:    scaledH,
@@ -458,7 +456,6 @@ func (s *scrollSession) applyResetFrame(fresh *image.RGBA) {
 	}
 	s.autoScroll = false
 	s.stitchedW, s.stitchedH = w, h
-	s.framesCount = 1
 	s.state = scrollStateManual
 	s.warningUntil = time.Time{}
 	s.previewScrollFrac = 1.0
@@ -674,7 +671,6 @@ func (s *scrollSession) captureLoop() {
 			res := s.stitcher.Feed(frameBuf)
 			stW := s.stitcher.Width()
 			stH := res.TotalHeight
-			frames := s.stitcher.FramesAccepted()
 
 			needPreview := res.Status == stitch.StatusStitched || res.Status == stitch.StatusMaxHeight
 			var scaledH int
@@ -694,7 +690,7 @@ func (s *scrollSession) captureLoop() {
 			}
 			switch res.Status {
 			case stitch.StatusStitched:
-				s.stitchedW, s.stitchedH, s.framesCount = stW, stH, frames
+				s.stitchedW, s.stitchedH = stW, stH
 				s.warningUntil = time.Time{}
 				if s.autoScroll {
 					s.state = scrollStateAuto
@@ -708,7 +704,7 @@ func (s *scrollSession) captureLoop() {
 				swapPreviewLocked(scaledH)
 
 			case stitch.StatusMaxHeight:
-				s.stitchedW, s.stitchedH, s.framesCount = stW, stH, frames
+				s.stitchedW, s.stitchedH = stW, stH
 				s.autoScroll = false
 				s.state = scrollStateMaxHeight
 				swapPreviewLocked(scaledH)
@@ -1334,7 +1330,6 @@ func NewTestScrollView(a *App, frames []*image.RGBA) *TestScrollHandle {
 		if res.Status == stitch.StatusStitched || res.Status == stitch.StatusMaxHeight {
 			s.stitchedW = s.stitcher.Width()
 			s.stitchedH = res.TotalHeight
-			s.framesCount = s.stitcher.FramesAccepted()
 		}
 	}
 	scaledH, _ := s.stitcher.RenderPreview(s.previewReady, 1.0)

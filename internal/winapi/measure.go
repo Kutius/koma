@@ -1,9 +1,6 @@
 package winapi
 
-import (
-	"image"
-	"math"
-)
+import "image"
 
 // MeasureResult holds pixel distances from a probe point to the nearest contrasting edges.
 type MeasureResult struct {
@@ -93,9 +90,4 @@ func CropRGBA(src *image.RGBA, rect image.Rectangle) *image.RGBA {
 	return dst
 }
 
-func ContrastTextLight(r, g, b uint8) bool {
-	return 0.2126*float64(r)+0.7152*float64(g)+0.0722*float64(b) < 145
-}
-
-func ClampInt(v, lo, hi int) int       { return min(hi, max(lo, v)) }
-func Distance2D(x1, y1, x2, y2 float64) float64 { return math.Hypot(x2-x1, y2-y1) }
+func ClampInt(v, lo, hi int) int { return min(hi, max(lo, v)) }

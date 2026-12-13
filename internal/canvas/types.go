@@ -2,7 +2,6 @@ package canvas
 
 import (
 	"image"
-	"image/color"
 	"math"
 	"slices"
 	"strings"
@@ -24,7 +23,6 @@ const (
 	ToolText
 	ToolCounter
 	ToolPixelate
-	ToolBlur
 	ToolSpotlight
 	ToolLoupe
 	ToolMeasure
@@ -45,7 +43,6 @@ var toolMeta = [...]struct {
 	ToolText:        {"文字", "T"},
 	ToolCounter:     {"序号", "N"},
 	ToolPixelate:    {"马赛克", "X"},
-	ToolBlur:        {"模糊", "B"},
 	ToolSpotlight:   {"聚光灯", "S"},
 	ToolLoupe:       {"放大镜", "Z"},
 	ToolMeasure:     {"测距", "M"},
@@ -109,7 +106,7 @@ type Annotation struct {
 	Text        string      // ToolText
 	FontSize    float32     // ToolText / ToolCounter radius
 	CounterNum  int         // ToolCounter
-	BlockSize      int         // ToolPixelate / ToolBlur intensity (px)
+	BlockSize      int         // ToolPixelate intensity (px)
 	MosaicStyle    MosaicStyle // ToolPixelate visual finish
 	LoupeZoom      float32     // ToolLoupe magnification (2.0 / 3.0 / 4.0)
 	LoupeRect      bool        // ToolLoupe: false = circular lens, true = rounded rect
@@ -348,10 +345,6 @@ var DefaultPalette = []PaletteSwatch{
 	{Name: "玫瑰", Color: ui.Hex("#FF2D55")},
 	{Name: "纯白", Color: ui.Hex("#FFFFFF")},
 	{Name: "石墨", Color: ui.Hex("#1C1C1E")},
-}
-
-func ToRGBA(c ui.Color) color.RGBA {
-	return color.RGBA{R: c.R, G: c.G, B: c.B, A: c.A}
 }
 
 // Snapshot stores an undoable state of the document.

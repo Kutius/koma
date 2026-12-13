@@ -41,9 +41,6 @@ func CaptureMonitor(Monitor) (MonitorCapture, error) {
 	return MonitorCapture{}, errors.New("unsupported platform")
 }
 func CaptureAllMonitors() ([]MonitorCapture, error) { return nil, errors.New("unsupported platform") }
-func CapturePrimaryMonitor() (*image.RGBA, Monitor, error) {
-	return nil, Monitor{}, errors.New("unsupported platform")
-}
 func CaptureActiveMonitor() (*image.RGBA, Monitor, error) {
 	return nil, Monitor{}, errors.New("unsupported platform")
 }

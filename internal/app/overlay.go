@@ -31,7 +31,6 @@ const (
 type overlaySession struct {
 	app         *App
 	panes       []*overlayPane
-	windows     []winapi.WindowInfo
 	captureMode overlayCaptureMode
 	hoverPane   *overlayPane
 	prober      *winapi.ElementProber
@@ -128,7 +127,6 @@ type overlayPane struct {
 	measuredSubW  float32
 	loupeKind     glasswork.Kind
 	hasLoupeKnd   bool
-	loupeSurf     glasswork.Surface
 	loupeInks     glasswork.InkColors
 	lastLoupeAdX  float32
 	lastLoupeAdY  float32
@@ -209,7 +207,6 @@ func (s *overlaySession) closeAll() {
 	s.closed = true
 	panes := s.panes
 	s.panes = nil
-	s.windows = nil
 	s.hoverPane = nil
 	prober := s.prober
 	s.prober = nil
@@ -654,7 +651,6 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 
 		session := &overlaySession{
 			app:         a,
-			windows:     winList,
 			captureMode: mode,
 		}
 		a.mu.Lock()
@@ -757,7 +753,6 @@ func (h *TestOverlayHandle) ApplyOCRWordsForTest(words []winapi.OCRWord) int {
 }
 func (h *TestOverlayHandle) LiveOCRActive() bool        { return h.pane.liveOCR.Active }
 func (h *TestOverlayHandle) LiveOCRSelectedText() string { return h.pane.liveOCR.SelectedText() }
-func (h *TestOverlayHandle) LiveOCRAllText() string      { return h.pane.liveOCR.AllText() }
 func (h *TestOverlayHandle) Closed() bool                { return h.pane.session.isClosed() }
 
 // AttachActiveOverlayForTest registers this test overlay as a.activeOverlay so tests can
@@ -828,7 +823,6 @@ func (h *TestOverlayHandle) BeginLiveOCRScanForTest() {
 	h.pane.liveOCR.BeginLoading(ocr.EngineSystem, darkBg)
 	h.pane.liveOCR.ScanStart = time.Now().Add(-520 * time.Millisecond)
 }
-func (h *TestOverlayHandle) SelectedAnnIdx() int { return h.pane.selectedIdx }
 func (h *TestOverlayHandle) TextEditing() bool   { return h.pane.textEditing }
 func (h *TestOverlayHandle) SelectionBounds() (x0, y0, x1, y1 float32) {
 	return h.pane.normSel()
@@ -1735,14 +1729,10 @@ func (p *overlayPane) triggerSmartRedact(viewW, viewH float32) {
 	}
 	p.commitTextEdit()
 	p.exitLiveOCR()
-	kind := p.activeTool
-	if kind != canvas.ToolBlur {
-		kind = canvas.ToolPixelate
-		p.activeTool = canvas.ToolPixelate
-	}
+	p.activeTool = canvas.ToolPixelate
 	winRef := p.win
 	if msg, ok := p.startSmartRedact(p.sessionApp(), p.capture.Image, p.selectionPxRect(viewW, viewH),
-		kind, p.mosaicStyle, int(math.Round(p.blockSize)), &p.annotSession,
+		canvas.ToolPixelate, p.mosaicStyle, int(math.Round(p.blockSize)), &p.annotSession,
 		"已智能打码 %d 处", "未发现新的敏感信息",
 		func() {
 			if winRef != nil {
@@ -1767,7 +1757,7 @@ func filterNonOverlappingRedactions(existing, candidates []canvas.Annotation) []
 		}
 		dup := false
 		for _, ex := range existing {
-			if ex.Kind != canvas.ToolPixelate && ex.Kind != canvas.ToolBlur {
+			if ex.Kind != canvas.ToolPixelate {
 				continue
 			}
 			eMinX, eMinY, eMaxX, eMaxY := ex.Bounds()

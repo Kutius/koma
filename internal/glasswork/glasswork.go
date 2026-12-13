@@ -85,14 +85,10 @@ var EdgeBand float
 var Dispersion float
 var Saturation float
 var Brightness float
-var Contrast float
 var Keep float
 var RimStrength float
 var InnerStrength float
-var TopRefl float
-var Caustic float
 var BorderAlpha float
-var BorderWidth float
 var TintColor vec4
 var LightPos vec2
 var LightMix float
@@ -157,7 +153,6 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 		glass := sampleDispersed(pos, inward*amount, Dispersion)
 		glass = saturateBy(glass, Saturation)
-		glass = (glass-vec3(0.5))*Contrast + vec3(0.5)
 		glass *= Brightness
 		glass = clamp(saturateBy(glass, Keep), vec3(0.0), vec3(1.0))
 		glass = mix(glass, TintColor.rgb, Frost)
@@ -362,14 +357,10 @@ var (
 	uDispersion    = liquidGlassShader.Uniform("Dispersion")
 	uSaturation    = liquidGlassShader.Uniform("Saturation")
 	uBrightness    = liquidGlassShader.Uniform("Brightness")
-	uContrast      = liquidGlassShader.Uniform("Contrast")
 	uKeep          = liquidGlassShader.Uniform("Keep")
 	uRimStrength   = liquidGlassShader.Uniform("RimStrength")
 	uInnerStrength = liquidGlassShader.Uniform("InnerStrength")
-	uTopRefl       = liquidGlassShader.Uniform("TopRefl")
-	uCaustic       = liquidGlassShader.Uniform("Caustic")
 	uBorderAlpha   = liquidGlassShader.Uniform("BorderAlpha")
-	uBorderWidth   = liquidGlassShader.Uniform("BorderWidth")
 	uTintColor     = liquidGlassShader.Uniform("TintColor")
 	uLightPos      = liquidGlassShader.Uniform("LightPos")
 	uLightMix      = liquidGlassShader.Uniform("LightMix")
@@ -645,10 +636,9 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 
 	var (
 		mode, isDark, frost, refract, bendCurve, edgeBand, dispersion float32
-		saturation, rimStrength, innerStr, topRefl, caustic           float32
-		borderAlpha, borderW, blur                                    float32
+		saturation, rimStrength, innerStr, borderAlpha, blur          float32
 	)
-	brightness, contrast := float32(1.0), float32(1.0)
+	brightness := float32(1.0)
 	keep := s.Keep
 	if keep <= 0 {
 		keep = 1.0
@@ -666,9 +656,6 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 	}
 
 	switch s.Preset {
-	case PresetTinted:
-		borderAlpha = 0.0
-		borderW = 0.0
 	case PresetCard:
 		mode = 1.0
 		if s.Kind == KindDark {
@@ -694,7 +681,6 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 		refract, bendCurve, edgeBand, dispersion = 1.10, 2.60, 40.0, 0.15
 		rimStrength, innerStr = 1.0, 1.0
 		borderAlpha = 0.0
-		borderW = 0.0
 		blur = s.Blur
 		if blur <= 0 {
 			blur = 2.0
@@ -726,14 +712,10 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 	vals.Float(uDispersion, dispersion)
 	vals.Float(uSaturation, saturation)
 	vals.Float(uBrightness, brightness)
-	vals.Float(uContrast, contrast)
 	vals.Float(uKeep, keep)
 	vals.Float(uRimStrength, rimStrength)
 	vals.Float(uInnerStrength, innerStr)
-	vals.Float(uTopRefl, topRefl)
-	vals.Float(uCaustic, caustic)
 	vals.Float(uBorderAlpha, borderAlpha)
-	vals.Float(uBorderWidth, borderW)
 	vals.Color(uTintColor, tintRGB)
 	vals.Vec2(uLightPos, is.lightX-box.W*0.5, is.lightY-box.H*0.5)
 	vals.Float(uLightMix, is.lightMix)

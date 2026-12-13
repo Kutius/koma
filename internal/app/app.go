@@ -114,7 +114,6 @@ type App struct {
 	updaterReady     bool
 	autoCheckUpdates bool
 	availableUpdate  string
-	lastUpdateCheck  time.Time
 	checkUpdatesHook func()
 
 	// Optional test hooks (nil in production)
@@ -1106,11 +1105,6 @@ func (a *App) QuickSaveImage(img *image.RGBA, pngBytes []byte) (string, error) {
 		return "", err
 	}
 	return savePath, nil
-}
-
-// SaveImageWithDialog opens a native Save dialog and writes PNG or JPEG.
-func (a *App) SaveImageWithDialog(img *image.RGBA, parent *mygo.Window) {
-	a.SaveImageWithDialogPNG(img, nil, parent)
 }
 
 // SaveImageWithDialogPNG opens a native Save dialog and writes PNG (reusing

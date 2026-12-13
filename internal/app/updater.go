@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
@@ -50,12 +49,10 @@ func (a *App) SyncUpdaterState() {
 	}
 	auto := updater.AutomaticChecks()
 	avail := strings.TrimPrefix(strings.TrimSpace(updater.AvailableVersion()), "v")
-	last := updater.LastCheck()
 
 	a.mu.Lock()
 	a.autoCheckUpdates = auto
 	a.availableUpdate = avail
-	a.lastUpdateCheck = last
 	a.mu.Unlock()
 }
 
@@ -91,13 +88,6 @@ func (a *App) AvailableUpdate() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.availableUpdate
-}
-
-// LastUpdateCheck returns when Koma last checked for updates successfully.
-func (a *App) LastUpdateCheck() time.Time {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.lastUpdateCheck
 }
 
 // CheckForUpdates opens MyGo's native update window and checks for a newer release.

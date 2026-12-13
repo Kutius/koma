@@ -87,7 +87,7 @@ func CloneRGBA(src *image.RGBA) *image.RGBA {
 // HasRasterAnnotations reports whether anns contains any pixel-modifying effect.
 func HasRasterAnnotations(anns []Annotation) bool {
 	for _, a := range anns {
-		if a.Kind == ToolPixelate || a.Kind == ToolBlur || a.Kind == ToolSpotlight || a.Kind == ToolLoupe {
+		if a.Kind == ToolPixelate || a.Kind == ToolSpotlight || a.Kind == ToolLoupe {
 			return true
 		}
 	}
@@ -126,12 +126,6 @@ func RenderRasterEffects(base *image.RGBA, anns []Annotation) *image.RGBA {
 				bs = 12
 			}
 			applyMosaic(out, r, bs, a.MosaicStyle)
-		case ToolBlur:
-			rad := a.BlockSize
-			if rad < 3 {
-				rad = 12
-			}
-			applyBlur(out, r, rad)
 		case ToolSpotlight:
 			spotlights = append(spotlights, r)
 		}
@@ -730,7 +724,7 @@ func rgbaCSS(c ui.Color) string {
 func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 	hasVector := false
 	for _, a := range anns {
-		if a.Kind != ToolPixelate && a.Kind != ToolBlur {
+		if a.Kind != ToolPixelate {
 			hasVector = true
 			break
 		}

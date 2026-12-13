@@ -18,7 +18,7 @@ func TestRenderComposite(t *testing.T) {
 
 	anns := []Annotation{
 		{ID: 1, Kind: ToolPixelate, Start: PointF{10, 10}, End: PointF{80, 60}, BlockSize: 10},
-		{ID: 2, Kind: ToolBlur, Start: PointF{90, 10}, End: PointF{160, 60}, BlockSize: 8},
+		{ID: 2, Kind: ToolPixelate, MosaicStyle: MosaicBlur, Start: PointF{90, 10}, End: PointF{160, 60}, BlockSize: 8},
 		{ID: 3, Kind: ToolArrow, Start: PointF{20, 120}, End: PointF{140, 160}, Color: ui.Hex("#EF4444"), StrokeWidth: 4},
 		{ID: 4, Kind: ToolCounter, Start: PointF{200, 100}, Color: ui.Hex("#0EA5E9"), CounterNum: 1},
 		{ID: 5, Kind: ToolText, Start: PointF{180, 140}, Color: ui.Hex("#10B981"), Text: "Koma 截图测试", FontSize: 18, Filled: true},

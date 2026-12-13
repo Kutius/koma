@@ -115,6 +115,15 @@ func TestAppIconPNGUsesStraightAlphaNRGBA(t *testing.T) {
 		}
 	}
 
+	// Verify AppIconPNG cache returns an independent copy so caller mutation cannot corrupt it.
+	a128 := AppIconPNG(128)
+	origByte := a128[0]
+	a128[0] ^= 0xFF
+	b128 := AppIconPNG(128)
+	if b128[0] != origByte {
+		t.Fatalf("AppIconPNG(128) cache was mutated by caller write")
+	}
+
 	if outDir := os.Getenv("KOMA_ICON_QA_DIR"); outDir != "" {
 		if err := os.MkdirAll(outDir, 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", outDir, err)
@@ -146,5 +155,16 @@ func TestAppIconPNGUsesStraightAlphaNRGBA(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(outDir, "icon_sizes_qa.png"), sb.Bytes(), 0o644); err != nil {
 			t.Fatalf("write icon_sizes_qa.png: %v", err)
 		}
+	}
+}
+
+// BenchmarkAppIconPNGStartup simulates Koma's startup icon path: 32px tray icon +
+// two 128px calls (Studio brand bitmap + native updater icon).
+func BenchmarkAppIconPNGStartup(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = AppIconPNG(32)
+		_ = AppIconPNG(128)
+		_ = AppIconPNG(128)
 	}
 }

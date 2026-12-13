@@ -521,7 +521,7 @@ func (p *overlayPane) view(c *ui.Context) {
 						cur = ui.CursorMove
 					}
 				}
-			case (p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolBlur) && !p.drawing && p.mouseInside:
+			case p.activeTool == canvas.ToolPixelate && !p.drawing && p.mouseInside:
 				mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
 				if hit := hitRedactionAnnotation(p.annotations, mpx, mpy); hit >= 0 {
 					hoverRemoveIdx = hit
@@ -1058,7 +1058,7 @@ func (p *overlayPane) view(c *ui.Context) {
 					len(p.annotations) > 0 ||
 					p.drawing ||
 					p.liveOCR.Active ||
-					((p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolBlur || p.activeTool == canvas.ToolMeasure) && p.mouseInside))
+					((p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolMeasure) && p.mouseInside))
 
 				// Skip live drop-shadow blur during any active drag/draw interaction so
 				// 120Hz cursor tracking stays zero-jank.
