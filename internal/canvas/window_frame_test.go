@@ -20,7 +20,7 @@ func solidOpaqueRGBA(w, h int, c color.RGBA) *image.RGBA {
 
 func TestRenderCleanWindowRoundedOnly(t *testing.T) {
 	src := solidOpaqueRGBA(240, 160, color.RGBA{R: 245, G: 248, B: 252, A: 255})
-	out := RenderCleanWindow(src, CleanWindowOptions{
+	out := RenderCleanWindowInPlace(CloneRGBA(src), CleanWindowOptions{
 		CornerRadiusPx: 12,
 		Shadow:         false,
 		Scale:          1.5,
@@ -47,7 +47,7 @@ func TestRenderCleanWindowRoundedOnly(t *testing.T) {
 
 func TestRenderCleanWindowWithNaturalShadow(t *testing.T) {
 	src := solidOpaqueRGBA(220, 140, color.RGBA{R: 255, G: 255, B: 255, A: 255})
-	out := RenderCleanWindow(src, CleanWindowOptions{
+	out := RenderCleanWindowInPlace(src, CleanWindowOptions{
 		CornerRadiusPx: 12,
 		Shadow:         true,
 		Scale:          1.5,
@@ -100,7 +100,7 @@ func BenchmarkRenderCleanWindow_1080p_Rounded(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_ = RenderCleanWindow(src, opts)
+		_ = RenderCleanWindowInPlace(CloneRGBA(src), opts)
 	}
 }
 
@@ -135,6 +135,6 @@ func BenchmarkRenderCleanWindow_1080p_Shadow(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_ = RenderCleanWindow(src, opts)
+		_ = RenderCleanWindowInPlace(src, opts)
 	}
 }

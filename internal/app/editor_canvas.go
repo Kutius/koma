@@ -108,7 +108,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 		cur = ui.CursorMove
 	default:
 		if e.hoverValid && !e.drawing && e.selectedAnn() != nil {
-			if hk := e.selectedHandleAt(float32(e.hoverImgX), float32(e.hoverImgY), 10/max(float32(0.15), e.zoom)); hk != canvas.HandleNone {
+			if hk := e.selectedHandleAt(float32(e.hoverImgX), float32(e.hoverImgY), 10/max(float32(0.15), e.zoom), e.zoom); hk != canvas.HandleNone {
 				cur = canvas.HandleCursor(hk)
 				break
 			}
@@ -231,7 +231,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			}
 
 			if e.tool != canvas.ToolCrop && e.selectedAnn() != nil {
-				if e.tryStartSelectedHandleDrag(ix, iy, 10/max(float32(0.15), e.zoom)) {
+				if e.tryStartSelectedHandleDrag(ix, iy, 10/max(float32(0.15), e.zoom), e.zoom) {
 					return true
 				}
 			}

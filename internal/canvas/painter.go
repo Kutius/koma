@@ -54,7 +54,7 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 
 	case ToolArrow:
 		if pts, ok := taperedArrowPoints(tx(a.Start.X), ty(a.Start.Y), tx(a.End.X), ty(a.End.Y), sw); ok {
-			shadow, arrow := polygonPath(pts, 0, 1.5), polygonPath(pts, 0, 0)
+			shadow, arrow := polygonPath(pts, 0, 1.5*zoom), polygonPath(pts, 0, 0)
 			p.FillPath(shadow, ui.RGBA(0, 0, 0, 0.28))
 			if halo, ok := strokeContrastHalo(a.Color); ok {
 				p.StrokePath(arrow, max(1.5, 1.8*zoom), halo)
@@ -105,11 +105,7 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 		badge := ui.Rect{X: cx - r, Y: cy - r, W: r * 2, H: r * 2}
 		p.Shadow(badge, r, 0, 2*zoom, 6*zoom, 0, ui.RGBA(0, 0, 0, 0.32))
 		p.Fill(badge, a.Color, r)
-		ringCol := ui.Hex("#FFFFFF")
-		if RelativeLuminance(a.Color) > 0.72 {
-			ringCol = ui.RGBA(15, 23, 42, 0.34)
-		}
-		p.Stroke(badge, ringCol, r, max(1.5, 2*zoom))
+		p.Stroke(badge, counterRingColor(a.Color), r, max(1.5, 2*zoom))
 		span := ui.Span{Text: fmt.Sprintf("%d", a.CounterNum), Size: r, Weight: 700, Color: ContrastInk(a.Color)}
 		tw, th := p.MeasureText(0, span)
 		p.RichText(cx-tw/2, cy-th/2, 0, span)
@@ -127,6 +123,18 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 }
 
 func drawSelectionOverlay(p *ui.Painter, a Annotation, ox, oy, zoom float32, boundsRect func() ui.Rect) {
+	handles := AnnotationHandlesForScale(a, zoom)
+	if len(handles) == 0 {
+		sr := boundsRect()
+		sr = ui.Rect{X: sr.X - 5, Y: sr.Y - 5, W: sr.W + 10, H: sr.H + 10}
+		p.StrokeDashed(sr, ui.Hex("#38BDF8"), 4, 1.4)
+		return
+	}
+
+	if a.Kind != ToolArrow && a.Kind != ToolLine {
+		p.StrokeDashed(boundsRect(), ui.Hex("#38BDF8"), 3, 1.4)
+	}
+
 	accentStroke := ui.Hex("#1E62F0")
 	drawHandleDot := func(cx, cy, r float32) {
 		hr := ui.Rect{X: cx - r, Y: cy - r, W: r * 2, H: r * 2}
@@ -135,49 +143,29 @@ func drawSelectionOverlay(p *ui.Painter, a Annotation, ox, oy, zoom float32, bou
 		p.Stroke(hr, accentStroke, r, 1.5)
 	}
 
-	switch a.Kind {
-	case ToolArrow, ToolLine:
-		sx, sy := ox+a.Start.X*zoom, oy+a.Start.Y*zoom
-		ex, ey := ox+a.End.X*zoom, oy+a.End.Y*zoom
-		drawHandleDot(sx, sy, 4.5)
-		drawHandleDot(ex, ey, 4.5)
-
-	case ToolRect, ToolEllipse, ToolPixelate, ToolSpotlight, ToolLoupe:
-		sr := boundsRect()
-		p.StrokeDashed(sr, ui.Hex("#38BDF8"), 3, 1.4)
-		for _, pt := range [4][2]float32{
-			{sr.X, sr.Y},
-			{sr.X + sr.W, sr.Y},
-			{sr.X, sr.Y + sr.H},
-			{sr.X + sr.W, sr.Y + sr.H},
-		} {
-			drawHandleDot(pt[0], pt[1], 4.25)
+	var loupeTarget *AnnotationHandle
+	for i := range handles {
+		h := handles[i]
+		hx, hy := ox+h.Pos.X*zoom, oy+h.Pos.Y*zoom
+		switch h.Kind {
+		case HandleStart, HandleEnd:
+			drawHandleDot(hx, hy, 4.5)
+		case HandleNW, HandleNE, HandleSE, HandleSW:
+			drawHandleDot(hx, hy, 4.25)
+		case HandleN, HandleE, HandleS, HandleW:
+			drawHandleDot(hx, hy, 3.5)
+		case HandleLoupeTarget:
+			loupeTarget = &handles[i]
 		}
-		if sr.W >= 28 {
-			cx := sr.X + sr.W*0.5
-			drawHandleDot(cx, sr.Y, 3.5)
-			drawHandleDot(cx, sr.Y+sr.H, 3.5)
-		}
-		if sr.H >= 28 {
-			cy := sr.Y + sr.H*0.5
-			drawHandleDot(sr.X, cy, 3.5)
-			drawHandleDot(sr.X+sr.W, cy, 3.5)
-		}
-		if a.Kind == ToolLoupe {
-			fc := LoupeFocusCenter(a)
-			fx, fy := ox+fc.X*zoom, oy+fc.Y*zoom
-			// Distinct optical focal target handle (draggable to detach/re-aim loupe callout)
-			hr := ui.Rect{X: fx - 5.5, Y: fy - 5.5, W: 11, H: 11}
-			p.Shadow(hr, 5.5, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.36))
-			p.Fill(hr, accentStroke, 5.5)
-			p.Stroke(hr, ui.Hex("#FFFFFF"), 5.5, 1.6)
-			p.Fill(ui.Rect{X: fx - 1.6, Y: fy - 1.6, W: 3.2, H: 3.2}, ui.Hex("#FFFFFF"), 1.6)
-		}
-
-	default:
-		sr := boundsRect()
-		sr = ui.Rect{X: sr.X - 5, Y: sr.Y - 5, W: sr.W + 10, H: sr.H + 10}
-		p.StrokeDashed(sr, ui.Hex("#38BDF8"), 4, 1.4)
+	}
+	if loupeTarget != nil {
+		fx, fy := ox+loupeTarget.Pos.X*zoom, oy+loupeTarget.Pos.Y*zoom
+		// Distinct optical focal target handle (draggable to detach/re-aim loupe callout)
+		hr := ui.Rect{X: fx - 5.5, Y: fy - 5.5, W: 11, H: 11}
+		p.Shadow(hr, 5.5, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.36))
+		p.Fill(hr, accentStroke, 5.5)
+		p.Stroke(hr, ui.Hex("#FFFFFF"), 5.5, 1.6)
+		p.Fill(ui.Rect{X: fx - 1.6, Y: fy - 1.6, W: 3.2, H: 3.2}, ui.Hex("#FFFFFF"), 1.6)
 	}
 }
 
@@ -188,37 +176,36 @@ func drawTextAnnotationLive(p *ui.Painter, a Annotation, sx, sy, zoom float32) {
 	}
 	fs := ClampFontSize(a.FontSize)
 	lines := strings.Split(txt, "\n")
-	lineH := fs * 1.36 * zoom
 
 	if a.Filled {
 		txtCol := ContrastInk(a.Color)
-		var maxW, totalH float32
-		for i, line := range lines {
+		var maxW float32
+		for _, line := range lines {
 			measureTxt := line
 			if measureTxt == "" {
 				measureTxt = " "
 			}
-			tw, th := p.MeasureText(0, ui.Span{Text: measureTxt, Size: fs * zoom, Weight: 600, Color: txtCol})
+			tw, _ := p.MeasureText(0, ui.Span{Text: measureTxt, Size: fs * zoom, Weight: 600, Color: txtCol})
 			maxW = max(maxW, tw)
-			if i == len(lines)-1 {
-				totalH = float32(i)*lineH + th
-			}
 		}
-		padX := max(float32(8), fs*0.42) * zoom
-		padY := max(float32(5), fs*0.24) * zoom
-		rad := min(10*zoom, max(6*zoom, fs*0.30*zoom))
-		pill := ui.Rect{X: sx - padX*0.65, Y: sy - padY, W: maxW + padX*2.1, H: totalH + padY*2}
-		p.Shadow(pill, rad, 0, 2*zoom, 8*zoom, 0, ui.RGBA(0, 0, 0, 0.22))
-		p.Fill(pill, a.Color, rad)
-		p.Stroke(pill, PillBorderColor(a.Color), rad, max(1, 1.1*zoom))
+		maxLineW := maxW / max(zoom, 1e-4)
+		lineH, padX, padY, rad, pillW, pillH := computeTextPillMetrics(fs, maxLineW, len(lines))
+		lineHZ := lineH * zoom
+		padXZ, padYZ, radZ := padX*zoom, padY*zoom, rad*zoom
+		pill := ui.Rect{X: sx - padXZ*0.65, Y: sy - padYZ, W: pillW * zoom, H: pillH * zoom}
+		p.Shadow(pill, radZ, 0, 2*zoom, 8*zoom, 0, ui.RGBA(0, 0, 0, 0.22))
+		p.Fill(pill, a.Color, radZ)
+		p.Stroke(pill, PillBorderColor(a.Color), radZ, max(1, 1.1*zoom))
 		for i, line := range lines {
 			if line != "" {
-				p.RichText(sx+padX*0.4, sy+float32(i)*lineH, 0, ui.Span{Text: line, Size: fs * zoom, Weight: 600, Color: txtCol})
+				p.RichText(sx+padXZ*0.4, sy+float32(i)*lineHZ, 0, ui.Span{Text: line, Size: fs * zoom, Weight: 600, Color: txtCol})
 			}
 		}
 		return
 	}
 
+	lineH, _, _, _, _, _ := computeTextPillMetrics(fs, 0, len(lines))
+	lineHZ := lineH * zoom
 	haloCol := TextHaloColor(a.Color)
 	hr := min(float32(2.4), max(float32(1.0), fs*zoom*0.065))
 	hd := hr * 0.72
@@ -230,7 +217,7 @@ func drawTextAnnotationLive(p *ui.Painter, a Annotation, sx, sy, zoom float32) {
 		if line == "" {
 			continue
 		}
-		ly := sy + float32(i)*lineH
+		ly := sy + float32(i)*lineHZ
 		haloSpan := ui.Span{Text: line, Size: fs * zoom, Weight: 700, Color: haloCol}
 		for _, off := range haloOffsets {
 			p.RichText(sx+off[0], ly+off[1], 0, haloSpan)
@@ -246,10 +233,7 @@ func drawLoupeAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, 
 		return
 	}
 	z := ClampLoupeZoom(a.LoupeZoom)
-	rimCol := a.Color
-	if rimCol.A == 0 {
-		rimCol = ui.Hex("#FFFFFF")
-	}
+	rimCol := loupeAccentColor(a.Color)
 	rad := loupeCornerRadius(r.W, r.H, a.LoupeRect)
 
 	// Draw detached target reticle & crisp optical leader line first so lens rim sits cleanly above.

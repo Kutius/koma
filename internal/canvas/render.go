@@ -817,9 +817,10 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 		case ToolCounter:
 			r := CounterRadius(a)
 			cx, cy := a.Start.X, a.Start.Y
-			ringCol := "#ffffff"
-			if RelativeLuminance(a.Color) > 0.72 {
-				ringCol = "rgba(15,23,42,0.34)"
+			ring := counterRingColor(a.Color)
+			ringCol := hexColor(ring)
+			if ring.A < 255 {
+				ringCol = rgbaCSS(ring)
 			}
 			fmt.Fprintf(&sb, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="rgba(0,0,0,0.30)"/>`, cx, cy+2, r+0.5)
 			fmt.Fprintf(&sb, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s" stroke="%s" stroke-width="2"/>`, cx, cy, r, col, ringCol)
@@ -830,7 +831,7 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 			writeTextAnnotationSVG(&sb, a, col)
 
 		case ToolLoupe:
-			writeLoupeAnnotationSVG(&sb, a, col)
+			writeLoupeAnnotationSVG(&sb, a)
 		case ToolMeasure:
 			writeMeasureAnnotationSVG(&sb, a, w, col, halo, hasHalo, writeLine)
 		}
@@ -936,9 +937,7 @@ func applyLoupe(dst, src *image.RGBA, a Annotation) {
 					sd = (ell - 1.0) / max(1e-6, grad)
 				}
 			} else {
-				qx := math.Abs(dx) - (lrx - rad)
-				qy := math.Abs(dy) - (lry - rad)
-				sd = math.Hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - rad
+				sd = roundedRectSDF(float64(x)+0.5, float64(y)+0.5, float64(minX), float64(minY), float64(maxX), float64(maxY), rad)
 			}
 			if sd >= 0.75 {
 				continue
@@ -976,12 +975,13 @@ func applyLoupe(dst, src *image.RGBA, a Annotation) {
 	}
 }
 
-func writeLoupeAnnotationSVG(sb *strings.Builder, a Annotation, col string) {
+func writeLoupeAnnotationSVG(sb *strings.Builder, a Annotation) {
 	minX, minY, maxX, maxY := a.Bounds()
 	w, h := maxX-minX, maxY-minY
 	if w < 6 || h < 6 {
 		return
 	}
+	col := hexColor(loupeAccentColor(a.Color))
 	z := ClampLoupeZoom(a.LoupeZoom)
 	if a.HasLoupeTarget {
 		lcx, lcy := (minX+maxX)*0.5, (minY+maxY)*0.5
@@ -1027,27 +1027,25 @@ func writeTextAnnotationSVG(sb *strings.Builder, a Annotation, col string) {
 	}
 	fs := ClampFontSize(a.FontSize)
 	lines := strings.Split(strings.ReplaceAll(txt, "\r\n", "\n"), "\n")
-	lineH := fs * 1.36
 	if a.Filled {
 		var maxLineW float32
 		for _, line := range lines {
 			maxLineW = max(maxLineW, estimateTextWidth(line, fs))
 		}
-		padX, padY := max(float32(8), fs*0.42), max(float32(5), fs*0.24)
-		rad := min(float32(10), max(float32(6), fs*0.30))
-		estW, estH := maxLineW+padX*2.1, float32(len(lines))*lineH+padY*1.8
+		lineH, padX, padY, rad, pillW, pillH := computeTextPillMetrics(fs, maxLineW, len(lines))
 		px, py := a.Start.X-padX*0.65, a.Start.Y-padY
 		txtCol := hexColor(ContrastInk(a.Color))
-		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="rgba(0,0,0,0.22)"/>`, px, py+2, estW, estH, rad)
-		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="1.1"/>`, px, py, estW, estH, rad, col, rgbaCSS(PillBorderColor(a.Color)))
+		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="rgba(0,0,0,0.22)"/>`, px, py+2, pillW, pillH, rad)
+		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="1.1"/>`, px, py, pillW, pillH, rad, col, rgbaCSS(PillBorderColor(a.Color)))
 		for i, line := range lines {
 			if line != "" {
 				fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="%.1f" font-weight="600" dominant-baseline="hanging">%s</text>`,
-					a.Start.X+padX*0.4, a.Start.Y+1+float32(i)*lineH, txtCol, fs, html.EscapeString(line))
+					a.Start.X+padX*0.4, a.Start.Y+float32(i)*lineH, txtCol, fs, html.EscapeString(line))
 			}
 		}
 		return
 	}
+	lineH, _, _, _, _, _ := computeTextPillMetrics(fs, 0, len(lines))
 	haloCSS := rgbaCSS(TextHaloColor(a.Color))
 	haloW := min(float32(5.2), max(float32(2.4), fs*0.14))
 	for i, line := range lines {

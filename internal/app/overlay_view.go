@@ -82,6 +82,16 @@ func (p *overlayPane) hitTolPx(dipTol, viewW float32) float32 {
 	return dipTol * iw / max(1, viewW)
 }
 
+func (p *overlayPane) pxToDipScale(viewW, viewH float32) float32 {
+	if p.capture.Image == nil {
+		return 1
+	}
+	b := p.capture.Image.Bounds()
+	pxToDipX := viewW / float32(max(1, b.Dx()))
+	pxToDipY := viewH / float32(max(1, b.Dy()))
+	return (pxToDipX + pxToDipY) * 0.5
+}
+
 func resizeCursorForMode(m dragMode, fallback ui.Cursor) ui.Cursor {
 	switch m {
 	case dragResizeNW, dragResizeSE:
@@ -500,7 +510,7 @@ func (p *overlayPane) view(c *ui.Context) {
 		default:
 			if p.mouseInside && !p.drawing && p.selectedAnn() != nil {
 				mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
-				if hk := p.selectedHandleAt(mpx, mpy, p.hitTolPx(10, viewW)); hk != canvas.HandleNone {
+				if hk := p.selectedHandleAt(mpx, mpy, p.hitTolPx(10, viewW), p.pxToDipScale(viewW, viewH)); hk != canvas.HandleNone {
 					cur = canvas.HandleCursor(hk)
 					break
 				}
@@ -806,7 +816,7 @@ func (p *overlayPane) view(c *ui.Context) {
 
 					if !p.liveOCR.Active && p.selectedAnn() != nil {
 						px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
-						if p.tryStartSelectedHandleDrag(px, py, p.hitTolPx(10, viewW)) {
+						if p.tryStartSelectedHandleDrag(px, py, p.hitTolPx(10, viewW), p.pxToDipScale(viewW, viewH)) {
 							return true
 						}
 					}

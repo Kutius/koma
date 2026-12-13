@@ -274,16 +274,16 @@ func (s *annotSession) resetResizeState() {
 	s.resizeUndoPushed = false
 }
 
-func (s *annotSession) selectedHandleAt(ix, iy, tol float32) canvas.HandleKind {
+func (s *annotSession) selectedHandleAt(ix, iy, tol, zoom float32) canvas.HandleKind {
 	ann := s.selectedAnn()
 	if ann == nil || s.textEditing {
 		return canvas.HandleNone
 	}
-	return canvas.HitTestAnnotationHandle(*ann, ix, iy, tol)
+	return canvas.HitTestAnnotationHandleScaled(*ann, ix, iy, tol, zoom)
 }
 
-func (s *annotSession) tryStartSelectedHandleDrag(ix, iy, tol float32) bool {
-	kind := s.selectedHandleAt(ix, iy, tol)
+func (s *annotSession) tryStartSelectedHandleDrag(ix, iy, tol, zoom float32) bool {
+	kind := s.selectedHandleAt(ix, iy, tol, zoom)
 	if kind == canvas.HandleNone {
 		return false
 	}

@@ -167,11 +167,9 @@ func (a Annotation) Bounds() (minX, minY, maxX, maxY float32) {
 		for _, line := range lines {
 			maxW = max(maxW, estimateTextWidth(line, fs))
 		}
-		lineH := fs * 1.36
-		padX := max(float32(8), fs*0.42)
-		padY := max(float32(5), fs*0.24)
-		h := float32(len(lines))*lineH + padY*2
-		return a.Start.X - padX*0.65, a.Start.Y - padY, a.Start.X + maxW + padX*1.45, a.Start.Y + h
+		_, padX, padY, _, pillW, pillH := computeTextPillMetrics(fs, maxW, len(lines))
+		px, py := a.Start.X-padX*0.65, a.Start.Y-padY
+		return px, py, px + pillW, py + pillH
 	case ToolMeasure:
 		return float32(a.MeasLeft), float32(a.MeasTop), float32(a.MeasRight), float32(a.MeasBottom)
 	default:
@@ -208,6 +206,19 @@ func (a Annotation) Clone() Annotation {
 	return out
 }
 
+// computeTextPillMetrics returns unified layout metrics in image-pixel space
+// for ToolText bounds, live painter rendering, and SVG/PNG export.
+func computeTextPillMetrics(fs, maxLineW float32, lineCount int) (lineH, padX, padY, rad, pillW, pillH float32) {
+	lineCount = max(1, lineCount)
+	lineH = fs * 1.36
+	padX = max(float32(8), fs*0.42)
+	padY = max(float32(5), fs*0.24)
+	rad = min(float32(10), max(float32(6), fs*0.30))
+	pillW = maxLineW + padX*2.1
+	pillH = float32(lineCount)*lineH + padY*2
+	return lineH, padX, padY, rad, pillW, pillH
+}
+
 // PaletteSwatch is a curated color swatch for annotation tools.
 type PaletteSwatch struct {
 	Name  string
@@ -216,11 +227,14 @@ type PaletteSwatch struct {
 
 var FontSizeSteps = []float32{12, 14, 16, 18, 20, 22, 26, 30, 36, 44, 54, 64, 72}
 
-var StrokeWidthSteps = []struct {
+// StrokeWidthStep defines a single curated stroke-width stop for annotation tools.
+type StrokeWidthStep struct {
 	Dot   float32
 	Width float32
 	Label string
-}{
+}
+
+var StrokeWidthSteps = []StrokeWidthStep{
 	{4, 1.5, "极细"},
 	{6, 3, "细"},
 	{8, 5, "中"},
@@ -249,30 +263,32 @@ func ClampFontSize(fs float32) float32 {
 	return min(MaxFontSize, max(MinFontSize, fs))
 }
 
-func stepFloatStop(stops []float32, cur, eps float32, delta int) float32 {
+func stepStop[T any](stops []T, val func(T) float32, cur, eps float32, delta int) float32 {
+	if len(stops) == 0 {
+		return cur
+	}
 	if delta > 0 {
 		for _, s := range stops {
-			if s > cur+eps {
-				return s
+			if v := val(s); v > cur+eps {
+				return v
 			}
 		}
-		return stops[len(stops)-1]
+		return val(stops[len(stops)-1])
 	}
 	for i := len(stops) - 1; i >= 0; i-- {
-		if stops[i] < cur-eps {
-			return stops[i]
+		if v := val(stops[i]); v < cur-eps {
+			return v
 		}
 	}
-	return stops[0]
+	return val(stops[0])
 }
 
 func StepFontSize(cur float32, delta int) float32 {
-	return stepFloatStop(FontSizeSteps, ClampFontSize(cur), 0.5, delta)
+	return stepStop(FontSizeSteps, func(v float32) float32 { return v }, ClampFontSize(cur), 0.5, delta)
 }
 
 func StepStrokeWidth(cur float32, delta int) float32 {
-	widths := []float32{1.5, 3, 5, 8, 12}
-	return stepFloatStop(widths, cur, 0.25, delta)
+	return stepStop(StrokeWidthSteps, func(s StrokeWidthStep) float32 { return s.Width }, cur, 0.25, delta)
 }
 
 func CounterRadius(a Annotation) float32 {
@@ -335,6 +351,20 @@ func InlineEditorBackdrop(fg ui.Color) ui.Color {
 		return ui.RGBA(15, 23, 42, 0.82)
 	}
 	return ui.RGBA(255, 255, 255, 0.90)
+}
+
+func loupeAccentColor(c ui.Color) ui.Color {
+	if c.A == 0 {
+		return ui.Hex("#FFFFFF")
+	}
+	return c
+}
+
+func counterRingColor(c ui.Color) ui.Color {
+	if RelativeLuminance(c) > 0.72 {
+		return ui.RGBA(15, 23, 42, 0.34)
+	}
+	return ui.Hex("#FFFFFF")
 }
 
 // DefaultPalette provides Apple HIG system colors tuned for crisp annotation legibility.

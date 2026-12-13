@@ -30,50 +30,70 @@ type AnnotationHandle struct {
 	Pos  PointF
 }
 
-// AnnotationHandles returns the interactive control handles for a in image pixel coordinates.
+const minMidpointHandleSpanPx float32 = 28
+
+// AnnotationHandles returns the interactive control handles for a at 1:1 zoom
+// in image pixel coordinates.
 func AnnotationHandles(a Annotation) []AnnotationHandle {
+	return AnnotationHandlesForScale(a, 1)
+}
+
+// AnnotationHandlesForScale returns the visible interactive control handles for a
+// in image pixel coordinates at the given image-to-screen zoom factor.
+// Edge midpoint handles are omitted along any axis whose on-screen span is < 28 px,
+// matching drawSelectionOverlay so invisible handles are never hit-tested.
+func AnnotationHandlesForScale(a Annotation, zoom float32) []AnnotationHandle {
+	if zoom <= 0 {
+		zoom = 1
+	}
 	switch a.Kind {
 	case ToolArrow, ToolLine:
 		return []AnnotationHandle{
 			{Kind: HandleStart, Pos: a.Start},
 			{Kind: HandleEnd, Pos: a.End},
 		}
-	case ToolLoupe:
+	case ToolRect, ToolEllipse, ToolPixelate, ToolSpotlight, ToolLoupe:
 		minX, minY, maxX, maxY := a.Bounds()
+		w, h := maxX-minX, maxY-minY
 		cx, cy := (minX+maxX)*0.5, (minY+maxY)*0.5
-		return []AnnotationHandle{
-			{Kind: HandleLoupeTarget, Pos: LoupeFocusCenter(a)},
-			{Kind: HandleNW, Pos: PointF{X: minX, Y: minY}},
-			{Kind: HandleNE, Pos: PointF{X: maxX, Y: minY}},
-			{Kind: HandleSE, Pos: PointF{X: maxX, Y: maxY}},
-			{Kind: HandleSW, Pos: PointF{X: minX, Y: maxY}},
-			{Kind: HandleN, Pos: PointF{X: cx, Y: minY}},
-			{Kind: HandleE, Pos: PointF{X: maxX, Y: cy}},
-			{Kind: HandleS, Pos: PointF{X: cx, Y: maxY}},
-			{Kind: HandleW, Pos: PointF{X: minX, Y: cy}},
+		handles := make([]AnnotationHandle, 0, 9)
+		if a.Kind == ToolLoupe {
+			handles = append(handles, AnnotationHandle{Kind: HandleLoupeTarget, Pos: LoupeFocusCenter(a)})
 		}
-	case ToolRect, ToolEllipse, ToolPixelate, ToolSpotlight:
-		minX, minY, maxX, maxY := a.Bounds()
-		cx, cy := (minX+maxX)*0.5, (minY+maxY)*0.5
-		return []AnnotationHandle{
-			{Kind: HandleNW, Pos: PointF{X: minX, Y: minY}},
-			{Kind: HandleNE, Pos: PointF{X: maxX, Y: minY}},
-			{Kind: HandleSE, Pos: PointF{X: maxX, Y: maxY}},
-			{Kind: HandleSW, Pos: PointF{X: minX, Y: maxY}},
-			{Kind: HandleN, Pos: PointF{X: cx, Y: minY}},
-			{Kind: HandleE, Pos: PointF{X: maxX, Y: cy}},
-			{Kind: HandleS, Pos: PointF{X: cx, Y: maxY}},
-			{Kind: HandleW, Pos: PointF{X: minX, Y: cy}},
+		handles = append(handles,
+			AnnotationHandle{Kind: HandleNW, Pos: PointF{X: minX, Y: minY}},
+			AnnotationHandle{Kind: HandleNE, Pos: PointF{X: maxX, Y: minY}},
+			AnnotationHandle{Kind: HandleSE, Pos: PointF{X: maxX, Y: maxY}},
+			AnnotationHandle{Kind: HandleSW, Pos: PointF{X: minX, Y: maxY}},
+		)
+		if w*zoom >= minMidpointHandleSpanPx {
+			handles = append(handles,
+				AnnotationHandle{Kind: HandleN, Pos: PointF{X: cx, Y: minY}},
+				AnnotationHandle{Kind: HandleS, Pos: PointF{X: cx, Y: maxY}},
+			)
 		}
+		if h*zoom >= minMidpointHandleSpanPx {
+			handles = append(handles,
+				AnnotationHandle{Kind: HandleE, Pos: PointF{X: maxX, Y: cy}},
+				AnnotationHandle{Kind: HandleW, Pos: PointF{X: minX, Y: cy}},
+			)
+		}
+		return handles
 	default:
 		return nil
 	}
 }
 
-// HitTestAnnotationHandle returns the closest interactive handle of a within tol image pixels.
+// HitTestAnnotationHandle returns the closest interactive handle of a within tol image pixels at 1:1 zoom.
 // Corner handles take priority over midpoint handles when a box is very small.
 func HitTestAnnotationHandle(a Annotation, ix, iy, tol float32) HandleKind {
-	handles := AnnotationHandles(a)
+	return HitTestAnnotationHandleScaled(a, ix, iy, tol, 1)
+}
+
+// HitTestAnnotationHandleScaled returns the closest visible interactive handle of a
+// within tol image pixels at the given image-to-screen zoom factor.
+func HitTestAnnotationHandleScaled(a Annotation, ix, iy, tol, zoom float32) HandleKind {
+	handles := AnnotationHandlesForScale(a, zoom)
 	if len(handles) == 0 {
 		return HandleNone
 	}

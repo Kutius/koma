@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -74,5 +75,48 @@ func TestLoupeTargetHandleDetachAndSnapBack(t *testing.T) {
 	snapped := ApplyHandleDrag(detached, HandleLoupeTarget, 143, 142, false, false)
 	if snapped.HasLoupeTarget {
 		t.Fatalf("expected target dragged near lens center to snap back to in-place mode")
+	}
+}
+
+func TestLoupeZeroAlphaExportUsesWhiteFallback(t *testing.T) {
+	if got := loupeAccentColor(ui.Color{}); got != ui.Hex("#FFFFFF") {
+		t.Fatalf("loupeAccentColor(zero) = %+v, want #FFFFFF", got)
+	}
+
+	loupe := Annotation{
+		ID:             2,
+		Kind:           ToolLoupe,
+		Start:          PointF{X: 140, Y: 40},
+		End:            PointF{X: 220, Y: 120},
+		Color:          ui.Color{}, // zero alpha must fall back to #FFFFFF in both live and SVG export
+		LoupeZoom:      2.0,
+		LoupeRect:      true,
+		HasLoupeTarget: true,
+		LoupeTarget:    PointF{X: 60, Y: 60},
+	}
+
+	svg := strings.ToLower(string(buildAnnotationsSVG(300, 200, []Annotation{loupe})))
+	if !strings.Contains(svg, `stroke="#ffffff"`) {
+		t.Fatalf("expected zero-alpha loupe SVG to use #ffffff fallback stroke, got: %s", svg)
+	}
+	if strings.Contains(svg, `stroke="#000000"`) {
+		t.Fatalf("zero-alpha loupe SVG must not emit #000000 stroke, got: %s", svg)
+	}
+
+	// Also exercise rounded-rect loupe raster path (roundedRectSDF reuse) end-to-end.
+	base := image.NewRGBA(image.Rect(0, 0, 300, 200))
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 300; x++ {
+			col := color.RGBA{R: 24, G: 28, B: 36, A: 255}
+			if x >= 50 && x < 70 && y >= 50 && y < 70 {
+				col = color.RGBA{R: 50, G: 210, B: 110, A: 255}
+			}
+			base.SetRGBA(x, y, col)
+		}
+	}
+	out := RenderComposite(base, []Annotation{loupe})
+	center := out.RGBAAt(180, 80)
+	if center.G < 180 || center.R > 90 {
+		t.Fatalf("expected magnified green patch inside rounded-rect loupe center, got %+v", center)
 	}
 }

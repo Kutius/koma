@@ -51,18 +51,6 @@ func fastHalfErfc(t float64) float64 {
 	return erfcLUT[idx] + (erfcLUT[idx+1]-erfcLUT[idx])*(pos-float64(idx))
 }
 
-// RenderCleanWindow masks src with anti-aliased rounded corners and optionally composites
-// a dual-layer drop shadow on a transparent canvas without mutating src.
-func RenderCleanWindow(src *image.RGBA, opts CleanWindowOptions) *image.RGBA {
-	if src == nil {
-		return nil
-	}
-	if src.Bounds().Dx() <= 0 || src.Bounds().Dy() <= 0 || !opts.Shadow {
-		return RenderCleanWindowInPlace(CloneRGBA(src), opts)
-	}
-	return RenderCleanWindowInPlace(src, opts)
-}
-
 // RenderCleanWindowInPlace applies rounded-corner masking in place when opts.Shadow is false,
 // or allocates a padded canvas with analytical dual-layer drop shadow when opts.Shadow is true.
 func RenderCleanWindowInPlace(src *image.RGBA, opts CleanWindowOptions) *image.RGBA {

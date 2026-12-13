@@ -1,8 +1,11 @@
 package canvas
 
 import (
+	"fmt"
 	"image"
 	"image/color"
+	"math"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -258,6 +261,89 @@ func TestHitTestTextInsideHollowRect(t *testing.T) {
 	// Clicking the hollow rect's border still hits the rect!
 	if got := HitTestAnnotation(anns, 100, 200, 8); got != 1 {
 		t.Fatalf("expected HitTestAnnotation on hollow rect border to hit rect (1), got %d", got)
+	}
+}
+
+func TestTextPillMetricsAndBoundsConsistency(t *testing.T) {
+	cases := []struct {
+		name     string
+		text     string
+		fontSize float32
+	}{
+		{"single_ascii", "Hello Koma", 20},
+		{"single_cjk", "截图高亮标注", 24},
+		{"multiline_mixed", "Koma 截图\nSecond line 123\n第三行测试", 18},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ann := Annotation{
+				ID:       1,
+				Kind:     ToolText,
+				Start:    PointF{X: 120, Y: 80},
+				Color:    ui.Hex("#007AFF"),
+				Text:     tc.text,
+				FontSize: tc.fontSize,
+				Filled:   true,
+			}
+			fs := ClampFontSize(ann.FontSize)
+			lines := strings.Split(ann.Text, "\n")
+			maxW := fs * 1.6
+			var rawMaxW float32
+			for _, line := range lines {
+				w := estimateTextWidth(line, fs)
+				maxW = max(maxW, w)
+				rawMaxW = max(rawMaxW, w)
+			}
+			lineH, padX, padY, rad, pillW, pillH := computeTextPillMetrics(fs, maxW, len(lines))
+			minX, minY, maxX, maxY := ann.Bounds()
+
+			checkNear := func(label string, got, want float32) {
+				t.Helper()
+				if math.Abs(float64(got-want)) > 1e-3 {
+					t.Fatalf("%s: got %.4f, want %.4f", label, got, want)
+				}
+			}
+			checkNear("minX", minX, ann.Start.X-padX*0.65)
+			checkNear("minY", minY, ann.Start.Y-padY)
+			checkNear("boundsW", maxX-minX, pillW)
+			checkNear("boundsH", maxY-minY, pillH)
+
+			// Exported SVG pill geometry must match computeTextPillMetrics exactly (no padY*1.8 or +1 Y drift).
+			_, _, _, _, expW, expH := computeTextPillMetrics(fs, rawMaxW, len(lines))
+			svg := string(buildAnnotationsSVG(640, 480, []Annotation{ann}))
+			wantRect := fmt.Sprintf(`width="%.1f" height="%.1f" rx="%.1f"`, expW, expH, rad)
+			if !strings.Contains(svg, wantRect) {
+				t.Fatalf("SVG pill rect missing %s\nsvg=%s", wantRect, svg)
+			}
+			wantFirstLineY := fmt.Sprintf(`y="%.1f"`, ann.Start.Y)
+			if !strings.Contains(svg, wantFirstLineY) {
+				t.Fatalf("SVG text line 0 missing aligned %s\nsvg=%s", wantFirstLineY, svg)
+			}
+			if len(lines) > 1 {
+				wantLine1Y := fmt.Sprintf(`y="%.1f"`, ann.Start.Y+lineH)
+				if !strings.Contains(svg, wantLine1Y) {
+					t.Fatalf("SVG text line 1 missing aligned %s\nsvg=%s", wantLine1Y, svg)
+				}
+			}
+		})
+	}
+}
+
+func TestStepStrokeWidthMatchesSteps(t *testing.T) {
+	cur := StrokeWidthSteps[0].Width
+	for i := 1; i < len(StrokeWidthSteps); i++ {
+		next := StepStrokeWidth(cur, +1)
+		if next != StrokeWidthSteps[i].Width {
+			t.Fatalf("StepStrokeWidth(%v, +1) = %v, want %v", cur, next, StrokeWidthSteps[i].Width)
+		}
+		cur = next
+	}
+	for i := len(StrokeWidthSteps) - 2; i >= 0; i-- {
+		prev := StepStrokeWidth(cur, -1)
+		if prev != StrokeWidthSteps[i].Width {
+			t.Fatalf("StepStrokeWidth(%v, -1) = %v, want %v", cur, prev, StrokeWidthSteps[i].Width)
+		}
+		cur = prev
 	}
 }
 
