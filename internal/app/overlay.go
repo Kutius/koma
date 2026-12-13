@@ -1355,147 +1355,85 @@ func (p *overlayPane) commitSaveHDR(viewW, viewH float32) {
 	go app.SaveHDRPreferred(hdrCrop, nil)
 }
 
+func (p *overlayPane) liveOCRHost(viewW, viewH float32) liveOCRHost {
+	app := p.sessionApp()
+	winRef := p.win
+	var onClose func()
+	var isClosed func() bool
+	if p.session != nil {
+		onClose = p.session.closeAll
+		isClosed = p.session.isClosed
+	}
+	return liveOCRHost{
+		App:          app,
+		State:        &p.liveOCR,
+		SkipAutoCopy: &p.liveOCRSkipAutoCopy,
+		PrepareImage: func() (*image.RGBA, image.Rectangle) {
+			if !p.hasSelection || p.capture.Image == nil {
+				return nil, image.Rectangle{}
+			}
+			return p.capture.Image, p.selectionPxRect(viewW, viewH)
+		},
+		Invalidate: func() {
+			if winRef != nil {
+				winRef.Update(func() {})
+			}
+		},
+		OnBeforeEnter: func() {
+			p.activeTool = canvas.ToolSelect
+			p.selectedIdx = -1
+		},
+		OnOCRResult: func(srcImg *image.RGBA, res winapi.OCRResult, region image.Rectangle) {
+			p.cacheSmartRedactWords(srcImg, res.Words, region)
+		},
+		OnClose:        onClose,
+		IsClosed:       isClosed,
+		Notify:         p.setRedactNotice,
+		CopyNotice:     "已复制 %d 字",
+		AutoCopyNotice: "已识别并复制 %d 字到剪贴板",
+		OpenURLErrMsg:  "打开链接失败，已复制链接",
+		LogCopy: func(chars int, auto bool) {
+			if app != nil {
+				app.LogEvent("ocr", "overlay copy chars=%d auto=%v", chars, auto)
+			}
+		},
+		Annot: &p.annotSession,
+		OnAfterRedact: func(n int) {
+			p.activeTool = canvas.ToolPixelate
+			p.setRedactNotice(fmt.Sprintf("已打码 %d 处", n))
+		},
+		ExportWindowImage: func(_ bool) *image.RGBA {
+			return p.renderFinalSelection(viewW, viewH)
+		},
+	}
+}
+
 func (p *overlayPane) toggleLiveOCR(viewW, viewH float32) {
 	p.commitTextEdit()
-	if p.liveOCR.Active {
-		p.exitLiveOCR()
-		return
-	}
-	p.activeTool = canvas.ToolSelect
-	p.selectedIdx = -1
-	eng := ocr.EngineSystem
-	if p.session != nil && p.session.app != nil {
-		eng = p.session.app.OCREngine()
-	}
-	p.startLiveOCR(viewW, viewH, eng, false)
+	p.liveOCRHost(viewW, viewH).Toggle()
 }
 
 func (p *overlayPane) exitLiveOCR() {
-	p.liveOCRSkipAutoCopy = false
-	p.liveOCR.Exit()
+	p.liveOCRHost(0, 0).Exit()
 }
 
 func (p *overlayPane) startLiveOCR(viewW, viewH float32, eng ocr.Engine, force bool) {
-	if !p.hasSelection || p.capture.Image == nil {
-		return
-	}
-	relPx := p.selectionPxRect(viewW, viewH)
-	winRef := p.win
-	if p.liveOCR.StartAsync(p.session.app, p.capture.Image, relPx, eng, force, func() {
-		if winRef != nil {
-			winRef.Update(func() {})
-		}
-	}) {
-		p.maybeAutoCopyLiveOCR()
-	}
+	p.liveOCRHost(viewW, viewH).Start(eng, force)
 }
 
 func (p *overlayPane) drainPendingLiveOCR() (closed bool) {
-	if !p.liveOCR.Drain(p.capture.Image, func(res winapi.OCRResult, region image.Rectangle) {
-		p.cacheSmartRedactWords(p.capture.Image, res.Words, region)
-	}) {
+	if !p.liveOCR.Active {
 		return false
 	}
-	return p.maybeAutoCopyLiveOCR()
-}
-
-func (p *overlayPane) maybeAutoCopyLiveOCR() (closed bool) {
-	if p.liveOCRSkipAutoCopy || !p.liveOCR.Active || p.liveOCR.Loading || !p.liveOCR.HasText() {
-		return false
-	}
-	app := p.sessionApp()
-	if app == nil || !app.OCRAutoCopy() {
-		return false
-	}
-	p.copyLiveOCRTextOpts(true, true)
-	return p.session.isClosed()
+	return p.liveOCRHost(0, 0).Drain(p.capture.Image)
 }
 
 func (p *overlayPane) copyLiveOCRText(closeAfter bool) {
-	p.copyLiveOCRTextOpts(closeAfter, false)
-}
-
-func (p *overlayPane) copyLiveOCRTextOpts(closeAfter, autoCopy bool) {
-	txt, _ := p.liveOCR.TextForCopy()
-	if strings.TrimSpace(txt) == "" {
-		return
-	}
-	n := len([]rune(txt))
-	app := p.sessionApp()
-	if app != nil {
-		app.writeClipboardText(txt)
-	} else {
-		mygo.Clipboard.WriteText(txt)
-	}
-	if closeAfter {
-		if app != nil {
-			app.LogEvent("ocr", "overlay copy chars=%d auto=%v", n, autoCopy)
-		}
-		p.session.closeAll()
-		if app != nil {
-			if autoCopy {
-				app.NotifyToast(fmt.Sprintf("已识别并复制 %d 字到剪贴板", n))
-			} else {
-				app.NotifyToast(fmt.Sprintf("已复制 %d 字到剪贴板", n))
-			}
-		}
-		return
-	}
-	p.setRedactNotice(fmt.Sprintf("已复制 %d 字", n))
-}
-
-func (p *overlayPane) openLiveOCRURL(u string) {
-	if u == "" {
-		return
-	}
-	app := p.sessionApp()
-	if err := mygo.Shell.OpenExternal(u); err != nil {
-		if app != nil {
-			app.writeClipboardText(u)
-		} else {
-			mygo.Clipboard.WriteText(u)
-		}
-		p.session.closeAll()
-		if app != nil {
-			app.NotifyToast("打开链接失败，已复制链接")
-		}
-		return
-	}
-	p.session.closeAll()
-	if app != nil {
-		app.NotifyToast("已打开链接")
-	}
-}
-
-func (p *overlayPane) redactLiveOCRSelection() {
-	if p.capture.Image == nil {
-		return
-	}
-	rects := p.liveOCR.SelectedRectsPx()
-	if n := p.redactPixelRects(rects, p.capture.Image.Bounds()); n > 0 {
-		p.exitLiveOCR()
-		p.activeTool = canvas.ToolPixelate
-		p.setRedactNotice(fmt.Sprintf("已打码 %d 处", n))
-	}
+	p.liveOCRHost(0, 0).CopyText(closeAfter, false)
 }
 
 func (p *overlayPane) openLiveOCRTextWindow(viewW, viewH float32) {
-	txt := p.liveOCR.AllText()
-	lines := p.liveOCR.LineCount()
-	eng := p.liveOCR.Engine
-	finalImg := p.renderFinalSelection(viewW, viewH)
-	app := p.session.app
-	p.session.closeAll()
-	if app == nil {
-		return
-	}
-	if strings.TrimSpace(txt) != "" {
-		app.OpenOCRTextWindow(finalImg, txt, lines, eng)
-		return
-	}
-	if finalImg != nil {
-		app.RecognizeTextFromImage(finalImg)
-	}
+	p.liveOCRHost(viewW, viewH).OpenTextWindow()
 }
 
 func (p *overlayPane) commitLongCapture(viewW, viewH float32) {
@@ -1603,36 +1541,4 @@ func (p *overlayPane) triggerSmartRedact(viewW, viewH float32) {
 		}); ok {
 		p.setRedactNotice(msg)
 	}
-}
-
-func filterNonOverlappingRedactions(existing, candidates []canvas.Annotation) []canvas.Annotation {
-	if len(candidates) == 0 {
-		return nil
-	}
-	out := make([]canvas.Annotation, 0, len(candidates))
-	for _, cand := range candidates {
-		cMinX, cMinY, cMaxX, cMaxY := cand.Bounds()
-		cr := image.Rect(int(cMinX), int(cMinY), int(cMaxX), int(cMaxY))
-		cArea := cr.Dx() * cr.Dy()
-		if cArea <= 0 {
-			continue
-		}
-		dup := false
-		for _, ex := range existing {
-			if ex.Kind != canvas.ToolPixelate {
-				continue
-			}
-			eMinX, eMinY, eMaxX, eMaxY := ex.Bounds()
-			er := image.Rect(int(eMinX), int(eMinY), int(eMaxX), int(eMaxY))
-			inter := cr.Intersect(er)
-			if !inter.Empty() && float64(inter.Dx()*inter.Dy())/float64(cArea) >= 0.72 {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			out = append(out, cand)
-		}
-	}
-	return out
 }

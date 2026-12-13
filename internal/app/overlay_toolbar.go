@@ -367,20 +367,8 @@ func (p *overlayPane) renderLiveOCRSelectionPill(c *ui.Context, viewW, viewH flo
 	if p.capture.Image == nil || viewW <= 0 || viewH <= 0 {
 		return
 	}
-	selPx, ok := p.liveOCR.SelectionBoundsPx()
-	if !ok {
-		return
-	}
 	iw := float32(max(1, p.capture.Image.Bounds().Dx()))
 	ih := float32(max(1, p.capture.Image.Bounds().Dy()))
-	pxToDipX := viewW / iw
-	pxToDipY := viewH / ih
-	selDip := ui.Rect{
-		X: float32(selPx.Min.X) * pxToDipX,
-		Y: float32(selPx.Min.Y) * pxToDipY,
-		W: float32(selPx.Dx()) * pxToDipX,
-		H: float32(selPx.Dy()) * pxToDipY,
-	}
 
 	// Compute toolbar rects to avoid overlapping qq-main-bar / qq-sub-bar.
 	x0, y0, x1, y1 := p.normSel()
@@ -402,21 +390,9 @@ func (p *overlayPane) renderLiveOCRSelectionPill(c *ui.Context, viewW, viewH flo
 	if !p.hasBarKind {
 		surf, inks = glasswork.Dark(), glasswork.KindDark.Inks()
 	}
-	renderLiveOCRQuickCopyPill(
-		c,
-		"qq-ocr-copy-pill",
-		selDip,
-		viewW, viewH,
-		avoid,
-		surf, inks,
-		p.liveOCR.SelectedText(),
-		func() { p.copyLiveOCRText(true) },
-		func() { p.liveOCR.ClearSelection() },
-		liveOCRQuickPillActions{
-			OnOpenURL: func(u string) { p.openLiveOCRURL(u) },
-			OnRedact:  func() { p.redactLiveOCRSelection() },
-			IsClosed:  p.session.isClosed,
-		},
+	p.liveOCRHost(viewW, viewH).RenderSelectionPill(
+		c, "qq-ocr-copy-pill", 0, 0, viewW/iw, viewH/ih, viewW, viewH,
+		avoid, surf, inks, p.capture.Image.Bounds(),
 	)
 }
 

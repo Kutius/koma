@@ -671,31 +671,17 @@ func (e *EditorState) renderStudioLiveOCRSelectionPill(c *ui.Context, tk appleTo
 	if e.baseImg == nil {
 		return
 	}
-	selPx, ok := e.liveOCR.SelectionBoundsPx()
-	if !ok {
-		return
-	}
 	viewW, viewH := c.Size()
 	if viewW <= 0 || viewH <= 0 {
 		return
-	}
-	selDip := ui.Rect{
-		X: e.panX + float32(selPx.Min.X)*e.zoom,
-		Y: e.panY + float32(selPx.Min.Y)*e.zoom,
-		W: float32(selPx.Dx()) * e.zoom,
-		H: float32(selPx.Dy()) * e.zoom,
 	}
 	avoid := []ui.Rect{
 		{X: 0, Y: 0, W: viewW, H: 60},
 		{X: 0, Y: viewH - 122, W: viewW, H: 122},
 	}
-	renderLiveOCRQuickCopyPill(
-		c, "studio-ocr-copy-pill", selDip, viewW, viewH, avoid, tk.glass, tk.inks,
-		e.liveOCR.SelectedText(), e.copyLiveOCRText, e.liveOCR.ClearSelection,
-		liveOCRQuickPillActions{
-			OnOpenURL: e.openLiveOCRURL,
-			OnRedact:  e.redactLiveOCRSelection,
-		},
+	e.liveOCRHost().RenderSelectionPill(
+		c, "studio-ocr-copy-pill", e.panX, e.panY, e.zoom, e.zoom, viewW, viewH,
+		avoid, tk.glass, tk.inks, e.baseImg.Bounds(),
 	)
 }
 

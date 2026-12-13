@@ -92,3 +92,71 @@ func TestPhase4LiveTextSelectionOneClickRedact(t *testing.T) {
 		t.Fatalf("expected 1 ToolPixelate redaction block, got %+v", anns)
 	}
 }
+
+func TestSmartRedactCacheHitMatchesCacheMiss(t *testing.T) {
+	a := New()
+	img := makeTwoToneTestImage(640, 260)
+	rawWords := []winapi.OCRWord{
+		{Text: "密码：MyS3cret!Pass", Rect: image.Rect(24, 30, 260, 56)},
+		{Text: "API", Rect: image.Rect(24, 80, 62, 106)},
+		{Text: "Key:", Rect: image.Rect(68, 80, 114, 106)},
+		{Text: "sk-proj-9a8b7c6d5e4f3a2b1c0d9e8f", Rect: image.Rect(122, 80, 480, 106)},
+		{Text: "手机号：13800138000", Rect: image.Rect(24, 130, 240, 156)},
+	}
+
+	// 1. Studio: cache-miss vs cache-hit (warmed via cacheSmartRedactWords as Live Text does)
+	missEd := NewEditorState(a)
+	missEd.LoadImage(img, "miss")
+	if n := missEd.ApplyOCRWordsForTest(rawWords); n != 3 {
+		t.Fatalf("cache-miss expected 3 redactions, got %d: %+v", n, missEd.Annotations())
+	}
+
+	hitEd := NewEditorState(a)
+	hitEd.LoadImage(img, "hit")
+	hitEd.cacheSmartRedactWords(hitEd.baseImg, rawWords, hitEd.baseImg.Bounds())
+	msg, ok := hitEd.startSmartRedact(a, hitEd.baseImg, hitEd.baseImg.Bounds(),
+		canvas.ToolPixelate, hitEd.mosaicStyle, int(hitEd.blockSize), &hitEd.annotSession,
+		"已智能打码 %d 处", "无", nil)
+	if !ok {
+		t.Fatalf("expected cache-hit startSmartRedact to complete synchronously")
+	}
+	missAnns, hitAnns := missEd.Annotations(), hitEd.Annotations()
+	if len(hitAnns) != len(missAnns) {
+		t.Fatalf("cache-hit produced %d redactions (%q), want %d matching cache-miss\nmiss=%+v\nhit=%+v",
+			len(hitAnns), msg, len(missAnns), missAnns, hitAnns)
+	}
+	for i := range missAnns {
+		if missAnns[i].Start != hitAnns[i].Start || missAnns[i].End != hitAnns[i].End {
+			t.Fatalf("redaction[%d] mismatch: cache-hit (%v..%v) != cache-miss (%v..%v)",
+				i, hitAnns[i].Start, hitAnns[i].End, missAnns[i].Start, missAnns[i].End)
+		}
+	}
+
+	// 2. Overlay (non-zero selection offset): cache-miss vs cache-hit
+	ovImg := makeTwoToneTestImage(860, 520)
+	missOv := NewTestOverlayView(a, ovImg, canvas.ToolPixelate)
+	sel := missOv.pane.selectionPxRect(860, 520)
+	if n := missOv.pane.applyAndCache(a, missOv.pane.capture.Image, rawWords, sel,
+		canvas.ToolPixelate, missOv.pane.mosaicStyle, int(missOv.pane.blockSize), &missOv.pane.annotSession); n != 3 {
+		t.Fatalf("overlay cache-miss expected 3 redactions, got %d", n)
+	}
+
+	hitOv := NewTestOverlayView(a, ovImg, canvas.ToolPixelate)
+	hitOv.pane.cacheSmartRedactWords(hitOv.pane.capture.Image, rawWords, sel)
+	if _, ok := hitOv.pane.startSmartRedact(a, hitOv.pane.capture.Image, sel,
+		canvas.ToolPixelate, hitOv.pane.mosaicStyle, int(hitOv.pane.blockSize), &hitOv.pane.annotSession,
+		"已智能打码 %d 处", "无", nil); !ok {
+		t.Fatalf("expected overlay cache-hit startSmartRedact to complete synchronously")
+	}
+	if len(hitOv.pane.annotations) != len(missOv.pane.annotations) {
+		t.Fatalf("overlay cache-hit produced %d redactions, want %d",
+			len(hitOv.pane.annotations), len(missOv.pane.annotations))
+	}
+	for i := range missOv.pane.annotations {
+		a0, a1 := missOv.pane.annotations[i], hitOv.pane.annotations[i]
+		if a0.Start != a1.Start || a0.End != a1.End {
+			t.Fatalf("overlay redaction[%d] mismatch: cache-hit (%v..%v) != cache-miss (%v..%v)",
+				i, a1.Start, a1.End, a0.Start, a0.End)
+		}
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -147,123 +146,83 @@ func (e *EditorState) clearRedactCache() {
 	e.liveOCR.Reset()
 }
 
+func (e *EditorState) liveOCRHost() liveOCRHost {
+	appRef := e.app
+	return liveOCRHost{
+		App:          appRef,
+		State:        &e.liveOCR,
+		SkipAutoCopy: &e.liveOCRSkipAutoCopy,
+		PrepareImage: func() (*image.RGBA, image.Rectangle) {
+			if e.baseImg == nil {
+				return nil, image.Rectangle{}
+			}
+			return e.baseImg, e.baseImg.Bounds()
+		},
+		Invalidate: func() {
+			if appRef != nil {
+				appRef.invalidateEditor()
+			}
+		},
+		OnBeforeEnter: func() {
+			e.selectedIdx = -1
+		},
+		OnOCRResult: func(srcImg *image.RGBA, res winapi.OCRResult, region image.Rectangle) {
+			e.cacheSmartRedactWords(srcImg, res.Words, region)
+		},
+		Notify:         e.SetToast,
+		CopyNotice:     "已复制 %d 字到剪贴板",
+		AutoCopyNotice: "已识别并复制 %d 字到剪贴板",
+		OpenURLErrMsg:  "打开链接失败，已复制链接",
+		Annot:          &e.annotSession,
+		OnAfterRedact: func(n int) {
+			e.tool = canvas.ToolPixelate
+			e.SetToast(fmt.Sprintf("已打码 %d 处", n))
+		},
+		ExportWindowImage: func(_ bool) *image.RGBA {
+			if e.app == nil {
+				return nil
+			}
+			return e.ExportComposite()
+		},
+	}
+}
+
 func (e *EditorState) toggleLiveOCR() {
 	if e.baseImg == nil {
 		return
 	}
 	e.commitTextEdit()
-	if e.liveOCR.Active {
-		e.exitLiveOCR()
-		return
-	}
-	e.selectedIdx = -1
-	eng := ocr.EngineSystem
-	if e.app != nil {
-		eng = e.app.OCREngine()
-	}
-	e.startLiveOCR(eng, false)
+	e.liveOCRHost().Toggle()
 }
 
 func (e *EditorState) exitLiveOCR() {
-	e.liveOCRSkipAutoCopy = false
-	e.liveOCR.Exit()
+	e.liveOCRHost().Exit()
 }
 
 func (e *EditorState) startLiveOCR(eng ocr.Engine, force bool) {
-	if e.baseImg == nil {
-		return
-	}
-	appRef := e.app
-	if e.liveOCR.StartAsync(appRef, e.baseImg, e.baseImg.Bounds(), eng, force, func() {
-		if appRef != nil {
-			appRef.invalidateEditor()
-		}
-	}) {
-		e.maybeAutoCopyLiveOCR()
-	}
+	e.liveOCRHost().Start(eng, force)
 }
 
 func (e *EditorState) drainPendingLiveOCR() {
-	if e.liveOCR.Drain(e.baseImg, func(res winapi.OCRResult, region image.Rectangle) {
-		e.cacheSmartRedactWords(e.baseImg, res.Words, region)
-	}) {
-		e.maybeAutoCopyLiveOCR()
-	}
-}
-
-func (e *EditorState) maybeAutoCopyLiveOCR() {
-	if e.liveOCRSkipAutoCopy || !e.liveOCR.Active || e.liveOCR.Loading || !e.liveOCR.HasText() {
+	if !e.liveOCR.Active {
 		return
 	}
-	if e.app == nil || !e.app.OCRAutoCopy() {
-		return
-	}
-	e.copyLiveOCRTextOpts(true)
+	e.liveOCRHost().Drain(e.baseImg)
 }
 
 func (e *EditorState) copyLiveOCRText() {
-	e.copyLiveOCRTextOpts(false)
-}
-
-func (e *EditorState) copyLiveOCRTextOpts(autoCopy bool) {
-	txt, _ := e.liveOCR.TextForCopy()
-	if strings.TrimSpace(txt) == "" {
-		return
-	}
-	if e.app != nil {
-		e.app.writeClipboardText(txt)
-	} else {
-		mygo.Clipboard.WriteText(txt)
-	}
-	n := len([]rune(txt))
-	if autoCopy {
-		e.SetToast(fmt.Sprintf("已识别并复制 %d 字到剪贴板", n))
-	} else {
-		e.SetToast(fmt.Sprintf("已复制 %d 字到剪贴板", n))
-	}
-}
-
-func (e *EditorState) openLiveOCRURL(u string) {
-	if u == "" {
-		return
-	}
-	if err := mygo.Shell.OpenExternal(u); err != nil {
-		if e.app != nil {
-			e.app.writeClipboardText(u)
-		} else {
-			mygo.Clipboard.WriteText(u)
-		}
-		e.SetToast("打开链接失败，已复制链接")
-		return
-	}
-	e.SetToast("已打开链接")
+	e.liveOCRHost().CopyText(false, false)
 }
 
 func (e *EditorState) redactLiveOCRSelection() {
 	if e.baseImg == nil {
 		return
 	}
-	rects := e.liveOCR.SelectedRectsPx()
-	if n := e.redactPixelRects(rects, e.baseImg.Bounds()); n > 0 {
-		e.exitLiveOCR()
-		e.tool = canvas.ToolPixelate
-		e.SetToast(fmt.Sprintf("已打码 %d 处", n))
-	}
+	e.liveOCRHost().RedactSelection(e.baseImg.Bounds())
 }
 
 func (e *EditorState) openLiveOCRTextWindow() {
-	if e.app == nil {
-		return
-	}
-	txt, lines, eng := e.liveOCR.AllText(), e.liveOCR.LineCount(), e.liveOCR.Engine
-	comp := e.ExportComposite()
-	if strings.TrimSpace(txt) != "" {
-		e.app.OpenOCRTextWindow(comp, txt, lines, eng)
-		return
-	}
-	if comp != nil {
-		e.app.RecognizeTextFromImage(comp)
-	}
+	e.liveOCRHost().OpenTextWindow()
 }
 
 func (e *EditorState) drainPendingRedact() {

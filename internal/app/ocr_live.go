@@ -2,6 +2,7 @@ package app
 
 import (
 	"cmp"
+	"fmt"
 	"image"
 	"math"
 	"sort"
@@ -10,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/glasswork"
@@ -242,6 +244,9 @@ func (s *liveTextState) StartAsync(
 // non-nil) receives the raw OCRResult & region so the caller can warm Smart
 // Redact's interactive token cache at the same time.
 func (s *liveTextState) Drain(srcImg *image.RGBA, onResult func(res winapi.OCRResult, region image.Rectangle)) bool {
+	if !s.Active {
+		return false
+	}
 	s.mu.Lock()
 	out := s.pending
 	gen := s.gen
@@ -1469,4 +1474,251 @@ func renderLiveOCRQuickCopyPill(
 			onClear()
 		}
 	})
+}
+
+// liveOCRHost encapsulates window-specific callbacks to drive Live Text OCR
+// uniformly across the Capture Overlay, Companion Studio, and Floating Pin windows.
+type liveOCRHost struct {
+	App          *App
+	State        *liveTextState
+	SkipAutoCopy *bool // nil disables OCRAutoCopy (e.g. Floating Pin)
+
+	PrepareImage func() (*image.RGBA, image.Rectangle)
+	Invalidate   func()
+
+	OnBeforeEnter func()
+	OnAfterExit   func()
+	OnOCRResult   func(srcImg *image.RGBA, res winapi.OCRResult, region image.Rectangle)
+	OnClose       func()
+	IsClosed      func() bool
+
+	Notify         func(msg string)
+	CopyNotice     string
+	AutoCopyNotice string
+	OpenURLErrMsg  string
+	LogCopy        func(chars int, auto bool)
+
+	Annot         *annotSession
+	OnAfterRedact func(count int)
+
+	ExportWindowImage func(hasText bool) *image.RGBA
+}
+
+func (h liveOCRHost) writeClipboard(text string) {
+	if h.App != nil {
+		h.App.writeClipboardText(text)
+	} else {
+		mygo.Clipboard.WriteText(text)
+	}
+}
+
+func (h liveOCRHost) Toggle() {
+	if h.State.Active {
+		h.Exit()
+		return
+	}
+	if h.OnBeforeEnter != nil {
+		h.OnBeforeEnter()
+	}
+	eng := ocr.EngineSystem
+	if h.App != nil {
+		eng = h.App.OCREngine()
+	}
+	h.Start(eng, false)
+}
+
+func (h liveOCRHost) Exit() {
+	if h.SkipAutoCopy != nil {
+		*h.SkipAutoCopy = false
+	}
+	h.State.Exit()
+	if h.OnAfterExit != nil {
+		h.OnAfterExit()
+	}
+}
+
+func (h liveOCRHost) Start(eng ocr.Engine, force bool) {
+	if h.PrepareImage == nil {
+		return
+	}
+	img, region := h.PrepareImage()
+	if img == nil {
+		return
+	}
+	if h.State.StartAsync(h.App, img, region, eng, force, h.Invalidate) {
+		h.MaybeAutoCopy()
+	}
+}
+
+func (h liveOCRHost) Drain(srcImg *image.RGBA) (closed bool) {
+	if !h.State.Active {
+		return false
+	}
+	var onResult func(res winapi.OCRResult, region image.Rectangle)
+	if h.OnOCRResult != nil {
+		onResult = func(res winapi.OCRResult, region image.Rectangle) {
+			h.OnOCRResult(srcImg, res, region)
+		}
+	}
+	if !h.State.Drain(srcImg, onResult) {
+		return false
+	}
+	return h.MaybeAutoCopy()
+}
+
+func (h liveOCRHost) MaybeAutoCopy() (closed bool) {
+	if h.SkipAutoCopy == nil || *h.SkipAutoCopy || !h.State.Active || h.State.Loading || !h.State.HasText() {
+		return false
+	}
+	if h.App == nil || !h.App.OCRAutoCopy() {
+		return false
+	}
+	h.CopyText(h.OnClose != nil, true)
+	if h.IsClosed != nil {
+		return h.IsClosed()
+	}
+	return false
+}
+
+func (h liveOCRHost) CopyText(closeAfter, autoCopy bool) {
+	txt, _ := h.State.TextForCopy()
+	if strings.TrimSpace(txt) == "" {
+		return
+	}
+	n := len([]rune(txt))
+	h.writeClipboard(txt)
+	if closeAfter && h.OnClose != nil {
+		if h.LogCopy != nil {
+			h.LogCopy(n, autoCopy)
+		}
+		app := h.App
+		h.OnClose()
+		if app != nil {
+			if autoCopy {
+				app.NotifyToast(fmt.Sprintf("已识别并复制 %d 字到剪贴板", n))
+			} else {
+				app.NotifyToast(fmt.Sprintf("已复制 %d 字到剪贴板", n))
+			}
+		}
+		return
+	}
+	if h.Notify != nil {
+		noticeFmt := h.CopyNotice
+		if autoCopy && h.AutoCopyNotice != "" {
+			noticeFmt = h.AutoCopyNotice
+		}
+		if noticeFmt != "" {
+			h.Notify(fmt.Sprintf(noticeFmt, n))
+		}
+	}
+}
+
+func (h liveOCRHost) OpenURL(u string) {
+	if u == "" {
+		return
+	}
+	err := mygo.Shell.OpenExternal(u)
+	if err != nil {
+		h.writeClipboard(u)
+	}
+	errMsg := h.OpenURLErrMsg
+	if errMsg == "" {
+		errMsg = "打开链接失败，已复制链接"
+	}
+	if h.OnClose != nil {
+		app := h.App
+		h.OnClose()
+		if app != nil {
+			if err != nil {
+				app.NotifyToast(errMsg)
+			} else {
+				app.NotifyToast("已打开链接")
+			}
+		}
+		return
+	}
+	if h.Notify != nil {
+		if err != nil {
+			h.Notify(errMsg)
+		} else {
+			h.Notify("已打开链接")
+		}
+	}
+}
+
+func (h liveOCRHost) RedactSelection(clip image.Rectangle) {
+	if h.Annot == nil || clip.Empty() {
+		return
+	}
+	rects := h.State.SelectedRectsPx()
+	if n := h.Annot.redactPixelRects(rects, clip); n > 0 {
+		h.Exit()
+		if h.OnAfterRedact != nil {
+			h.OnAfterRedact(n)
+		}
+	}
+}
+
+func (h liveOCRHost) OpenTextWindow() {
+	txt := h.State.AllText()
+	lines := h.State.LineCount()
+	eng := h.State.Engine
+	hasText := strings.TrimSpace(txt) != ""
+	var img *image.RGBA
+	if h.ExportWindowImage != nil {
+		img = h.ExportWindowImage(hasText)
+	}
+	app := h.App
+	if h.OnClose != nil {
+		h.OnClose()
+	}
+	if app == nil {
+		return
+	}
+	if hasText {
+		app.OpenOCRTextWindow(img, txt, lines, eng)
+		return
+	}
+	if img != nil {
+		app.RecognizeTextFromImage(img)
+	}
+}
+
+func (h liveOCRHost) RenderSelectionPill(
+	c *ui.Context,
+	key string,
+	ox, oy, sx, sy float32,
+	viewW, viewH float32,
+	avoid []ui.Rect,
+	surf glasswork.Surface,
+	inks glasswork.InkColors,
+	redactClip image.Rectangle,
+) {
+	if viewW <= 0 || viewH <= 0 {
+		return
+	}
+	selPx, ok := h.State.SelectionBoundsPx()
+	if !ok {
+		return
+	}
+	selDip := ui.Rect{
+		X: ox + float32(selPx.Min.X)*sx,
+		Y: oy + float32(selPx.Min.Y)*sy,
+		W: float32(selPx.Dx()) * sx,
+		H: float32(selPx.Dy()) * sy,
+	}
+	act := liveOCRQuickPillActions{
+		OnOpenURL: h.OpenURL,
+		IsClosed:  h.IsClosed,
+	}
+	if h.Annot != nil && !redactClip.Empty() {
+		act.OnRedact = func() { h.RedactSelection(redactClip) }
+	}
+	renderLiveOCRQuickCopyPill(
+		c, key, selDip, viewW, viewH, avoid, surf, inks,
+		h.State.SelectedText(),
+		func() { h.CopyText(h.OnClose != nil, false) },
+		h.State.ClearSelection,
+		act,
+	)
 }

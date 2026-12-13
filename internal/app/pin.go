@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"strings"
 	"sync"
 	"time"
 
@@ -15,7 +14,6 @@ import (
 	"koma/internal/canvas"
 	"koma/internal/glasswork"
 	"koma/internal/icons"
-	"koma/internal/ocr"
 	"koma/internal/qr"
 	"koma/internal/winapi"
 )
@@ -224,6 +222,50 @@ func (p *PinWindow) toggleCollapse() {
 	}
 }
 
+func (p *PinWindow) liveOCRHost() liveOCRHost {
+	winRef := p.win
+	return liveOCRHost{
+		App:   p.app,
+		State: &p.liveOCR,
+		PrepareImage: func() (*image.RGBA, image.Rectangle) {
+			if p.kind != pinKindImage || len(p.pngBytes) == 0 {
+				return nil, image.Rectangle{}
+			}
+			if p.ocrImg == nil {
+				p.ocrImg = decodeImageRGBA(p.pngBytes)
+			}
+			if p.ocrImg == nil {
+				return nil, image.Rectangle{}
+			}
+			p.imgW, p.imgH = p.ocrImg.Bounds().Dx(), p.ocrImg.Bounds().Dy()
+			return p.ocrImg, p.ocrImg.Bounds()
+		},
+		Invalidate: func() {
+			if winRef != nil {
+				winRef.Update(func() {})
+			}
+		},
+		OnAfterExit: func() {
+			if p.ocrImg != nil {
+				p.ocrImg = nil
+				reclaimMemoryAsync()
+			}
+		},
+		Notify:        p.flashHUD,
+		CopyNotice:    "已复制 %d 字",
+		OpenURLErrMsg: "打开失败，已复制链接",
+		ExportWindowImage: func(hasText bool) *image.RGBA {
+			if p.app == nil {
+				return nil
+			}
+			if hasText && p.ocrImg != nil {
+				return canvas.CloneRGBA(p.ocrImg)
+			}
+			return decodeImageRGBA(p.pngBytes)
+		},
+	}
+}
+
 func (p *PinWindow) toggleLiveOCR() {
 	if p.kind != pinKindImage || len(p.pngBytes) == 0 {
 		return
@@ -231,71 +273,19 @@ func (p *PinWindow) toggleLiveOCR() {
 	if p.collapsed {
 		p.toggleCollapse()
 	}
-	if p.liveOCR.Active {
-		p.exitLiveOCR()
-		return
-	}
-	eng := ocr.EngineSystem
-	if p.app != nil {
-		eng = p.app.OCREngine()
-	}
-	p.startLiveOCR(eng, false)
-}
-
-func (p *PinWindow) startLiveOCR(eng ocr.Engine, force bool) {
-	if p.kind != pinKindImage || len(p.pngBytes) == 0 {
-		return
-	}
-	if p.ocrImg == nil {
-		p.ocrImg = decodeImageRGBA(p.pngBytes)
-	}
-	if p.ocrImg == nil {
-		return
-	}
-	p.imgW, p.imgH = p.ocrImg.Bounds().Dx(), p.ocrImg.Bounds().Dy()
-	w := p.win
-	p.liveOCR.StartAsync(p.app, p.ocrImg, p.ocrImg.Bounds(), eng, force, func() {
-		if w != nil {
-			w.Update(func() {})
-		}
-	})
+	p.liveOCRHost().Toggle()
 }
 
 func (p *PinWindow) exitLiveOCR() {
-	if !p.liveOCR.Active && p.ocrImg == nil {
-		return
-	}
-	p.liveOCR.Exit()
-	if p.ocrImg != nil {
-		p.ocrImg = nil
-		reclaimMemoryAsync()
-	}
+	p.liveOCRHost().Exit()
 }
 
 func (p *PinWindow) copyLiveOCRText() {
-	txt, _ := p.liveOCR.TextForCopy()
-	if strings.TrimSpace(txt) == "" {
-		return
-	}
-	p.copyTextValue(txt)
-	p.flashHUD(fmt.Sprintf("已复制 %d 字", len([]rune(txt))))
+	p.liveOCRHost().CopyText(false, false)
 }
 
 func (p *PinWindow) openLiveOCRTextWindow() {
-	if p.app == nil {
-		return
-	}
-	if txt := p.liveOCR.AllText(); strings.TrimSpace(txt) != "" {
-		var imgCopy *image.RGBA
-		if p.ocrImg != nil {
-			imgCopy = canvas.CloneRGBA(p.ocrImg)
-		} else {
-			imgCopy = decodeImageRGBA(p.pngBytes)
-		}
-		p.app.OpenOCRTextWindow(imgCopy, txt, p.liveOCR.LineCount(), p.liveOCR.Engine)
-		return
-	}
-	p.withDecodedImage(p.app.RecognizeTextFromImage)
+	p.liveOCRHost().OpenTextWindow()
 }
 
 func (p *PinWindow) dipToImgPx(dx, dy float32) (float32, float32) {
@@ -920,36 +910,12 @@ func (p *PinWindow) view(c *ui.Context) {
 
 			// Floating quick-copy pill when user selects text in Pin Live Text mode
 			if !p.liveOCR.Loading && p.liveOCR.HasSelection() && !p.liveOCR.Dragging {
-				if selPx, ok := p.liveOCR.SelectionBoundsPx(); ok {
-					ox, oy, sx, sy := p.imgToDipTransform(ui.Rect{W: p.viewW, H: p.viewH})
-					selDip := ui.Rect{
-						X: ox + float32(selPx.Min.X)*sx,
-						Y: oy + float32(selPx.Min.Y)*sy,
-						W: float32(selPx.Dx()) * sx,
-						H: float32(selPx.Dy()) * sy,
-					}
-					renderLiveOCRQuickCopyPill(
-						c,
-						"pin-ocr-copy-pill",
-						selDip,
-						p.viewW, p.viewH,
-						[]ui.Rect{{X: p.viewW - 180, Y: 0, W: 180, H: 46}},
-						glasswork.Dark(), glasswork.KindDark.Inks(),
-						p.liveOCR.SelectedText(),
-						p.copyLiveOCRText,
-						p.liveOCR.ClearSelection,
-						liveOCRQuickPillActions{
-							OnOpenURL: func(u string) {
-								if err := mygo.Shell.OpenExternal(u); err != nil {
-									p.copyTextValue(u)
-									p.flashHUD("打开失败，已复制链接")
-								} else {
-									p.flashHUD("已打开链接")
-								}
-							},
-						},
-					)
-				}
+				ox, oy, sx, sy := p.imgToDipTransform(ui.Rect{W: p.viewW, H: p.viewH})
+				p.liveOCRHost().RenderSelectionPill(
+					c, "pin-ocr-copy-pill", ox, oy, sx, sy, p.viewW, p.viewH,
+					[]ui.Rect{{X: p.viewW - 180, Y: 0, W: 180, H: 46}},
+					glasswork.Dark(), glasswork.KindDark.Inks(), image.Rectangle{},
+				)
 			}
 
 			// Compact bottom Live Text status & copy pill
