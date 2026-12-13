@@ -276,21 +276,17 @@ func validLuhnDigits(s string) bool {
 }
 
 func spanRect(ln ocr.TextLine, r0, r1 int, bounds image.Rectangle, pad bool) (image.Rectangle, bool) {
-	if r0 < 0 || r1 <= r0 || r1 > len(ln.Boxes) {
+	rc, ok := ln.SpanRect(r0, r1, image.Rectangle{})
+	if !ok {
 		return image.Rectangle{}, false
 	}
-	b := ln.Boxes[r0]
-	minX, maxX, minY, maxY := b.X0, b.X1, b.Y0, b.Y1
-	for _, bx := range ln.Boxes[r0+1 : r1] {
-		minX, maxX = min(minX, bx.X0), max(maxX, bx.X1)
-		minY, maxY = min(minY, bx.Y0), max(maxY, bx.Y1)
-	}
-	padX, padY, minDim := 0, 0, 2
+	minDim := 2
 	if pad {
-		h := max(1, maxY-minY)
-		padX, padY, minDim = max(4, h/5), max(2, h/8), 4
+		h := max(1, rc.Dy())
+		padX, padY := max(4, h/5), max(2, h/8)
+		rc = image.Rect(rc.Min.X-padX, rc.Min.Y-padY, rc.Max.X+padX, rc.Max.Y+padY)
+		minDim = 4
 	}
-	rc := image.Rect(int(math.Floor(minX))-padX, minY-padY, int(math.Ceil(maxX))+padX, maxY+padY)
 	if !bounds.Empty() {
 		rc = rc.Intersect(bounds)
 	}

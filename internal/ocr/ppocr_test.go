@@ -2,6 +2,7 @@ package ocr
 
 import (
 	"context"
+	"image"
 	"image/color"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"koma/internal/winapi"
 )
 
 func TestNormalizeEngineAndDisplayName(t *testing.T) {
@@ -113,6 +116,38 @@ func TestExtractTextBoxesAndAssembleReadingLines(t *testing.T) {
 	}
 	if lines[0] != "Koma 2026" || lines[1] != "一帧清光" {
 		t.Fatalf("unexpected reading order: %#v", lines)
+	}
+}
+
+func TestGroupWordsIntoLinesCJKPunctSpacingAndSpanRect(t *testing.T) {
+	// CJK punctuation with moderate horizontal padding (5px on 20px-tall line => 0.25*h,
+	// between 0.18*h and 0.28*h) must join without spurious spaces, matching winapi.CleanOCRLine.
+	words := []winapi.OCRWord{
+		{Text: "地址：", Rect: image.Rect(10, 10, 60, 30)},
+		{Text: "北京市", Rect: image.Rect(65, 10, 125, 30)},
+		{Text: "，", Rect: image.Rect(130, 10, 145, 30)},
+		{Text: "朝阳区", Rect: image.Rect(150, 10, 210, 30)},
+		// Wide column gap (> 0.28*h) still preserves an intentional space.
+		{Text: "邮编", Rect: image.Rect(224, 10, 264, 30)},
+	}
+	lines := GroupWordsIntoLines(words)
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 grouped line, got %d", len(lines))
+	}
+	if got, want := lines[0].Text, "地址：北京市，朝阳区 邮编"; got != want {
+		t.Fatalf("grouped line text = %q, want %q", got, want)
+	}
+
+	// Verify SpanRect computes exact union and clamps cleanly to clip.
+	rc, ok := lines[0].SpanRect(0, 6, image.Rect(0, 0, 100, 25))
+	if !ok {
+		t.Fatalf("expected valid clamped SpanRect")
+	}
+	if rc != image.Rect(10, 10, 100, 25) {
+		t.Fatalf("clamped SpanRect = %v, want (10,10)-(100,25)", rc)
+	}
+	if _, ok := lines[0].SpanRect(5, 5, image.Rectangle{}); ok {
+		t.Fatalf("expected empty span (r0==r1) to return ok=false")
 	}
 }
 

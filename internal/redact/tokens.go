@@ -81,7 +81,7 @@ func segmentLineIntoTokens(ln ocr.TextLine) [][2]int {
 	}
 	var out [][2]int
 	cursor := 0
-	for _, a := range findAtomicEntitySpans(ln.Text, n) {
+	for _, a := range FindAtomicEntitySpans(ln.Text, n) {
 		if a[0] > cursor {
 			out = append(out, splitNormalSubspan(ln, cursor, a[0])...)
 		}
@@ -94,7 +94,10 @@ func segmentLineIntoTokens(ln ocr.TextLine) [][2]int {
 	return out
 }
 
-func findAtomicEntitySpans(line string, totalRunes int) [][2]int {
+// FindAtomicEntitySpans returns sorted, non-overlapping rune spans [r0, r1) for
+// atomic entities (URLs, emails, IPv4s, phones, secrets, IDs, bank cards) that
+// should remain intact during interactive click-to-select or click-to-redact.
+func FindAtomicEntitySpans(line string, totalRunes int) [][2]int {
 	var raw [][2]int
 	emit := func(b0, b1 int) {
 		if r0, r1 := byteRangeToRunes(line, b0, b1); r1 > r0 && r1 <= totalRunes {

@@ -3,6 +3,7 @@ package app
 import (
 	"image"
 	"math"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -14,7 +15,7 @@ var (
 	reActionableURL = regexp.MustCompile(`(?i)^(?:https?://[^\s"'` + "`" + `<>()\[\]{}，。；、]+|www\.[A-Za-z0-9.\-]+\.[A-Za-z]{2,12}(?:/[^\s"'` + "`" + `<>()\[\]{}，。；、]*)?)$`)
 )
 
-// ExtractActionableURL returns a clean openable URL when the selected text is a single URL.
+// ExtractActionableURL returns a clean openable http/https URL when the selected text is a single URL.
 func ExtractActionableURL(raw string) (string, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" || strings.ContainsAny(s, " \t\r\n") {
@@ -24,9 +25,15 @@ func ExtractActionableURL(raw string) (string, bool) {
 	if !reActionableURL.MatchString(s) {
 		return "", false
 	}
-	lower := strings.ToLower(s)
-	if strings.HasPrefix(lower, "www.") {
-		return "https://" + s, true
+	if strings.HasPrefix(strings.ToLower(s), "www.") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || u.Hostname() == "" {
+		return "", false
+	}
+	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" {
+		return "", false
 	}
 	return s, true
 }
@@ -34,26 +41,18 @@ func ExtractActionableURL(raw string) (string, bool) {
 // SelectedRectsPx returns the tight pixel bounding rectangles for every active Live Text
 // selection range, suitable for turning selected OCR text directly into redaction blocks.
 func (s *liveTextState) SelectedRectsPx() []image.Rectangle {
-	ranges := s.effectiveRanges()
-	if len(ranges) == 0 || len(s.Lines) == 0 {
+	rects := s.selectionPixelRects()
+	if len(rects) == 0 {
 		return nil
 	}
-	var out []image.Rectangle
-	for _, rg := range ranges {
-		for li := rg.Start.Line; li <= rg.End.Line && li < len(s.Lines); li++ {
-			ln := s.Lines[li]
-			r0 := 0
-			if li == rg.Start.Line {
-				r0 = rg.Start.Rune
-			}
-			r1 := len(ln.Runes)
-			if li == rg.End.Line {
-				r1 = rg.End.Rune
-			}
-			if rc, ok := ln.spanRect(r0, r1); ok && rc.Dx() >= 2 && rc.Dy() >= 2 {
-				out = append(out, rc)
-			}
+	out := make([]image.Rectangle, 0, len(rects))
+	for _, rc := range rects {
+		if rc.Dx() >= 2 && rc.Dy() >= 2 {
+			out = append(out, rc)
 		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -68,25 +67,17 @@ func (s *annotSession) redactPixelRects(rects []image.Rectangle, clip image.Rect
 	if bs < 6 {
 		bs = 14
 	}
+	bs = winapi.ClampInt(bs, 6, 36)
+	col := s.activeColor()
 	var added []canvas.Annotation
 	for _, rc := range rects {
-		pad := image.Rect(rc.Min.X-3, rc.Min.Y-2, rc.Max.X+3, rc.Max.Y+2)
-		if !clip.Empty() {
-			pad = pad.Intersect(clip)
-		}
-		if pad.Dx() < 4 || pad.Dy() < 4 {
+		ann, ok := makeRedactAnnotation(rc, clip, 3, 2, canvas.ToolPixelate, s.mosaicStyle, bs, s.nextAnnID+1)
+		if !ok {
 			continue
 		}
 		s.nextAnnID++
-		added = append(added, canvas.Annotation{
-			ID:          s.nextAnnID,
-			Kind:        canvas.ToolPixelate,
-			Start:       canvas.PointF{X: float32(pad.Min.X), Y: float32(pad.Min.Y)},
-			End:         canvas.PointF{X: float32(pad.Max.X), Y: float32(pad.Max.Y)},
-			Color:       s.activeColor(),
-			BlockSize:   winapi.ClampInt(bs, 6, 36),
-			MosaicStyle: s.mosaicStyle,
-		})
+		ann.Color = col
+		added = append(added, ann)
 	}
 	if len(added) == 0 {
 		return 0

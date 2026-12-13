@@ -3,6 +3,7 @@ package ocr
 import (
 	"cmp"
 	"image"
+	"math"
 	"slices"
 	"strings"
 	"unicode"
@@ -34,6 +35,37 @@ func (ln TextLine) Bounds() image.Rectangle {
 		minX, maxX = min(minX, b.X0), max(maxX, b.X1)
 	}
 	return image.Rect(int(minX), ln.Y0, int(maxX+0.9999), ln.Y1)
+}
+
+// UnionRuneBoxes computes the bounding rectangle enclosing boxes[r0:r1],
+// clamped to clip when clip is non-empty.
+func UnionRuneBoxes(boxes []RuneBox, r0, r1 int, clip image.Rectangle) (image.Rectangle, bool) {
+	if r0 < 0 || r1 <= r0 || r1 > len(boxes) {
+		return image.Rectangle{}, false
+	}
+	b := boxes[r0]
+	minX, maxX, minY, maxY := b.X0, b.X1, b.Y0, b.Y1
+	for _, bx := range boxes[r0+1 : r1] {
+		minX, maxX = min(minX, bx.X0), max(maxX, bx.X1)
+		minY, maxY = min(minY, bx.Y0), max(maxY, bx.Y1)
+	}
+	if maxX <= minX {
+		return image.Rectangle{}, false
+	}
+	rc := image.Rect(int(math.Floor(minX)), minY, int(math.Ceil(maxX)), maxY)
+	if !clip.Empty() {
+		rc = rc.Intersect(clip)
+	}
+	if rc.Empty() {
+		return image.Rectangle{}, false
+	}
+	return rc, true
+}
+
+// SpanRect returns the bounding rectangle enclosing ln.Boxes[r0:r1],
+// clamped to clip when clip is non-empty.
+func (ln TextLine) SpanRect(r0, r1 int, clip image.Rectangle) (image.Rectangle, bool) {
+	return UnionRuneBoxes(ln.Boxes, r0, r1, clip)
 }
 
 // GroupWordsIntoLines clusters raw OCRWord boxes into top-to-bottom, left-to-right reading lines.
@@ -136,8 +168,7 @@ func shouldJoinWithSpace(prevLast, nextFirst rune, gapPx int, avgH float64) bool
 	if float64(gapPx) > avgH*0.28 {
 		return true
 	}
-	if unicode.In(prevLast, unicode.Han, unicode.Hiragana, unicode.Katakana) &&
-		unicode.In(nextFirst, unicode.Han, unicode.Hiragana, unicode.Katakana) {
+	if winapi.IsCJKOrPunct(prevLast) && winapi.IsCJKOrPunct(nextFirst) {
 		return false
 	}
 	if strings.ContainsRune("@.-_/:", prevLast) || strings.ContainsRune("@.-_/:", nextFirst) {

@@ -196,10 +196,10 @@ func (e *PPOCREngine) Recognize(img *image.RGBA) (winapi.OCRResult, error) {
 			words = append(words, aligned...)
 			continue
 		}
-		x0 := clampInt(b.X0-pad, 0, max(0, origW-1))
-		y0 := clampInt(b.Y0-pad, 0, max(0, origH-1))
-		x1 := clampInt(b.X1-pad, x0+1, origW)
-		y1 := clampInt(b.Y1-pad, y0+1, origH)
+		x0 := winapi.ClampInt(b.X0-pad, 0, max(0, origW-1))
+		y0 := winapi.ClampInt(b.Y0-pad, 0, max(0, origH-1))
+		x1 := winapi.ClampInt(b.X1-pad, x0+1, origW)
+		y1 := winapi.ClampInt(b.Y1-pad, y0+1, origH)
 		if x1 > x0 && y1 > y0 {
 			words = append(words, winapi.OCRWord{Text: txt, Rect: image.Rect(x0, y0, x1, y1)})
 		}
@@ -255,7 +255,7 @@ func (e *PPOCREngine) recognizeCropsLocked(crops []*image.RGBA) ([]cropRecResult
 		for k := start; k < end; k++ {
 			maxRatio = max(maxRatio, ratios[order[k]])
 		}
-		batchW := clampInt(int(math.Ceil(float64(recImgHeight)*maxRatio)), recMinWidth, recMaxWidth)
+		batchW := winapi.ClampInt(int(math.Ceil(float64(recImgHeight)*maxRatio)), recMinWidth, recMaxWidth)
 
 		itemSize := 3 * recImgHeight * batchW
 		batchTensor := make([]float32, batchN*itemSize)
@@ -263,7 +263,7 @@ func (e *PPOCREngine) recognizeCropsLocked(crops []*image.RGBA) ([]cropRecResult
 		for bi := range batchN {
 			crop := crops[order[start+bi]]
 			cw, ch := max(1, crop.Bounds().Dx()), max(1, crop.Bounds().Dy())
-			resizedW := clampInt(int(math.Ceil(float64(recImgHeight)*float64(cw)/float64(ch))), 1, batchW)
+			resizedW := winapi.ClampInt(int(math.Ceil(float64(recImgHeight)*float64(cw)/float64(ch))), 1, batchW)
 			resizedWs[bi] = resizedW
 			resizeToBGRNCHW(crop, batchTensor[bi*itemSize:(bi+1)*itemSize], resizedW, batchW, recImgHeight)
 		}
@@ -353,9 +353,9 @@ func ctcSpansToWords(box textBox, pad, origW, origH, resizedW, batchW, timeSteps
 		return nil
 	}
 	boxX0 := float64(box.X0 - pad)
-	boxY0 := clampInt(box.Y0-pad, 0, max(0, origH-1))
+	boxY0 := winapi.ClampInt(box.Y0-pad, 0, max(0, origH-1))
 	boxX1 := float64(box.X1 - pad)
-	boxY1 := clampInt(box.Y1-pad, boxY0+1, origH)
+	boxY1 := winapi.ClampInt(box.Y1-pad, boxY0+1, origH)
 	boxW, boxH := boxX1-boxX0, float64(boxY1-boxY0)
 	if boxW < 2 || boxH < 2 {
 		return nil
@@ -412,8 +412,8 @@ func ctcSpansToWords(box textBox, pad, origW, origH, resizedW, batchW, timeSteps
 			return
 		}
 		if txt := strings.TrimSpace(curTxt.String()); txt != "" {
-			ix0 := clampInt(int(math.Floor(curX0)), 0, max(0, origW-1))
-			ix1 := clampInt(int(math.Ceil(curX1)), ix0+1, origW)
+			ix0 := winapi.ClampInt(int(math.Floor(curX0)), 0, max(0, origW-1))
+			ix1 := winapi.ClampInt(int(math.Ceil(curX1)), ix0+1, origW)
 			if ix1 > ix0 && boxY1 > boxY0 {
 				out = append(out, winapi.OCRWord{Text: txt, Rect: image.Rect(ix0, boxY0, ix1, boxY1)})
 			}
@@ -478,16 +478,16 @@ func resizeToBGRNCHW(src *image.RGBA, dst []float32, dstW, dstStrideW, dstH int)
 
 	for y := range dstH {
 		sy := (float64(y)+0.5)*invY - 0.5
-		y0 := clampInt(int(math.Floor(sy)), 0, sh-1)
-		y1 := clampInt(y0+1, 0, sh-1)
+		y0 := winapi.ClampInt(int(math.Floor(sy)), 0, sh-1)
+		y1 := winapi.ClampInt(y0+1, 0, sh-1)
 		fy := max(0.0, sy-float64(y0))
 		sRow0, sRow1 := y0*src.Stride, y1*src.Stride
 		dRow := y * dstStrideW
 
 		for x := range dstW {
 			sx := (float64(x)+0.5)*invX - 0.5
-			x0 := clampInt(int(math.Floor(sx)), 0, sw-1)
-			x1 := clampInt(x0+1, 0, sw-1)
+			x0 := winapi.ClampInt(int(math.Floor(sx)), 0, sw-1)
+			x1 := winapi.ClampInt(x0+1, 0, sw-1)
 			fx := max(0.0, sx-float64(x0))
 
 			o00, o10 := sRow0+x0*4, sRow0+x1*4
@@ -578,10 +578,10 @@ func extractTextBoxes(probMap []float32, mapW, mapH, origW, origH int) []textBox
 		// DBNet unclip expansion: d = area * unclip_ratio / perimeter.
 		dist := (bw * bh * detUnclipRatio) / max(1.0, 2.0*(bw+bh))
 		padX, padY := dist*1.10, dist*0.90
-		ox0 := clampInt(int(math.Floor((float64(minX)-padX)*scaleX)), 0, origW-1)
-		oy0 := clampInt(int(math.Floor((float64(minY)-padY)*scaleY)), 0, origH-1)
-		ox1 := clampInt(int(math.Ceil((float64(maxX+1)+padX)*scaleX)), ox0+1, origW)
-		oy1 := clampInt(int(math.Ceil((float64(maxY+1)+padY)*scaleY)), oy0+1, origH)
+		ox0 := winapi.ClampInt(int(math.Floor((float64(minX)-padX)*scaleX)), 0, origW-1)
+		oy0 := winapi.ClampInt(int(math.Floor((float64(minY)-padY)*scaleY)), 0, origH-1)
+		ox1 := winapi.ClampInt(int(math.Ceil((float64(maxX+1)+padX)*scaleX)), ox0+1, origW)
+		oy1 := winapi.ClampInt(int(math.Ceil((float64(maxY+1)+padY)*scaleY)), oy0+1, origH)
 		if ox1-ox0 < 4 || oy1-oy0 < 4 {
 			continue
 		}
@@ -642,10 +642,10 @@ func padImageBorder(src *image.RGBA, pad int) *image.RGBA {
 
 func cropBoxRGBA(src *image.RGBA, b textBox) *image.RGBA {
 	sw, sh := src.Bounds().Dx(), src.Bounds().Dy()
-	x0 := clampInt(b.X0, 0, sw-1)
-	y0 := clampInt(b.Y0, 0, sh-1)
-	x1 := clampInt(b.X1, x0+1, sw)
-	y1 := clampInt(b.Y1, y0+1, sh)
+	x0 := winapi.ClampInt(b.X0, 0, sw-1)
+	y0 := winapi.ClampInt(b.Y0, 0, sh-1)
+	x1 := winapi.ClampInt(b.X1, x0+1, sw)
+	y1 := winapi.ClampInt(b.Y1, y0+1, sh)
 	dst := image.NewRGBA(image.Rect(0, 0, x1-x0, y1-y0))
 	draw.Draw(dst, dst.Bounds(), src, image.Pt(src.Bounds().Min.X+x0, src.Bounds().Min.Y+y0), draw.Src)
 	return dst
@@ -656,5 +656,3 @@ func bilerp(c00, c10, c01, c11 uint8, fx, fy float64) float64 {
 	bot := float64(c01)*(1-fx) + float64(c11)*fx
 	return top*(1-fy) + bot*fy
 }
-
-func clampInt(v, lo, hi int) int { return min(hi, max(lo, v)) }

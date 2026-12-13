@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"image"
 	"math"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -24,13 +23,6 @@ const (
 	liveOCRRevealDuration = 280 * time.Millisecond
 	liveOCRScanPeriod     = 1450 * time.Millisecond
 )
-
-var liveAtomicRegexes = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\bhttps?://[^\s"'` + "`" + `<>()\[\]{}，。；、]+`),
-	regexp.MustCompile(`\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,128}\.[A-Za-z]{2,12}\b`),
-	regexp.MustCompile(`\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b`),
-	regexp.MustCompile(`(?:(?:\+?86[\s\-]?)?1[3-9]\d[\s\-]?\d{4}[\s\-]?\d{4})`),
-}
 
 // liveTextLine is one visual reading line reconstructed from OCRWord boxes while
 // preserving all punctuation, spaces, and exact characters for crisp copy fidelity.
@@ -499,15 +491,15 @@ func (s *liveTextState) selectionPixelRects() []image.Rectangle {
 }
 
 func (ln liveTextLine) spanRect(r0, r1 int) (image.Rectangle, bool) {
-	if r0 < 0 || r1 <= r0 || r1 > len(ln.RuneBoxes) {
+	rc, ok := ocr.UnionRuneBoxes(ln.RuneBoxes, r0, r1, image.Rectangle{})
+	if !ok {
 		return image.Rectangle{}, false
 	}
-	x0 := ln.RuneBoxes[r0].X0
-	x1 := ln.RuneBoxes[r1-1].X1
-	if x1 <= x0 {
+	rc.Min.Y, rc.Max.Y = ln.Bounds.Min.Y, ln.Bounds.Max.Y
+	if rc.Empty() {
 		return image.Rectangle{}, false
 	}
-	return image.Rect(int(math.Floor(x0)), ln.Bounds.Min.Y, int(math.Ceil(x1)), ln.Bounds.Max.Y), true
+	return rc, true
 }
 
 func (s *liveTextState) hitWordAt(px, py float32) (lineIdx int, span [2]int, ok bool) {
@@ -1111,35 +1103,7 @@ func segmentLiveWordSpans(line string, runes []rune, boxes []ocr.RuneBox, lineH 
 	if n == 0 {
 		return nil
 	}
-
-	var raw [][2]int
-	addBytes := func(b0, b1 int) {
-		if b0 < 0 || b1 <= b0 || b1 > len(line) {
-			return
-		}
-		r0 := len([]rune(line[:b0]))
-		r1 := r0 + len([]rune(line[b0:b1]))
-		if r1 > r0 && r1 <= n {
-			raw = append(raw, [2]int{r0, r1})
-		}
-	}
-	for _, re := range liveAtomicRegexes {
-		for _, loc := range re.FindAllStringIndex(line, -1) {
-			addBytes(loc[0], loc[1])
-		}
-	}
-	sort.Slice(raw, func(i, j int) bool {
-		if raw[i][0] != raw[j][0] {
-			return raw[i][0] < raw[j][0]
-		}
-		return (raw[i][1] - raw[i][0]) > (raw[j][1] - raw[j][0])
-	})
-	var atomic [][2]int
-	for _, sp := range raw {
-		if len(atomic) == 0 || sp[0] >= atomic[len(atomic)-1][1] {
-			atomic = append(atomic, sp)
-		}
-	}
+	atomic := redact.FindAtomicEntitySpans(line, n)
 
 	splitGap := func(start, end int) [][2]int {
 		var spans [][2]int

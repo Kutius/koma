@@ -13,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -53,17 +52,6 @@ var (
 
 // ErrOCRNoLanguage indicates Windows has no OCR language pack installed.
 var ErrOCRNoLanguage = errors.New("未检测到可用的 Windows OCR 语言包，请在系统「设置 → 时间和语言 → 语言」中安装中文或英文语言功能")
-
-type OCRWord struct {
-	Text string
-	Rect image.Rectangle
-}
-
-type OCRResult struct {
-	Text  string
-	Lines []string
-	Words []OCRWord
-}
 
 type winrtRectF struct{ X, Y, W, H float32 }
 
@@ -496,26 +484,4 @@ func sampleEdgeColor(src *image.RGBA) (r, g, b uint8) {
 		return 255, 255, 255
 	}
 	return uint8(sr / n), uint8(sg / n), uint8(sb / n)
-}
-
-// CleanOCRLine removes spurious spaces Windows OCR inserts between adjacent CJK characters.
-func CleanOCRLine(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
-	runes := []rune(s)
-	out := make([]rune, 0, len(runes))
-	for i, r := range runes {
-		if r == ' ' && len(out) > 0 && i+1 < len(runes) && isCJKOrPunct(out[len(out)-1]) && isCJKOrPunct(runes[i+1]) {
-			continue
-		}
-		out = append(out, r)
-	}
-	return string(out)
-}
-
-func isCJKOrPunct(r rune) bool {
-	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana) ||
-		(r >= 0x3000 && r <= 0x303F) || (r >= 0xFF00 && r <= 0xFFEF)
 }

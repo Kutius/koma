@@ -75,7 +75,10 @@ func makeRedactAnnotation(
 	blockSize, id int,
 ) (canvas.Annotation, bool) {
 	kind = canvas.ToolPixelate
-	rc = image.Rect(rc.Min.X-padX, rc.Min.Y-padY, rc.Max.X+padX, rc.Max.Y+padY).Intersect(clipBounds)
+	rc = image.Rect(rc.Min.X-padX, rc.Min.Y-padY, rc.Max.X+padX, rc.Max.Y+padY)
+	if !clipBounds.Empty() {
+		rc = rc.Intersect(clipBounds)
+	}
 	if rc.Dx() < 4 || rc.Dy() < 4 {
 		return canvas.Annotation{}, false
 	}

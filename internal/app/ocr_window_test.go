@@ -46,6 +46,11 @@ func TestPhase4ExtractActionableURL(t *testing.T) {
 		{"https://github.com/Kutius/koma", "https://github.com/Kutius/koma", true},
 		{"www.example.com/docs.", "https://www.example.com/docs", true},
 		{"http://localhost:8080/health", "http://localhost:8080/health", true},
+		{"https:///", "", false},
+		{"http://:8080/health", "", false},
+		{"https://bad%zz.example.com", "", false},
+		{"javascript:alert(1)", "", false},
+		{"file:///C:/Windows/win.ini", "", false},
 		{"not a url", "", false},
 		{"https://a.com https://b.com", "", false},
 	}
