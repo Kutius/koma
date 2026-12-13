@@ -17,7 +17,6 @@ import (
 
 var (
 	errHDRNoFrameYet = errors.New("winapi: HDR initial frame not ready yet")
-	errDXGIAllBlack  = errors.New("winapi: DXGI desktop surface remained all-black")
 
 	dxgiDLL  = windows.NewLazySystemDLL("dxgi.dll")
 	d3d11DLL = windows.NewLazySystemDLL("d3d11.dll")
@@ -399,42 +398,69 @@ func mappedBGRAHasNonBlack(basePtr unsafe.Pointer, w, h int, rowPitch uint32) bo
 	)
 }
 
-func extractMappedDXGIFrame(basePtr unsafe.Pointer, desc d3d11Texture2DDesc, rowPitch uint32, sdrWhiteNits float32) (*HDRFrame, *image.RGBA, error) {
-	w, h := int(desc.Width), int(desc.Height)
+// copyMappedDXGIRect validates surface bounds and row pitch, then extracts rect
+// from a mapped D3D11 staging buffer into caller-provided buffers (allocating
+// when nil or undersized).
+func copyMappedDXGIRect(
+	basePtr unsafe.Pointer,
+	desc d3d11Texture2DDesc,
+	rowPitch uint32,
+	rect image.Rectangle,
+	sdrWhiteNits float32,
+	float16Dst []uint16,
+	rgbaDst *image.RGBA,
+) (*HDRFrame, *image.RGBA, error) {
+	texW, texH := int(desc.Width), int(desc.Height)
+	if rect.Min.X < 0 || rect.Min.Y < 0 || rect.Max.X > texW || rect.Max.Y > texH || rect.Empty() {
+		return nil, nil, fmt.Errorf("winapi: DXGI subrect %v exceeds surface %dx%d", rect, texW, texH)
+	}
+	w, h := rect.Dx(), rect.Dy()
+
 	switch desc.Format {
 	case dxgiFormatR16G16B16A16Float:
-		rowElems := w * 4
-		if rowPitch < uint32(rowElems*2) || rowPitch%2 != 0 {
-			return nil, nil, fmt.Errorf("winapi: unexpected RowPitch %d < %d", rowPitch, rowElems*2)
+		if minPitch := uint32(rect.Max.X) * 8; rowPitch < minPitch || rowPitch%2 != 0 {
+			return nil, nil, fmt.Errorf("winapi: unexpected HDR RowPitch %d < %d", rowPitch, minPitch)
 		}
-		out := make([]uint16, w*h*4)
+		rowElems, minXBytes := w*4, uintptr(rect.Min.X)*8
+		need := w * h * 4
+		if len(float16Dst) < need {
+			float16Dst = make([]uint16, need)
+		} else {
+			float16Dst = float16Dst[:need]
+		}
 		for y := range h {
-			srcRow := unsafe.Slice((*uint16)(unsafe.Add(basePtr, uintptr(y)*uintptr(rowPitch))), rowElems)
-			copy(out[y*rowElems:(y+1)*rowElems], srcRow)
+			srcRow := unsafe.Slice((*uint16)(unsafe.Add(basePtr, uintptr(rect.Min.Y+y)*uintptr(rowPitch)+minXBytes)), rowElems)
+			copy(float16Dst[y*rowElems:(y+1)*rowElems], srcRow)
 		}
-		return &HDRFrame{Width: w, Height: h, SDRWhiteNits: effectiveSDRWhiteNits(sdrWhiteNits), Float16: out}, nil, nil
+		return &HDRFrame{
+			Width:        w,
+			Height:       h,
+			SDRWhiteNits: effectiveSDRWhiteNits(sdrWhiteNits),
+			Float16:      float16Dst,
+		}, nil, nil
 
 	case dxgiFormatB8G8R8A8Unorm:
-		rowBytes := w * 4
-		if rowPitch < uint32(rowBytes) {
-			return nil, nil, fmt.Errorf("winapi: unexpected BGRA RowPitch %d < %d", rowPitch, rowBytes)
+		if minPitch := uint32(rect.Max.X) * 4; rowPitch < minPitch {
+			return nil, nil, fmt.Errorf("winapi: unexpected BGRA RowPitch %d < %d", rowPitch, minPitch)
 		}
-		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		rowBytes, minXBytes := w*4, uintptr(rect.Min.X)*4
+		dst := reusePackedRGBA(rgbaDst, w, h)
 		parallelRows(w*h, h, func(yStart, yEnd int) {
 			for y := yStart; y < yEnd; y++ {
-				srcRow := unsafe.Slice((*byte)(unsafe.Add(basePtr, uintptr(y)*uintptr(rowPitch))), rowBytes)
+				srcRow := unsafe.Slice((*byte)(unsafe.Add(basePtr, uintptr(rect.Min.Y+y)*uintptr(rowPitch)+minXBytes)), rowBytes)
 				copyBGRAToRGBA(dst.Pix[y*dst.Stride:y*dst.Stride+rowBytes], srcRow)
 			}
 		})
 		return nil, dst, nil
+
 	default:
-		return nil, nil, nil
+		return nil, nil, fmt.Errorf("winapi: unsupported DXGI surface format %d", desc.Format)
 	}
 }
 
-func captureMonitorHDRDXGI(mon Monitor) (*HDRFrame, error) {
-	hdr, _, _, err := captureMonitorDXGIEx(mon, []uint32{dxgiFormatR16G16B16A16Float, dxgiFormatB8G8R8A8Unorm})
-	return hdr, err
+func captureMonitorHDRDXGI(mon Monitor) (*HDRFrame, *image.RGBA, error) {
+	hdr, sdr, _, err := captureMonitorDXGIEx(mon, []uint32{dxgiFormatR16G16B16A16Float, dxgiFormatB8G8R8A8Unorm})
+	return hdr, sdr, err
 }
 
 func captureMonitorSDRDXGI(mon Monitor) (*image.RGBA, error) {
@@ -558,8 +584,11 @@ func captureMonitorDXGIEx(mon Monitor, formats []uint32) (hdrOut *HDRFrame, sdrO
 
 			isPresented := frameInfo.LastPresentTime != 0 || frameInfo.AccumulatedFrames > 0
 			if nonBlack {
-				hOut, sOut, extErr := extractMappedDXGIFrame(basePtr, desc, mapped.RowPitch, mon.SDRWhiteNits)
+				hOut, sOut, extErr := copyMappedDXGIRect(basePtr, desc, mapped.RowPitch, image.Rect(0, 0, w, h), mon.SDRWhiteNits, nil, nil)
 				ctx.call(vtCtxUnmap, uintptr(unsafe.Pointer(stagingTex)), 0)
+				if hOut != nil {
+					hOut.verifiedNonBlack = true
+				}
 				if extErr != nil || isPresented || attempt >= 1 {
 					hdrOut, sdrOut, gotFmt, err = hOut, sOut, desc.Format, extErr
 					return
@@ -711,23 +740,12 @@ func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 	}
 	defer g.ctx.call(vtCtxUnmap, uintptr(unsafe.Pointer(g.stagingTex)), 0)
 
-	texW, texH := int(g.texDesc.Width), int(g.texDesc.Height)
-	if g.relRect.Max.X > texW || g.relRect.Max.Y > texH {
-		return nil, fmt.Errorf("winapi: HDR subrect %v exceeds surface %dx%d", g.relRect, texW, texH)
-	}
 	basePtr := *(*unsafe.Pointer)(unsafe.Pointer(&mapped.Data))
-
-	switch g.texDesc.Format {
-	case dxgiFormatR16G16B16A16Float:
-		if minPitch := uint32(g.relRect.Max.X) * 8; mapped.RowPitch < minPitch || mapped.RowPitch%2 != 0 {
-			return nil, fmt.Errorf("winapi: unexpected HDR RowPitch %d < %d", mapped.RowPitch, minPitch)
-		}
-		rowElems, minXBytes := w*4, uintptr(g.relRect.Min.X)*8
-		for y := range h {
-			srcRow := unsafe.Slice((*uint16)(unsafe.Add(basePtr, uintptr(g.relRect.Min.Y+y)*uintptr(mapped.RowPitch)+minXBytes)), rowElems)
-			copy(g.cropFloat16[y*rowElems:(y+1)*rowElems], srcRow)
-		}
-		frame := &HDRFrame{Width: w, Height: h, SDRWhiteNits: g.mon.SDRWhiteNits, Float16: g.cropFloat16}
+	frame, sdr, err := copyMappedDXGIRect(basePtr, g.texDesc, mapped.RowPitch, g.relRect, g.mon.SDRWhiteNits, g.cropFloat16, dst)
+	if err != nil {
+		return nil, err
+	}
+	if frame != nil {
 		if !g.haveFrame && !gotPresented && IsHDRFrameAllBlack(frame) {
 			return nil, errHDRNoFrameYet
 		}
@@ -735,22 +753,11 @@ func (g *dxgiHDRGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) {
 			g.sessionPeak = DetectHDRPeak(frame)
 		}
 		ToneMapHDRToSDRWithPeakInto(frame, dst, g.sessionPeak)
-
-	case dxgiFormatB8G8R8A8Unorm:
-		if minPitch := uint32(g.relRect.Max.X) * 4; mapped.RowPitch < minPitch {
-			return nil, fmt.Errorf("winapi: unexpected BGRA RowPitch %d < %d", mapped.RowPitch, minPitch)
-		}
-		rowBytes, minXBytes := w*4, uintptr(g.relRect.Min.X)*4
-		for y := range h {
-			srcRow := unsafe.Slice((*byte)(unsafe.Add(basePtr, uintptr(g.relRect.Min.Y+y)*uintptr(mapped.RowPitch)+minXBytes)), rowBytes)
-			copyBGRAToRGBA(dst.Pix[y*dst.Stride:y*dst.Stride+rowBytes], srcRow)
-		}
+	} else {
+		dst = sdr
 		if !g.haveFrame && !gotPresented && IsRGBAAllBlack(dst) {
 			return nil, errHDRNoFrameYet
 		}
-
-	default:
-		return nil, fmt.Errorf("winapi: unsupported DXGI scroll format %d", g.texDesc.Format)
 	}
 
 	copy(g.lastPix, dst.Pix)

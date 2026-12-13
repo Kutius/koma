@@ -11,7 +11,6 @@ import (
 	"math"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -54,38 +53,6 @@ var (
 var ErrOCRNoLanguage = errors.New("未检测到可用的 Windows OCR 语言包，请在系统「设置 → 时间和语言 → 语言」中安装中文或英文语言功能")
 
 type winrtRectF struct{ X, Y, W, H float32 }
-
-type comObj struct{ vtbl *uintptr }
-
-func (o *comObj) vtblSlot(slot int) uintptr {
-	return *(*uintptr)(unsafe.Add(unsafe.Pointer(o.vtbl), uintptr(slot)*unsafe.Sizeof(uintptr(0))))
-}
-
-func (o *comObj) call(slot int, args ...uintptr) uint32 {
-	var all [10]uintptr
-	all[0] = uintptr(unsafe.Pointer(o))
-	n := 1 + copy(all[1:], args)
-	r, _, _ := syscall.SyscallN(o.vtblSlot(slot), all[:n]...)
-	return uint32(r)
-}
-
-func (o *comObj) release() {
-	if o != nil {
-		o.call(2)
-	}
-}
-
-func (o *comObj) queryInterface(iid *windows.GUID) (*comObj, uint32) {
-	var out *comObj
-	hr := o.call(0, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&out)))
-	return out, hr
-}
-
-func (o *comObj) getObj(slot int, args ...uintptr) (*comObj, uint32) {
-	var out *comObj
-	hr := o.call(slot, append(args, uintptr(unsafe.Pointer(&out)))...)
-	return out, hr
-}
 
 func (o *comObj) getHString(slot int) (string, bool) {
 	var hs uintptr

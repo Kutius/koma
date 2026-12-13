@@ -8,19 +8,14 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
-// WindowInfo describes a visible top-level desktop window in physical pixel
-// coordinates (top-most first in z-order).
-type WindowInfo struct {
-	Handle       uintptr
-	Title        string
-	Bounds       image.Rectangle
-	CornerRadius int  // logical DIP corner radius detected via DWM (0, 4, or 8)
-	Maximized    bool // true when the window is maximized (square corners)
-}
-
 var (
+	win11CheckOnce sync.Once
+	win11Detected  bool
+
 	enumWindowsOnce    sync.Once
 	enumWindowsCB      uintptr
 	enumWindowsMu      sync.Mutex
@@ -134,4 +129,37 @@ func windowTitle(hwnd uintptr) string {
 	buf := make([]uint16, n+1)
 	procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), n+1)
 	return strings.TrimSpace(syscall.UTF16ToString(buf))
+}
+
+func isWindows11OrLater() bool {
+	win11CheckOnce.Do(func() {
+		major, _, build := windows.RtlGetNtVersionNumbers()
+		win11Detected = major > 10 || (major == 10 && build >= 22000)
+	})
+	return win11Detected
+}
+
+func detectWindowCornerRadius(hwnd uintptr, maximized bool) int {
+	if maximized || hwnd == 0 {
+		return 0
+	}
+	var pref uint32
+	if r, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&pref)), unsafe.Sizeof(pref)); r == 0 {
+		switch pref {
+		case dwmwcpDoNotRound:
+			return 0
+		case dwmwcpRoundSmall:
+			return 4
+		case dwmwcpRound:
+			return 8
+		}
+	}
+	if !isWindows11OrLater() {
+		return 0
+	}
+	styleIdx := int32(gwlStyle)
+	if style, _, _ := procGetWindowLongPtrW.Call(hwnd, uintptr(styleIdx)); (style&(wsCaption|wsThickFrame)) != 0 || (style&wsPopup) == 0 {
+		return 8
+	}
+	return 0
 }

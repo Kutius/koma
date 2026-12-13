@@ -4,17 +4,9 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - "docs/**"
-      - "README.md"
-      - "CHANGELOG.md"
-      - "AGENTS.md"
       - "LICENSE"
   pull_request:
     paths-ignore:
-      - "docs/**"
-      - "README.md"
-      - "CHANGELOG.md"
-      - "AGENTS.md"
       - "LICENSE"
   workflow_call:
     inputs:
@@ -54,5 +46,13 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Verify Linux (!windows) package compilation
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build ./internal/winapi ./internal/ocr ./internal/canvas ./internal/redact ./internal/stitch ./internal/qr
+          for pkg in ./internal/winapi ./internal/ocr ./internal/canvas ./internal/redact ./internal/stitch ./internal/qr; do
+            go test -c -o /dev/null "$pkg"
+          done
       - name: Verify windows/amd64 and windows/arm64 builds
         run: go tool mygo build -platform windows/amd64,windows/arm64 -skip-installer

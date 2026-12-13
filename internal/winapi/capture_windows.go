@@ -106,26 +106,6 @@ type bitmapInfo struct {
 	BmiColors [1]uint32
 }
 
-// Monitor describes a physical display on Windows.
-type Monitor struct {
-	Handle       uintptr
-	DeviceName   string
-	Bounds       image.Rectangle
-	Work         image.Rectangle
-	DPI          int
-	Scale        float64
-	Primary      bool
-	HDREnabled   bool
-	SDRWhiteNits float32
-}
-
-// MonitorCapture holds the frozen full-resolution capture of a single monitor.
-type MonitorCapture struct {
-	Monitor Monitor
-	Image   *image.RGBA
-	HDR     *HDRFrame
-}
-
 // gdiDIB wraps a reusable Win32 screen DC + compatible DC + top-down 32-bit DIBSection.
 type gdiDIB struct {
 	w, h                         int

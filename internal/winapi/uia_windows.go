@@ -54,43 +54,7 @@ var (
 	iidIUIAutomation2   = windows.GUID{Data1: 0x34723AFF, Data2: 0x0C9D, Data3: 0x49D0, Data4: [8]byte{0x98, 0x96, 0x7A, 0xB5, 0x2D, 0xF8, 0xCD, 0x8A}}
 	clsidCUIAutomation  = windows.GUID{Data1: 0xFF48DBA4, Data2: 0x60EF, Data3: 0x4201, Data4: [8]byte{0xAA, 0x87, 0x54, 0x10, 0x3E, 0xEF, 0x59, 0x4E}}
 	iidIUIAutomation    = windows.GUID{Data1: 0x30CBE57D, Data2: 0xD9D0, Data3: 0x452A, Data4: [8]byte{0xAB, 0x13, 0x7A, 0xC5, 0xAC, 0x48, 0x25, 0xEE}}
-
-	win11CheckOnce sync.Once
-	win11Detected  bool
 )
-
-func isWindows11OrLater() bool {
-	win11CheckOnce.Do(func() {
-		major, _, build := windows.RtlGetNtVersionNumbers()
-		win11Detected = major > 10 || (major == 10 && build >= 22000)
-	})
-	return win11Detected
-}
-
-func detectWindowCornerRadius(hwnd uintptr, maximized bool) int {
-	if maximized || hwnd == 0 {
-		return 0
-	}
-	var pref uint32
-	if r, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&pref)), unsafe.Sizeof(pref)); r == 0 {
-		switch pref {
-		case dwmwcpDoNotRound:
-			return 0
-		case dwmwcpRoundSmall:
-			return 4
-		case dwmwcpRound:
-			return 8
-		}
-	}
-	if !isWindows11OrLater() {
-		return 0
-	}
-	styleIdx := int32(gwlStyle)
-	if style, _, _ := procGetWindowLongPtrW.Call(hwnd, uintptr(styleIdx)); (style&(wsCaption|wsThickFrame)) != 0 || (style&wsPopup) == 0 {
-		return 8
-	}
-	return 0
-}
 
 // --- Static-callback Win32 child window enumerator ---
 
@@ -396,26 +360,27 @@ func (p *ElementProber) run() {
 			}
 			continue
 		}
-		if !comOK {
-			req.reply <- nil
-			continue
-		}
-		switch req.kind {
-		case probeShallow:
-			res := EnumChildWindowRects(req.hwnd, req.winBounds)
-			if uiaOK && !p.isClosed() {
-				if uiaRects := p.collectShallowUIA(uia, req.hwnd, req.winBounds); len(uiaRects) > 0 {
-					res = DedupeSnapRects(req.winBounds, append(res, uiaRects...))
-				}
-			}
-			req.reply <- res
-		case probePoint:
-			if !uiaOK || p.isClosed() || p.pointGen.Load() != req.gen {
-				req.reply <- nil
-			} else {
-				req.reply <- p.probePointUIA(uia, req.hwnd, req.winBounds, req.pt, req.gen)
+		req.reply <- p.handleRequest(req, uia, uiaOK)
+	}
+}
+
+func (p *ElementProber) handleRequest(req elemProbeReq, uia *uiaSession, uiaOK bool) []SnapRect {
+	switch req.kind {
+	case probeShallow:
+		res := EnumChildWindowRects(req.hwnd, req.winBounds)
+		if uiaOK && !p.isClosed() {
+			if uiaRects := p.collectShallowUIA(uia, req.hwnd, req.winBounds); len(uiaRects) > 0 {
+				res = DedupeSnapRects(req.winBounds, append(res, uiaRects...))
 			}
 		}
+		return res
+	case probePoint:
+		if !uiaOK || p.isClosed() || p.pointGen.Load() != req.gen {
+			return nil
+		}
+		return p.probePointUIA(uia, req.hwnd, req.winBounds, req.pt, req.gen)
+	default:
+		return nil
 	}
 }
 

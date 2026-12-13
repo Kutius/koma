@@ -12,7 +12,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    with:
+      skip-build-check: true
+
   draft-release:
+    needs: [verify]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -24,44 +30,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            args=(--draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes)
+            args=(--draft --verify-tag --title "$GITHUB_REF_NAME")
             if [[ "$GITHUB_REF_NAME" == *-* ]]; then
               args+=(--prerelease)
             fi
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${args[@]}"
           fi
 
-  verify:
-    needs: draft-release
-    uses: ./.github/workflows/ci.yml
-    with:
-      skip-build-check: true
-
   build:
-    needs: draft-release
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    needs: [draft-release]
+    name: Windows
+    runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: Windows, os: ubuntu-latest, platform: "windows/amd64,windows/arm64" }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Install NSIS, for the Windows installers
-        if: matrix.name == 'Windows' && runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis
       - name: Build and upload
         env:
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: go tool mygo build -platform "${{ matrix.platform }}" -upload
+        run: go tool mygo build -platform "windows/amd64,windows/arm64" -upload
       - name: Upload portable Koma.exe
-        if: matrix.name == 'Windows'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -69,7 +62,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:
-    needs: [verify, build]
+    needs: [build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -102,19 +95,21 @@ jobs:
           notes_file="$(mktemp)"
 
           changelog_body="$(awk -v ver="$ver" '
+            { sub(/\r$/, "") }
             $0 == "## " ver { found=1; next }
             found && /^## / { exit }
             found { print }
           ' CHANGELOG.md | sed -e '/./,$!d')"
 
+          if [ -z "$changelog_body" ]; then
+            echo "Missing or empty CHANGELOG.md section for ## ${ver}" >&2
+            exit 1
+          fi
+
           {
             echo "## Koma ${GITHUB_REF_NAME}"
             echo ""
-            if [ -n "$changelog_body" ]; then
-              printf '%s\n' "$changelog_body"
-            else
-              echo "- Maintenance release ${GITHUB_REF_NAME}."
-            fi
+            printf '%s\n' "$changelog_body"
             echo ""
             echo "### 下载说明"
             echo ""

@@ -75,3 +75,24 @@ func TestElementProberCoalescesBurstAndClosesCleanly(t *testing.T) {
 		t.Fatalf("ElementProber burst callers or COM worker failed to exit after Close()")
 	}
 }
+
+func TestElementProberShallowFallbackWithoutCOM(t *testing.T) {
+	p := &ElementProber{closedCh: make(chan struct{})}
+	procGetDesktop := user32.NewProc("GetDesktopWindow")
+	desktopHWND, _, _ := procGetDesktop.Call()
+	if desktopHWND == 0 {
+		t.Skip("no desktop window handle")
+	}
+	bounds := VirtualDesktopBounds()
+	if bounds.Empty() {
+		bounds = image.Rect(0, 0, 1920, 1080)
+	}
+	want := EnumChildWindowRects(desktopHWND, bounds)
+	got := p.handleRequest(elemProbeReq{kind: probeShallow, hwnd: desktopHWND, winBounds: bounds}, nil, false)
+	if len(want) > 0 && len(got) == 0 {
+		t.Fatalf("expected probeShallow without COM/UIA to fall back to EnumChildWindowRects (want %d rects, got 0)", len(want))
+	}
+	if ptRes := p.handleRequest(elemProbeReq{kind: probePoint, hwnd: desktopHWND, winBounds: bounds, pt: bounds.Min}, nil, false); ptRes != nil {
+		t.Fatalf("expected probePoint without COM/UIA to return nil, got %d rects", len(ptRes))
+	}
+}

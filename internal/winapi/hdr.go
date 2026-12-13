@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"image"
@@ -12,13 +13,16 @@ import (
 	"sync"
 )
 
+var errDXGIAllBlack = errors.New("winapi: DXGI desktop surface remained all-black")
+
 // HDRFrame holds a raw Windows scRGB linear floating-point desktop capture
 // (DXGI_FORMAT_R16G16B16A16_FLOAT, where 1.0 = 80 nits in BT.709 primaries).
 type HDRFrame struct {
-	Width        int
-	Height       int
-	SDRWhiteNits float32  // Windows "SDR content brightness" in nits (default 80..480)
-	Float16      []uint16 // 4 IEEE-754 binary16 channels per pixel (R, G, B, A)
+	Width            int
+	Height           int
+	SDRWhiteNits     float32  // Windows "SDR content brightness" in nits (default 80..480)
+	Float16          []uint16 // 4 IEEE-754 binary16 channels per pixel (R, G, B, A)
+	verifiedNonBlack bool     // set by DXGI capture after mapped-buffer non-black check
 }
 
 func clampCropRect(bounds, r image.Rectangle) image.Rectangle {
@@ -248,32 +252,45 @@ func copyBGRAToRGBAImage(dst, src []byte, w, h int) {
 // selectMonitorCapture orchestrates HDR/SDR capture with automatic black-frame cross-fallback.
 func selectMonitorCapture(
 	m Monitor,
-	captureHDR func(Monitor) (*HDRFrame, error),
+	captureHDR func(Monitor) (*HDRFrame, *image.RGBA, error),
 	captureGDI func(image.Rectangle) (*image.RGBA, error),
 	captureSDRDXGI func(Monitor) (*image.RGBA, error),
 ) (MonitorCapture, error) {
 	if m.HDREnabled {
 		var blackHDR *HDRFrame
+		var blackSDR *image.RGBA
 		if captureHDR != nil {
-			if hdrFrame, err := captureHDR(m); err == nil && hdrFrame != nil {
-				if !IsHDRFrameAllBlack(hdrFrame) {
-					if sdr := ToneMapHDRToSDR(hdrFrame); sdr != nil {
-						return MonitorCapture{Monitor: m, Image: sdr, HDR: hdrFrame}, nil
+			if hdrFrame, sdrFallback, err := captureHDR(m); err == nil {
+				if hdrFrame != nil {
+					if hdrFrame.verifiedNonBlack || !IsHDRFrameAllBlack(hdrFrame) {
+						if sdr := ToneMapHDRToSDR(hdrFrame); sdr != nil {
+							return MonitorCapture{Monitor: m, Image: sdr, HDR: hdrFrame}, nil
+						}
+					} else {
+						blackHDR = hdrFrame
 					}
-				} else {
-					blackHDR = hdrFrame
+				} else if sdrFallback != nil {
+					if !IsRGBAAllBlack(sdrFallback) {
+						return MonitorCapture{Monitor: m, Image: sdrFallback}, nil
+					}
+					blackSDR = sdrFallback
 				}
 			}
 		}
 		if img, err := captureGDI(m.Bounds); err == nil && img != nil {
-			if !IsRGBAAllBlack(img) || blackHDR == nil {
+			if !IsRGBAAllBlack(img) || (blackHDR == nil && blackSDR == nil) {
 				return MonitorCapture{Monitor: m, Image: img}, nil
 			}
-		} else if blackHDR == nil {
+		} else if blackHDR == nil && blackSDR == nil {
 			return MonitorCapture{}, err
 		}
-		if sdr := ToneMapHDRToSDR(blackHDR); sdr != nil {
-			return MonitorCapture{Monitor: m, Image: sdr, HDR: blackHDR}, nil
+		if blackHDR != nil {
+			if sdr := ToneMapHDRToSDR(blackHDR); sdr != nil {
+				return MonitorCapture{Monitor: m, Image: sdr, HDR: blackHDR}, nil
+			}
+		}
+		if blackSDR != nil {
+			return MonitorCapture{Monitor: m, Image: blackSDR}, nil
 		}
 		return MonitorCapture{}, fmt.Errorf("winapi: failed to capture HDR monitor %q", m.DeviceName)
 	}

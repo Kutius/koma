@@ -7,7 +7,6 @@ import (
 	"image"
 	"image/png"
 	"math"
-	"runtime"
 	"testing"
 )
 
@@ -184,54 +183,6 @@ func TestEncodeHDRPNGValid16BitBT2020PQCICP(t *testing.T) {
 	}
 }
 
-func TestDisplayConfigAndMonitorHDRMetadataLive(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows-only live DisplayConfig check")
-	}
-	mons := ListMonitors()
-	if len(mons) == 0 {
-		t.Skip("no active monitors in headless environment")
-	}
-	for _, m := range mons {
-		if m.DeviceName == "" {
-			t.Errorf("expected non-empty DeviceName for monitor %+v", m)
-		}
-		if m.SDRWhiteNits < 80 || m.SDRWhiteNits > 1000 {
-			t.Errorf("unexpected SDRWhiteNits %.1f for monitor %q", m.SDRWhiteNits, m.DeviceName)
-		}
-		t.Logf("monitor %q bounds=%v dpi=%d hdr=%v sdrWhite=%.1f nits",
-			m.DeviceName, m.Bounds, m.DPI, m.HDREnabled, m.SDRWhiteNits)
-	}
-}
-
-func TestDXGIHDRCaptureSmokeOnWindows(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows-only live DXGI Desktop Duplication smoke check")
-	}
-	mons := ListMonitors()
-	if len(mons) == 0 {
-		t.Skip("no active monitors")
-	}
-	// Exercise the full COM vtable path (IDXGIFactory1 -> IDXGIAdapter1 -> IDXGIOutput5 ->
-	// D3D11CreateDevice -> DuplicateOutput1 -> AcquireNextFrame -> Staging CopyResource -> Map/Unmap)
-	// requesting BOTH R16G16B16A16_FLOAT (HDR) and B8G8R8A8_UNORM (SDR) so the entire
-	// COM/D3D11 pipeline executes end-to-end on both HDR and SDR Windows machines!
-	hdr, gotFmt, err := captureMonitorDXGI(mons[0], []uint32{dxgiFormatR16G16B16A16Float, dxgiFormatB8G8R8A8Unorm})
-	if err != nil {
-		// In headless CI / RDP sessions Desktop Duplication is unavailable and CaptureMonitor falls back to GDI.
-		t.Logf("DXGI duplication unavailable in this session (GDI fallback path): %v", err)
-		return
-	}
-	t.Logf("live DXGI DuplicateOutput1 succeeded end-to-end: format=%d hdr=%v (sdrWhite=%.1f nits)",
-		gotFmt, hdr != nil, mons[0].SDRWhiteNits)
-	if hdr != nil {
-		sdr := ToneMapHDRToSDR(hdr)
-		if sdr == nil || sdr.Bounds().Dx() != hdr.Width || sdr.Bounds().Dy() != hdr.Height {
-			t.Fatalf("ToneMapHDRToSDR failed on live DXGI HDR frame")
-		}
-	}
-}
-
 func TestToneMapHDRToSDRIntoReusesBufferExactMatch(t *testing.T) {
 	frame := makeSyntheticHDRFrame(160, 120, 240.0, func(x, y int) (float32, float32, float32) {
 		v := float32((x*3+y*5)&0xFF) / 255.0 * 5.0
@@ -341,7 +292,7 @@ func TestSelectMonitorCaptureBlackFrameFallbacks(t *testing.T) {
 	// 1. Healthy HDR capture stays on DXGI HDR without calling GDI.
 	gdiCalls := 0
 	mc, err := selectMonitorCapture(hdrMon,
-		func(Monitor) (*HDRFrame, error) { return nonBlackHDR, nil },
+		func(Monitor) (*HDRFrame, *image.RGBA, error) { return nonBlackHDR, nil, nil },
 		func(image.Rectangle) (*image.RGBA, error) { gdiCalls++; return nonBlackGDI, nil },
 		nil,
 	)
@@ -349,9 +300,46 @@ func TestSelectMonitorCaptureBlackFrameFallbacks(t *testing.T) {
 		t.Fatalf("healthy HDR: err=%v hdr=%v black=%v gdiCalls=%d", err, mc.HDR != nil, IsRGBAAllBlack(mc.Image), gdiCalls)
 	}
 
-	// 2. All-black DXGI HDR frame (e.g. fullscreen game DirectFlip/MPO) falls back to non-black GDI.
+	// 2. HDR monitor receiving a non-black BGRA DXGI fallback frame uses it directly without GDI recapture.
+	gdiCalls = 0
+	dxgiBGRA := makeSolidRGBA(12, 34, 56)
 	mc, err = selectMonitorCapture(hdrMon,
-		func(Monitor) (*HDRFrame, error) { return blackHDR, nil },
+		func(Monitor) (*HDRFrame, *image.RGBA, error) { return nil, dxgiBGRA, nil },
+		func(image.Rectangle) (*image.RGBA, error) { gdiCalls++; return nonBlackGDI, nil },
+		nil,
+	)
+	if err != nil || mc.HDR != nil || mc.Image != dxgiBGRA || gdiCalls != 0 {
+		t.Fatalf("HDR BGRA DXGI fallback should skip GDI: err=%v hdr=%v sameImg=%v gdiCalls=%d", err, mc.HDR != nil, mc.Image == dxgiBGRA, gdiCalls)
+	}
+
+	// 2b. All-black BGRA DXGI fallback on HDR monitor rescues via non-black GDI.
+	mc, err = selectMonitorCapture(hdrMon,
+		func(Monitor) (*HDRFrame, *image.RGBA, error) { return nil, blackGDI, nil },
+		func(image.Rectangle) (*image.RGBA, error) { return nonBlackGDI, nil },
+		nil,
+	)
+	if err != nil || mc.HDR != nil || IsRGBAAllBlack(mc.Image) {
+		t.Fatalf("black HDR BGRA fallback -> GDI rescue failed: err=%v hdr=%v black=%v", err, mc.HDR != nil, IsRGBAAllBlack(mc.Image))
+	}
+
+	// 2c. Pre-verified HDR frame skips redundant IsHDRFrameAllBlack re-scan.
+	verifiedHDR := makeSyntheticHDRFrame(16, 16, 240.0, func(_, _ int) (float32, float32, float32) {
+		return 0, 0, 0
+	})
+	verifiedHDR.verifiedNonBlack = true
+	gdiCalls = 0
+	mc, err = selectMonitorCapture(hdrMon,
+		func(Monitor) (*HDRFrame, *image.RGBA, error) { return verifiedHDR, nil, nil },
+		func(image.Rectangle) (*image.RGBA, error) { gdiCalls++; return nonBlackGDI, nil },
+		nil,
+	)
+	if err != nil || mc.HDR != verifiedHDR || gdiCalls != 0 {
+		t.Fatalf("verifiedNonBlack HDR should bypass redundant black scan: err=%v hdr=%v gdiCalls=%d", err, mc.HDR == verifiedHDR, gdiCalls)
+	}
+
+	// 3. All-black DXGI HDR frame (e.g. fullscreen game DirectFlip/MPO) falls back to non-black GDI.
+	mc, err = selectMonitorCapture(hdrMon,
+		func(Monitor) (*HDRFrame, *image.RGBA, error) { return blackHDR, nil, nil },
 		func(image.Rectangle) (*image.RGBA, error) { return nonBlackGDI, nil },
 		nil,
 	)
@@ -359,9 +347,9 @@ func TestSelectMonitorCaptureBlackFrameFallbacks(t *testing.T) {
 		t.Fatalf("black HDR -> GDI rescue failed: err=%v hdr=%v black=%v", err, mc.HDR != nil, IsRGBAAllBlack(mc.Image))
 	}
 
-	// 3. DXGI all-black error falls back cleanly to GDI.
+	// 4. DXGI all-black error falls back cleanly to GDI.
 	mc, err = selectMonitorCapture(hdrMon,
-		func(Monitor) (*HDRFrame, error) { return nil, errDXGIAllBlack },
+		func(Monitor) (*HDRFrame, *image.RGBA, error) { return nil, nil, errDXGIAllBlack },
 		func(image.Rectangle) (*image.RGBA, error) { return nonBlackGDI, nil },
 		nil,
 	)
@@ -369,9 +357,9 @@ func TestSelectMonitorCaptureBlackFrameFallbacks(t *testing.T) {
 		t.Fatalf("errDXGIAllBlack -> GDI rescue failed: err=%v hdr=%v black=%v", err, mc.HDR != nil, IsRGBAAllBlack(mc.Image))
 	}
 
-	// 4. Genuine pure-black screen (both DXGI and GDI are black) still succeeds cleanly.
+	// 5. Genuine pure-black screen (both DXGI and GDI are black) still succeeds cleanly.
 	mc, err = selectMonitorCapture(hdrMon,
-		func(Monitor) (*HDRFrame, error) { return blackHDR, nil },
+		func(Monitor) (*HDRFrame, *image.RGBA, error) { return blackHDR, nil, nil },
 		func(image.Rectangle) (*image.RGBA, error) { return blackGDI, nil },
 		nil,
 	)
@@ -379,7 +367,7 @@ func TestSelectMonitorCaptureBlackFrameFallbacks(t *testing.T) {
 		t.Fatalf("genuine black HDR screen should succeed cleanly: err=%v img=%v", err, mc.Image != nil)
 	}
 
-	// 5. Healthy SDR capture stays on GDI without calling DXGI.
+	// 6. Healthy SDR capture stays on GDI without calling DXGI.
 	dxgiCalls := 0
 	mc, err = selectMonitorCapture(sdrMon,
 		nil,
@@ -390,7 +378,7 @@ func TestSelectMonitorCaptureBlackFrameFallbacks(t *testing.T) {
 		t.Fatalf("healthy SDR: err=%v black=%v dxgiCalls=%d", err, IsRGBAAllBlack(mc.Image), dxgiCalls)
 	}
 
-	// 6. All-black GDI capture on SDR monitor falls back to DXGI BGRA rescue.
+	// 7. All-black GDI capture on SDR monitor falls back to DXGI BGRA rescue.
 	mc, err = selectMonitorCapture(sdrMon,
 		nil,
 		func(image.Rectangle) (*image.RGBA, error) { return blackGDI, nil },

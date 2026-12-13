@@ -7,32 +7,6 @@ import (
 	"image"
 )
 
-type Monitor struct {
-	Handle       uintptr
-	DeviceName   string
-	Bounds       image.Rectangle
-	Work         image.Rectangle
-	DPI          int
-	Scale        float64
-	Primary      bool
-	HDREnabled   bool
-	SDRWhiteNits float32
-}
-
-type MonitorCapture struct {
-	Monitor Monitor
-	Image   *image.RGBA
-	HDR     *HDRFrame
-}
-
-type WindowInfo struct {
-	Handle       uintptr
-	Title        string
-	Bounds       image.Rectangle
-	CornerRadius int
-	Maximized    bool
-}
-
 func ListMonitors() []Monitor                       { return nil }
 func VirtualDesktopBounds() image.Rectangle         { return image.Rectangle{} }
 func CaptureRect(image.Rectangle) (*image.RGBA, error)     { return nil, errors.New("unsupported platform") }
