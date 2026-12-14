@@ -50,7 +50,7 @@ var (
 )
 
 // ErrOCRNoLanguage indicates Windows has no OCR language pack installed.
-var ErrOCRNoLanguage = errors.New("未检测到可用的 Windows OCR 语言包，请在系统「设置 → 时间和语言 → 语言」中安装中文或英文语言功能")
+var ErrOCRNoLanguage = errors.New("未找到可用的 Windows 文字识别语言包，可在系统「设置 › 时间和语言 › 语言和区域」安装语言包，或在 Koma 设置中下载 PP-OCRv6")
 
 type winrtRectF struct{ X, Y, W, H float32 }
 
@@ -150,7 +150,7 @@ func RecognizeText(img *image.RGBA) (OCRResult, error) {
 
 func recognizeTextOnThread(img *image.RGBA) (OCRResult, error) {
 	if err := combase.Load(); err != nil {
-		return OCRResult{}, fmt.Errorf("无法加载系统组件 combase.dll: %w", err)
+		return OCRResult{}, fmt.Errorf("无法加载系统组件 combase.dll：%w", err)
 	}
 	rInit, _, _ := procRoInitialize.Call(roInitMultithreaded)
 	hrInit := uint32(rInit)
@@ -162,7 +162,7 @@ func recognizeTextOnThread(img *image.RGBA) (OCRResult, error) {
 
 	ocrStatics, err := getActivationFactory("Windows.Media.Ocr.OcrEngine", &iidIOcrEngineStatics)
 	if err != nil {
-		return OCRResult{}, fmt.Errorf("当前系统不支持 Windows 原生 OCR: %w", err)
+		return OCRResult{}, fmt.Errorf("当前系统不支持 Windows 原生 OCR：%w", err)
 	}
 	defer ocrStatics.release()
 
@@ -318,7 +318,7 @@ func awaitWinRTAsyncObj(asyncOp *comObj, timeout time.Duration) (*comObj, error)
 		case asyncStatusError:
 			var errCode uint32
 			info.call(8, uintptr(unsafe.Pointer(&errCode)))
-			return nil, fmt.Errorf("OCR 识别出错: 0x%08X", errCode)
+			return nil, fmt.Errorf("OCR 识别出错：0x%08X", errCode)
 		}
 		if time.Now().After(deadline) {
 			info.call(9) // Cancel

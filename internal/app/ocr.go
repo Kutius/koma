@@ -93,7 +93,7 @@ func (a *App) OpenOCRTextWindow(img *image.RGBA, text string, lines int, eng ocr
 	ow.text = text
 	ow.lines = max(1, lines)
 	if strings.TrimSpace(text) == "" {
-		ow.errMsg = "未在选区中识别到可提取的文字"
+		ow.errMsg = "未识别到文字"
 		ow.lines = 0
 	} else {
 		ow.errMsg = ""
@@ -128,7 +128,7 @@ func (o *ocrResultWindow) runRecognition(img *image.RGBA, eng ocr.Engine) {
 		if err != nil {
 			o.errMsg = err.Error()
 		} else if strings.TrimSpace(res.Text) == "" {
-			o.errMsg = "未在选区中识别到可提取的文字"
+			o.errMsg = "未识别到文字"
 		} else {
 			o.text = res.Text
 			o.lines = len(res.Lines)
@@ -306,12 +306,12 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 			// Interactive engine pill: switch engines immediately if PP-OCRv6 is installed,
 			// or jump straight to Settings to download PP-OCRv6 on demand.
 			ppInstalled := o.app.PPOCRInstalled()
-			engTip := "点击前往「设置 → 文字识别」按需下载高精度 PP-OCRv6"
+			engTip := "未下载 PP-OCRv6，点击前往「设置 › 文字识别」下载"
 			if ppInstalled {
 				if eng == ocr.EnginePPOCRv6 {
-					engTip = "当前使用 PP-OCRv6，点击切换为系统原生重识别"
+					engTip = "当前使用 PP-OCRv6，点击切回系统原生重新识别"
 				} else {
-					engTip = "当前使用系统原生，点击切换为 PP-OCRv6 重识别"
+					engTip = "当前使用系统原生，点击切换为 PP-OCRv6 重新识别"
 				}
 			}
 			engPill := ui.Row(c.Key("ocr-engine-pill")).

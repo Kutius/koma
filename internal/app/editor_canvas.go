@@ -216,7 +216,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				px, py := int(math.Floor(float64(ix))), int(math.Floor(float64(iy)))
 				if r, g, b, ok := winapi.ColorAt(e.baseImg, px, py); ok {
 					e.setCustomColor(ui.RGB(r, g, b))
-					e.SetToast(fmt.Sprintf("已吸取色号 #%02X%02X%02X", r, g, b))
+					e.SetToast(fmt.Sprintf("已吸取色值 #%02X%02X%02X", r, g, b))
 				} else {
 					e.cancelEyedropper()
 				}

@@ -1141,7 +1141,7 @@ func (s *scrollSession) renderPreviewCard(c *ui.Context, rect ui.Rect, stW, stH 
 
 		if scrollFrac < 0.96 && scaledTotalH > previewContentH {
 			ui.Row(c).Justify(ui.Center).Children(func() {
-				if glassChip(c, inks, "跟踪底部", false) {
+				if glassChip(c, inks, "回到底部", false) {
 					s.uiMu.Lock()
 					s.previewScrollFrac = 1.0
 					s.uiMu.Unlock()
@@ -1168,11 +1168,11 @@ func (s *scrollSession) renderControlBar(c *ui.Context, isAuto bool) {
 
 	ctrlBar.Children(func() {
 		autoLabel := "自动滚动"
-		autoTip := "自动向下滚动并拼接"
+		autoTip := "自动向下滚动并拼接 (Space)"
 		autoIcon := icons.Play
 		if isAuto {
 			autoLabel = "暂停滚动"
-			autoTip = "暂停自动滚动"
+			autoTip = "暂停自动滚动 (Space)"
 			autoIcon = icons.Pause
 		}
 		autoBtn := ui.Row(c.Key("scroll-auto-btn")).
@@ -1199,7 +1199,7 @@ func (s *scrollSession) renderControlBar(c *ui.Context, isAuto bool) {
 			s.toggleAutoScroll()
 		}
 
-		if glassToolBtn(c, inks, icons.Restart, "重置", "重置长截图", false, false) {
+		if glassToolBtn(c, inks, icons.Restart, "重置", "清空并重新开始长截图", false, false) {
 			s.resetStitch()
 		}
 
@@ -1218,7 +1218,7 @@ func (s *scrollSession) renderControlBar(c *ui.Context, isAuto bool) {
 			s.close()
 		}
 
-		if glassCTABtn(c, "scroll-done-btn", "完成", "完成", "完成并复制到剪贴板", icons.Check.Idle, 32, 17, 12.5, 14, 11, 5, 4, inks, false) {
+		if glassCTABtn(c, "scroll-done-btn", "完成", "完成", "完成并复制到剪贴板 (Enter)", icons.Check.Idle, 32, 17, 12.5, 14, 11, 5, 4, inks, false) {
 			s.finishCopy()
 		}
 	})
@@ -1231,11 +1231,11 @@ func scrollStatusInfo(st scrollStateKind) (label string, dot ui.Color) {
 	case scrollStateBottom:
 		return "已到达底部", ui.Hex("#5B95FF")
 	case scrollStateTooFast:
-		return "请慢速滚动", ui.Hex("#FF9500")
+		return "请放慢滚动", ui.Hex("#FF9500")
 	case scrollStateMaxHeight:
 		return "已达最大高度", ui.Hex("#FF9500")
 	default:
-		return "滚动以拼接", ui.Hex("#5B95FF")
+		return "向下滚动页面", ui.Hex("#5B95FF")
 	}
 }
 

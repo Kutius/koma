@@ -200,7 +200,7 @@ func (e *EditorState) openLiveOCRTextWindow() {
 
 func (e *EditorState) drainPendingRedact() {
 	if msg, ok := e.drainSmartRedact(e.app, e.baseImg, &e.annotSession, &e.liveOCR,
-		"未检测到敏感信息 · 单击文字可精准打码", "已智能打码 %d 处敏感信息"); ok {
+		"未发现敏感信息 · 点击文字可单独打码", "已智能打码 %d 处敏感信息"); ok {
 		e.SetToast(msg)
 	}
 }
@@ -214,7 +214,7 @@ func (e *EditorState) triggerSmartRedact() {
 	appRef := e.app
 	if msg, ok := e.startSmartRedact(appRef, e.baseImg, e.baseImg.Bounds(), canvas.ToolPixelate, e.mosaicStyle,
 		int(math.Round(e.blockSize)), &e.annotSession,
-		"已智能打码 %d 处敏感信息", "未发现新的敏感信息 · 单击文字可精准打码",
+		"已智能打码 %d 处敏感信息", "未发现新的敏感信息 · 点击文字可单独打码",
 		func() {
 			if appRef != nil {
 				appRef.invalidateEditor()

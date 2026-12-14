@@ -227,7 +227,7 @@ func (d *delayCountdownHUD) Show(seconds int, onCancel func()) {
 
 	x, y := delayHUDPosition(displayWorkArea(activeDisplay()), winW, winH)
 	nw := mygo.NewWindow(mygo.WindowOptions{
-		Title:         "Koma 延时截屏",
+		Title:         "Koma 延时截图",
 		X:             x,
 		Y:             y,
 		Width:         winW,
@@ -273,7 +273,7 @@ func (d *delayCountdownHUD) view(c *ui.Context) {
 		pill.Clicked()
 		pill.Children(func() {
 			ui.Icon(c, icons.CaptureDelay.Active).Size(17, 17).TextColor(ui.Hex("#FF9500")).Shrink(0)
-			ui.Text(c, fmt.Sprintf("%d 秒后截屏", sec)).
+			ui.Text(c, fmt.Sprintf("%d 秒后截图", sec)).
 				FontSize(12.5).FontWeight(700).TextColor(ui.Hex("#FFFFFF")).SingleLine().
 				ContentTransition(glasswork.ContentNumericDown)
 

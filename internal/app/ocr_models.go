@@ -157,7 +157,7 @@ func (a *App) DeletePPOCRModels() error {
 	reclaimMemoryAsync()
 	a.invalidateEditor()
 	if err == nil {
-		a.NotifyToast("已清理 PP-OCRv6 模型并切换回系统原生 OCR")
+		a.NotifyToast("已删除 PP-OCRv6 模型，已切回系统原生识别")
 	}
 	return err
 }

@@ -355,7 +355,7 @@ func (p *PinWindow) pickColorAtHover() bool {
 	}
 	colStr := FormatPickedColor(r, g, b, p.colorFmt)
 	p.app.writeClipboardText(colStr)
-	p.flashHUD("已复制色号 " + colStr)
+	p.flashHUD("已复制色值 " + colStr)
 	return true
 }
 
@@ -390,7 +390,7 @@ func (p *PinWindow) setClickThrough(on bool) {
 	if p.app != nil {
 		p.app.refreshTrayMenu()
 		if on {
-			p.app.NotifyToast("贴图已开启鼠标穿透（可在托盘菜单中恢复）")
+			p.app.NotifyToast("已开启鼠标穿透，可在托盘菜单关闭")
 		} else {
 			p.flashHUD("已恢复贴图交互")
 		}
@@ -466,7 +466,7 @@ func (p *PinWindow) resetTransform() {
 		b := p.win.Bounds()
 		p.win.SetBounds(mygo.Rectangle{X: b.X, Y: b.Y, Width: int(math.Round(p.baseW)), Height: int(math.Round(p.baseH))})
 	}
-	p.flashHUD("重置 100%")
+	p.flashHUD("已重置为 100%")
 }
 
 func (p *PinWindow) popupContextMenu() {
@@ -481,7 +481,7 @@ func (p *PinWindow) popupContextMenu() {
 	if p.isClickThrough() {
 		clickThroughLabel = "关闭鼠标穿透"
 	}
-	collapseLabel := "折叠为胶囊"
+	collapseLabel := "收起为标题条"
 	if p.collapsed {
 		collapseLabel = "展开贴图"
 	}
@@ -510,22 +510,22 @@ func (p *PinWindow) popupContextMenu() {
 			items = append(items, trayItem("复制二维码内容", "", func() { p.copyTextValue(qrRes.Text) }))
 			items = append(items, mygo.Separator())
 		}
-		ocrLabel := "原位提取文字 (Live Text)"
+		ocrLabel := "提取文字"
 		if p.liveOCR.Active {
-			ocrLabel = "退出原位选字"
+			ocrLabel = "退出选字"
 		}
 		items = append(items,
 			trayItem("复制图片", "Ctrl+C", p.copyImage),
 			trayItem("保存图片", "Ctrl+S", p.saveImage),
 			trayItem(ocrLabel, p.app.LocalShortcut(LocalActionOCR), p.toggleLiveOCR),
-			trayItem("复制当前像素色号", "C", func() { p.pickColorAtHover() }),
+			trayItem("复制光标处色值", "C", func() { p.pickColorAtHover() }),
 			trayItem("在工作台编辑", "", func() { p.withDecodedImage(func(img *image.RGBA) { p.app.OpenImageInEditor(img, "贴图编辑") }) }),
 			mygo.Separator(),
 			trayItem("向右旋转 90°", "", func() { p.transformImage(rotateRGBA90CW, "已旋转 90°") }),
 			trayItem("水平翻转", "", func() { p.transformImage(flipRGBAHorizontal, "已水平翻转") }),
 			trayItem(collapseLabel, "H", p.toggleCollapse),
 			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.isClickThrough()) }),
-			trayItem("重置 100%", "0", p.resetTransform),
+			trayItem("重置缩放与透明度", "0", p.resetTransform),
 		)
 	}
 	items = append(items,
@@ -776,7 +776,7 @@ func (p *PinWindow) view(c *ui.Context) {
 		if p.kind == pinKindImage && !p.liveOCR.Active && !p.collapsed && ev.Kind == ui.InputKeyDown && !ev.Repeat && (ev.Code == ui.CodeShiftLeft || ev.Code == ui.CodeShiftRight) {
 			p.colorFmt = (p.colorFmt + 1) % 3
 			fmtNames := [3]string{"HEX", "RGB", "HSL"}
-			p.flashHUD("取色格式: " + fmtNames[p.colorFmt])
+			p.flashHUD("取色格式：" + fmtNames[p.colorFmt])
 		}
 	})
 	if !p.rootHandle.FocusWithin(c) {
@@ -1025,16 +1025,16 @@ func (p *PinWindow) view(c *ui.Context) {
 				if glassMiniBtn(c, inks, icons.Save, "保存 (Ctrl+S)", false, false) {
 					p.saveImage()
 				}
-				if glassMiniBtn(c, inks, icons.OCR, "原位提取文字 (Live Text)", p.liveOCR.Active, false) {
+				if glassMiniBtn(c, inks, icons.OCR, "提取文字", p.liveOCR.Active, false) {
 					p.toggleLiveOCR()
 				}
 				if glassMiniBtn(c, inks, icons.Pen, "在工作台编辑", false, false) {
 					p.withDecodedImage(func(img *image.RGBA) { p.app.OpenImageInEditor(img, "贴图编辑") })
 				}
-				if glassMiniBtn(c, inks, icons.Collapse, "折叠为胶囊 (H)", false, false) {
+				if glassMiniBtn(c, inks, icons.Collapse, "收起为标题条 (H)", false, false) {
 					p.toggleCollapse()
 				}
-				if glassMiniBtn(c, inks, icons.Close, "关闭 (Esc / 右键菜单)", false, true) {
+				if glassMiniBtn(c, inks, icons.Close, "关闭贴图 (Esc)", false, true) {
 					if p.win != nil {
 						p.win.Close()
 					}

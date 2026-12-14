@@ -111,7 +111,7 @@ func (e *PPOCREngine) ensureLoadedLocked() error {
 		recSess.Close()
 		detSess.Close()
 		rt.Close()
-		return fmt.Errorf("无法读取 PP-OCRv6 内置字符表: %w", err)
+		return fmt.Errorf("无法读取 PP-OCRv6 内置字符表：%w", err)
 	}
 
 	e.rt = rt
@@ -154,7 +154,7 @@ func (e *PPOCREngine) Recognize(img *image.RGBA) (winapi.OCRResult, error) {
 	detTensor, detW, detH := preprocessDet(padded)
 	detOut, detShape, err := e.detSess.RunFloat32(detTensor, []int64{1, 3, int64(detH), int64(detW)})
 	if err != nil {
-		return winapi.OCRResult{}, fmt.Errorf("PP-OCRv6 文本检测失败: %w", err)
+		return winapi.OCRResult{}, fmt.Errorf("PP-OCRv6 文本检测失败：%w", err)
 	}
 	outH, outW := detH, detW
 	if len(detShape) >= 4 {
@@ -178,7 +178,7 @@ func (e *PPOCREngine) Recognize(img *image.RGBA) (winapi.OCRResult, error) {
 	}
 	recs, err := e.recognizeCropsLocked(crops)
 	if err != nil {
-		return winapi.OCRResult{}, fmt.Errorf("PP-OCRv6 文本识别失败: %w", err)
+		return winapi.OCRResult{}, fmt.Errorf("PP-OCRv6 文本识别失败：%w", err)
 	}
 
 	// 3. Filter low-confidence noise, align character timesteps to words, assemble lines

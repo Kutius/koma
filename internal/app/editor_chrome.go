@@ -170,8 +170,10 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 	leftCap.Clicked()
 	leftCap.Children(func() {
 		brand := ui.Row(c).Gap(7).Padding(0, 4, 0, 2).AlignItems(ui.Center).
-			Role(ui.RoleButton).Label("Koma 首页").
-			Cursor(ui.CursorPointer).Tooltip("返回首页")
+			Role(ui.RoleButton).Label("Koma 首页")
+		if e.baseImg != nil {
+			brand.Cursor(ui.CursorPointer).Tooltip("返回首页")
+		}
 		brand.Children(func() {
 			if e.brandBmp != nil {
 				ui.Image(c, e.brandBmp).Size(22, 22)
@@ -231,7 +233,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 
 			ocrTip := FormatHotkeyTooltip("提取文字", e.app.LocalShortcut(LocalActionOCR))
 			if e.app.OCRAutoCopy() {
-				ocrTip += " · 识别后自动复制（Alt+点击原位选字）"
+				ocrTip += " · 自动复制（按住 Alt 点击留在画面选字）"
 			}
 			if topBtn(icons.OCR, "提取文字", ocrTip, e.liveOCR.Active) {
 				e.liveOCRSkipAutoCopy = c.Modifiers()&ui.Alt != 0
@@ -244,7 +246,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 				e.saveComposite()
 			}
 
-			if glassCTABtn(c, "studio-copy-btn", "复制", "复制", "复制成品图到剪贴板 (Ctrl+C)", icons.Copy.Idle, 30, 15.5, 12.5, 14, 11, 5, 2, tk.inks, false) {
+			if glassCTABtn(c, "studio-copy-btn", "复制", "复制", "复制图片到剪贴板 (Ctrl+C)", icons.Copy.Idle, 30, 15.5, 12.5, 14, 11, 5, 2, tk.inks, false) {
 				e.copyComposite()
 			}
 		})
@@ -320,23 +322,23 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 			Material(tk.glass).
 			AlignItems(ui.Center).
 			Children(func() {
-				if appleDockPillBtn(c, tk, icons.LongCapture, "长截图") {
+				if appleDockPillBtn(c, tk, icons.LongCapture, "长截图", FormatHotkeyTooltip("滚动长截图", e.app.Hotkey(HotkeyLong))) {
 					e.app.StartLongCapture(true)
 				}
-				if appleDockPillBtn(c, tk, icons.OCR, "文字识别") {
+				if appleDockPillBtn(c, tk, icons.OCR, "文字识别", FormatHotkeyTooltip("文字识别", e.app.Hotkey(HotkeyOCR))) {
 					e.app.StartOCRCapture(true)
 				}
-				if appleDockPillBtn(c, tk, icons.CaptureScreen, "全屏") {
+				if appleDockPillBtn(c, tk, icons.CaptureScreen, "全屏", FormatHotkeyTooltip("全屏截图", e.app.Hotkey(HotkeyFull))) {
 					e.app.CaptureFullscreen(true)
 				}
-				if appleDockPillBtn(c, tk, icons.CaptureDelay, "3s 延时") {
+				if appleDockPillBtn(c, tk, icons.CaptureDelay, "3 秒延时", FormatHotkeyTooltip("延时 3 秒截图", e.app.Hotkey(HotkeyDelay))) {
 					e.app.StartDelayedCapture(3)
 				}
 				glassSep(c, tk.inks)
-				if appleDockPillBtn(c, tk, icons.ClipboardIn, "粘贴") {
+				if appleDockPillBtn(c, tk, icons.ClipboardIn, "粘贴", "粘贴剪贴板图片 (Ctrl+V)") {
 					e.app.PasteFromClipboard()
 				}
-				if appleDockPillBtn(c, tk, icons.FolderOpen, "打开") {
+				if appleDockPillBtn(c, tk, icons.FolderOpen, "打开", "打开本地图片 (Ctrl+O)") {
 					e.app.OpenImageFromDisk()
 				}
 			})
@@ -551,10 +553,10 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 					switch e.tool {
 					case canvas.ToolSelect:
 						if e.selectedAnn() != nil {
-							if glassChip(c, tk.inks, "复制", false) {
+							if glassChipTip(c, tk.inks, "克隆", "创建标注副本 (Ctrl+D)", false) {
 								e.duplicateSelectedAnn(16, 16)
 							}
-							if glassChip(c, tk.inks, "删除", false) {
+							if glassChipTip(c, tk.inks, "删除", "删除选中标注 (Delete)", false) {
 								e.deleteAnnotationAt(e.selectedIdx)
 							}
 						}
@@ -562,7 +564,7 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 							if e.selectedAnn() != nil {
 								glassSep(c, tk.inks)
 							}
-							if glassChip(c, tk.inks, "清空标注", false) {
+							if glassChipTip(c, tk.inks, "清空标注", "清除画布上的全部标注", false) {
 								e.pushUndo()
 								e.annotations = nil
 								e.selectedIdx = -1
@@ -707,7 +709,7 @@ func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
 			})
 			if chip.Clicked() {
 				e.app.writeClipboardText(hex)
-				e.SetToast("已复制色号 " + hex)
+				e.SetToast("已复制色值 " + hex)
 			}
 		}
 	})
@@ -765,10 +767,10 @@ func (e *EditorState) renderHomeCornerControls(c *ui.Context, tk appleTokens) {
 
 func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 	themeIcon := icons.Moon.Active
-	themeTip := "切换深色石墨外观"
+	themeTip := "切换深色外观"
 	if e.app.IsDarkMode() {
 		themeIcon = icons.Sun.Active
-		themeTip = "切换浅色瓷白外观"
+		themeTip = "切换浅色外观"
 	}
 	themeBtn := ui.Box(c.Key("theme-toggle-btn")).Size(24, 24).Center().Radius(12).
 		Role(ui.RoleButton).Label(themeTip).
@@ -859,7 +861,7 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 
 	drawer.Children(func() {
 		ui.Row(c).Padding(2, 4, 2, 6).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "历史").FontSize(13.5).FontWeight(700).TextColor(tk.textPrimary)
+			ui.Text(c, "最近截图").FontSize(13.5).FontWeight(700).TextColor(tk.textPrimary)
 			if len(items) > 0 {
 				ui.Box(c).Padding(1, 7, 1, 7).Radius(8).
 					Background(tk.inks.AccentFill).Children(func() {
@@ -958,9 +960,12 @@ func applePanelCloseBtn(c *ui.Context, tk appleTokens, tip string) bool {
 	return btn.Clicked()
 }
 
-func appleDockPillBtn(c *ui.Context, tk appleTokens, ic icons.IconPair, label string) bool {
+func appleDockPillBtn(c *ui.Context, tk appleTokens, ic icons.IconPair, label, tip string) bool {
 	btn := ui.Row(c).Height(32).Padding(0, 12, 0, 10).Gap(6).Radius(16).AlignItems(ui.Center).
 		Role(ui.RoleButton).Label(label).Cursor(ui.CursorPointer)
+	if tip != "" {
+		btn.Tooltip(tip)
+	}
 	hov := btn.Hovered()
 	col := tk.textSecondary
 	if hov {

@@ -197,7 +197,7 @@ func (e *EditorState) commitHotkey(action HotkeyAction, acc string) {
 	}
 	e.settingsErr = ""
 	if acc == "" {
-		e.SetToast("已取消「" + hotkeyLabel(action) + "」快捷键")
+		e.SetToast("已清除「" + hotkeyLabel(action) + "」快捷键")
 	} else {
 		e.SetToast(fmt.Sprintf("已设置「%s」为 %s", hotkeyLabel(action), FormatHotkeyDisplay(acc)))
 	}
@@ -213,7 +213,7 @@ func (e *EditorState) commitLocalAction(action LocalAction, acc string) {
 	}
 	e.settingsErr = ""
 	if acc == "" {
-		e.SetToast("已取消「" + localActionLabel(action) + "」快捷键")
+		e.SetToast("已清除「" + localActionLabel(action) + "」快捷键")
 	} else {
 		e.SetToast(fmt.Sprintf("已设置「%s」为 %s", localActionLabel(action), FormatHotkeyDisplay(acc)))
 	}
@@ -479,7 +479,9 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 			ui.Column(c).Gap(7).Children(func() {
 				settingsSectionTitle(c, tk, "常规")
 				settingsGroupCard(c, tk, func() {
-					e.renderLiquidSwitchRow(c, tk, "settings-autostart", "开机自启", &e.openAtLoginToggle, func(on bool) {
+					e.renderLiquidSwitchRowTip(c, tk, "settings-autostart", "开机自启",
+						"登录 Windows 时自动启动并静默驻留托盘",
+						&e.openAtLoginToggle, func(on bool) {
 						if err := e.app.SetOpenAtLogin(on); err != nil {
 							e.openAtLoginToggle = e.app.OpenAtLogin()
 							e.settingsErr = err.Error()
@@ -507,20 +509,20 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 						})
 					settingsInsetDivider(c, tk)
 
-					e.renderLiquidSwitchRowTip(c, tk, "settings-persist-history", "跨重启保留历史",
-						"开启后在本地保留最近最多 12 张压缩截图（上限 24 MB）；关闭时仅存内存并清理磁盘缓存",
+					e.renderLiquidSwitchRowTip(c, tk, "settings-persist-history", "重启后保留历史截图",
+						"开启后将最近截图保存在本地，最多 12 张且不超过 24 MB。关闭后仅在本次运行期间保留，并立即清理本地缓存",
 						&e.persistHistoryToggle, func(on bool) {
 							e.app.SetPersistHistory(on)
 							if on {
-								e.SetToast("已开启跨重启保留最近截图（上限 12 张 / 24 MB）")
+								e.SetToast("已开启重启后保留历史截图（最多 12 张 / 24 MB）")
 							} else {
-								e.SetToast("已切换为纯内存隐私模式并清理历史缓存")
+								e.SetToast("已关闭本地保留，并清理历史缓存")
 							}
 						})
 					settingsInsetDivider(c, tk)
 
 					settingsSelectRow(c, tk, "settings-winstyle-row", "settings-winstyle-select",
-						"窗口截图", "选择窗口截图样式", "吸附截取圆角窗口时的默认样式（选区后也可临时切换）",
+						"窗口截图样式", "选择窗口截图样式", "吸附截取圆角窗口时的默认样式（选区后也可临时切换）",
 						&e.winStyleSelect, 132,
 						[]glasswork.SelectOption[WindowCaptureStyle]{
 							{Value: WindowCaptureRounded, Label: "透明圆角"},
@@ -596,7 +598,7 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 						ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
 							ui.Text(c, "诊断日志").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).SingleLine()
 							if hasCrash {
-								settingsBadge(c, "含崩溃记录", tk.inks.DangerFill, tk.inks.Danger.Alpha(0.35), tk.inks.Danger, "检测到未捕获异常日志，反馈问题时可附上 crash.log")
+								settingsBadge(c, "含崩溃记录", tk.inks.DangerFill, tk.inks.Danger.Alpha(0.35), tk.inks.Danger, "检测到上次运行的崩溃记录，反馈问题时可附上 crash.log")
 							}
 						})
 
@@ -630,14 +632,16 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 			ui.Column(c).Gap(7).Children(func() {
 				settingsSectionTitle(c, tk, "保存偏好")
 				settingsGroupCard(c, tk, func() {
-					e.renderLiquidSwitchRow(c, tk, "settings-quicksave", "静默快速保存", &e.quickSaveToggle, func(on bool) {
-						e.app.SetQuickSave(on)
-						if on {
-							e.SetToast("已开启静默快速保存（跳过保存弹窗）")
-						} else {
-							e.SetToast("已关闭静默快速保存")
-						}
-					})
+					e.renderLiquidSwitchRowTip(c, tk, "settings-quicksave", "快速保存",
+						"开启后跳过「另存为」弹窗，直接存入下方保存目录",
+						&e.quickSaveToggle, func(on bool) {
+							e.app.SetQuickSave(on)
+							if on {
+								e.SetToast("已开启快速保存（保存时跳过弹窗）")
+							} else {
+								e.SetToast("已关闭快速保存")
+							}
+						})
 					settingsInsetDivider(c, tk)
 
 					settingsSelectRow(c, tk, "settings-format-row", "settings-format-select",
@@ -687,7 +691,7 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 						ppocrBadge = "需下载"
 					}
 					settingsSelectRow(c, tk, "settings-ocr-engine-row", "settings-ocr-engine-select",
-						"识别引擎", "选择识别引擎", "选择离线文字识别引擎",
+						"识别引擎", "选择识别引擎", "系统原生开箱即用；PP-OCRv6 需下载本地模型，识别精度更高",
 						&e.ocrEngineSelect, 148,
 						[]glasswork.SelectOption[ocr.Engine]{
 							{Value: ocr.EngineSystem, Label: "系统原生"},
@@ -708,9 +712,9 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 							e.ocrEngineSelect.set(ocrSt.Engine)
 							if !ocrSt.Downloading {
 								e.app.StartPPOCRDownload()
-								e.SetToast("开始按需下载 PP-OCRv6 本地模型…")
+								e.SetToast("开始下载 PP-OCRv6 本地模型…")
 							} else {
-								e.SetToast("PP-OCRv6 模型正在下载中…")
+								e.SetToast("PP-OCRv6 模型正在下载…")
 							}
 						})
 					settingsInsetDivider(c, tk)
@@ -750,7 +754,7 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 								ui.Text(c, "PP-OCRv6").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).SingleLine()
 								settingsBadge(c, fmt.Sprintf("已就绪 · %.1f MB", mb), tk.inks.AccentFill, tk.inks.AccentBorder, tk.inks.Accent, "")
 							})
-							if settingsDangerPillBtn(c, tk, "settings-ocr-delete", "清理", "清理模型", "删除本地 PP-OCRv6 模型并切回系统原生") {
+							if settingsDangerPillBtn(c, tk, "settings-ocr-delete", "删除", "删除模型", "删除本地 PP-OCRv6 模型并切回系统原生") {
 								if err := e.app.DeletePPOCRModels(); err != nil {
 									e.settingsErr = err.Error()
 								} else {
@@ -770,7 +774,7 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 							if ocrSt.ErrMsg != "" {
 								dlLabel = "重试"
 							}
-							if settingsSurfaceBtn(c, tk, "settings-ocr-download", dlLabel, dlLabel, "按需下载 PP-OCRv6 模型与 ONNX Runtime (~30 MB)") {
+							if settingsSurfaceBtn(c, tk, "settings-ocr-download", dlLabel, dlLabel, "下载 PP-OCRv6 本地高精度识别模型（约 30 MB）") {
 								e.app.StartPPOCRDownload()
 							}
 						}
@@ -778,20 +782,20 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 					settingsInsetDivider(c, tk)
 
 					e.renderLiquidSwitchRowTip(c, tk, "settings-ocr-autocopy", "识别后自动复制",
-						"开启后，识字完成将自动复制全部文字并收起截图遮罩（按住 Alt 点击「提取文字」可临时保留原位选字）",
+						"开启后识别完成会自动复制全部文字并关闭截图。按住 Alt 点击「提取文字」可临时留在画面上选字",
 						&e.ocrAutoCopyToggle, func(on bool) {
 							e.app.SetOCRAutoCopy(on)
 							if on {
 								e.SetToast("已开启识别后自动复制")
 							} else {
-								e.SetToast("已关闭识别后自动复制（保持原位划词）")
+								e.SetToast("已关闭识别后自动复制，可在画面上直接选字")
 							}
 						})
 					settingsInsetDivider(c, tk)
 
 					ui.Row(c.Key("settings-redact-kw-row")).
 						Height(42).Padding(0, 12, 0, 14).Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "敏感词").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).SingleLine().Shrink(0)
+						ui.Text(c, "打码敏感词").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).SingleLine().Shrink(0)
 						inpBg, inpBorder := ui.RGBA(255, 255, 255, 0.88), ui.RGBA(0, 0, 0, 0.085)
 						if tk.dark {
 							inpBg, inpBorder = ui.RGBA(0, 0, 0, 0.24), ui.RGBA(255, 255, 255, 0.09)
@@ -801,7 +805,7 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 							FontSize(12).TextColor(tk.textPrimary).
 							Background(inpBg).Border(1, inpBorder).
 							Placeholder("姓名、公司、域名（逗号分隔）").
-							Label("自定义敏感词").Tooltip("智能打码时自动遮挡这些关键词（逗号分隔）")
+							Label("自定义打码敏感词").Tooltip("使用智能打码时，自动遮挡这些关键词（逗号分隔）")
 						if kwInp.Changed() {
 							e.app.SetRedactKeywords(e.redactKeywordsInput)
 						}
@@ -819,15 +823,15 @@ type shortcutRefRow struct {
 var shortcutRefLeftRows = []shortcutRefRow{
 	{"双击 / Enter · R", "完成并复制 · 重复上次区域"},
 	{"方向键 / Shift+方向键", "1px 微调 / 调边 · Ctrl+D 克隆"},
-	{"滚轮 / Tab", "细选控件 / 返回窗口"},
-	{"Space / C / Shift", "吸附 / 复制色号 / 切格式"},
+	{"滚轮 / Tab", "切换窗口与内部控件"},
+	{"Space / C / Shift", "开关吸附 / 复制色值 / 切换格式"},
 }
 
 var shortcutRefRightRows = []shortcutRefRow{
-	{"R / O / A / P / H", "矩形 / 椭圆 / 箭头 / 画笔 / 荧光"},
-	{"X / B / S / Z / I", "马赛克 / 模糊 / 聚光 / 放大镜 / 吸管"},
+	{"R / O / A / P / H", "矩形 / 椭圆 / 箭头 / 画笔 / 荧光笔"},
+	{"X / B / S / Z / I", "马赛克 / 模糊 / 聚光灯 / 放大镜 / 吸管"},
 	{"T / N / M · [ ]", "文字 / 序号 / 测距 / 调尺寸与倍率"},
-	{"Ctrl+Z / Y · H / 滚轮", "撤销重做 · 贴图折叠 / 缩放 / Alt 透明"},
+	{"Ctrl+Z / Y · H / 滚轮", "撤销重做 · 贴图收起 / 缩放 / 调透明度"},
 }
 
 func (e *EditorState) renderSettingsShortcutsTab(c *ui.Context, tk appleTokens) {
@@ -864,8 +868,8 @@ func (e *EditorState) renderSettingsShortcutsTab(c *ui.Context, tk appleTokens) 
 							acc:        e.app.Hotkey(m.Action),
 							recording:  e.recordingHotkey == m.Action,
 							handle:     &e.hotkeyRecHandles[idx],
-							idleTip:    "点击录制全局快捷键（按 Backspace 可取消）",
-							recTip:     "按下组合键保存，Esc 退出，Backspace 取消快捷键",
+							idleTip:    "点击录制全局快捷键（按 Backspace 清除）",
+							recTip:     "按下组合键保存，Esc 取消录制，Backspace 清除快捷键",
 							parse:      ParseHotkeyInput,
 							onStart:    func() { e.startRecordingHotkey(c, idx, m.Action) },
 							onCommit:   func(next string) { e.commitHotkey(m.Action, next) },
@@ -884,7 +888,7 @@ func (e *EditorState) renderSettingsShortcutsTab(c *ui.Context, tk appleTokens) 
 							e.settingsErr = err.Error()
 						} else {
 							e.settingsErr = ""
-							e.SetToast("已恢复默认选区快捷键")
+							e.SetToast("已恢复默认选区与工作台快捷键")
 						}
 					}
 				})
@@ -904,8 +908,8 @@ func (e *EditorState) renderSettingsShortcutsTab(c *ui.Context, tk appleTokens) 
 							acc:        e.app.LocalShortcut(m.Action),
 							recording:  e.recordingLocalAction == m.Action,
 							handle:     &e.localRecHandles[idx],
-							idleTip:    fmt.Sprintf("点击录制快捷键（默认 %s，支持单键或组合键，按 Backspace 取消）", FormatHotkeyDisplay(m.Default)),
-							recTip:     "按下单键或组合键保存，Esc 退出，Backspace 取消快捷键",
+							idleTip:    fmt.Sprintf("点击录制快捷键（默认 %s，支持单键或组合键，按 Backspace 清除）", FormatHotkeyDisplay(m.Default)),
+							recTip:     "按下单键或组合键保存，Esc 取消录制，Backspace 清除快捷键",
 							parse:      ParseLocalShortcutInput,
 							onStart:    func() { e.startRecordingLocalAction(c, idx, m.Action) },
 							onCommit:   func(next string) { e.commitLocalAction(m.Action, next) },
@@ -1035,8 +1039,8 @@ func (e *EditorState) renderShortcutRecorderRow(c *ui.Context, tk appleTokens, o
 		if opts.acc != "" && !opts.recording {
 			clrBtn := ui.Box(c.Key(opts.clrKey)).
 				Size(24, 24).Center().Radius(12).
-				Role(ui.RoleButton).Label("取消" + opts.actionName + "快捷键").
-				Cursor(ui.CursorPointer).Tooltip("取消快捷键")
+				Role(ui.RoleButton).Label("清除" + opts.actionName + "快捷键").
+				Cursor(ui.CursorPointer).Tooltip("清除快捷键")
 			cCol := tk.textTertiary
 			hov := clrBtn.Hovered()
 			if hov {

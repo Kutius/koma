@@ -82,13 +82,26 @@ func glassMiniBtn(c *ui.Context, inks glasswork.InkColors, ic icons.IconPair, ti
 
 // glassChip renders Koma's standard compact pill chip button.
 func glassChip(c *ui.Context, inks glasswork.InkColors, label string, active bool) bool {
-	return glassChipScoped(c, inks, label, active, "")
+	return glassChipScopedTip(c, inks, label, "", active, "")
+}
+
+// glassChipTip renders a compact pill chip button with a hover tooltip.
+func glassChipTip(c *ui.Context, inks glasswork.InkColors, label, tip string, active bool) bool {
+	return glassChipScopedTip(c, inks, label, tip, active, "")
 }
 
 // glassChipScoped renders Koma's standard compact pill chip button with an optional sliding accent lens.
 func glassChipScoped(c *ui.Context, inks glasswork.InkColors, label string, active bool, lensScope string) bool {
+	return glassChipScopedTip(c, inks, label, "", active, lensScope)
+}
+
+// glassChipScopedTip renders a compact pill chip button with an optional tooltip and sliding accent lens.
+func glassChipScopedTip(c *ui.Context, inks glasswork.InkColors, label, tip string, active bool, lensScope string) bool {
 	btn := ui.Row(c).Height(24).Padding(0, 9, 0, 9).Radius(12).AlignItems(ui.Center).Shrink(0).
 		Role(ui.RoleButton).Label(label).Cursor(ui.CursorPointer)
+	if tip != "" {
+		btn.Tooltip(tip)
+	}
 	fg := inks.Primary
 	if active {
 		if lensScope == "" {

@@ -424,8 +424,8 @@ func TestHotkeyOCRPersistenceMigrationAndUI(t *testing.T) {
 	if got := e.Hotkey(HotkeyOCR); got != "Alt+Shift+O" {
 		t.Fatalf("after recording Alt+Shift+O, HotkeyOCR = %q, want Alt+Shift+O", got)
 	}
-	if err := tt.Click("取消文字识别快捷键"); err != nil {
-		t.Fatalf("click 取消文字识别快捷键 failed: %v", err)
+	if err := tt.Click("清除文字识别快捷键"); err != nil {
+		t.Fatalf("click 清除文字识别快捷键 failed: %v", err)
 	}
 	if got := e.Hotkey(HotkeyOCR); got != "" {
 		t.Fatalf("after clearing, HotkeyOCR = %q, want empty", got)
@@ -633,8 +633,8 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 	if !ed.SettingsOnShortcutsTab() {
 		t.Fatalf("expected F1 to jump back to Shortcuts tab")
 	}
-	if err := tt.Click("取消提取文字快捷键"); err != nil {
-		t.Fatalf("click 取消提取文字快捷键 failed: %v", err)
+	if err := tt.Click("清除提取文字快捷键"); err != nil {
+		t.Fatalf("click 清除提取文字快捷键 failed: %v", err)
 	}
 	if got := d.LocalShortcut(LocalActionOCR); got != "" {
 		t.Fatalf("after clearing, LocalShortcut(LocalActionOCR) = %q, want empty", got)

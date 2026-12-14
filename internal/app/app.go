@@ -290,12 +290,12 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 		trayItem("全屏截图", a.Hotkey(HotkeyFull), func() { a.CaptureFullscreen(true) }),
 		trayItem("延时截图 (3 秒)", a.Hotkey(HotkeyDelay), func() { a.StartDelayedCapture(3) }),
 		mygo.Separator(),
-		trayItem("贴图剪贴板内容", a.Hotkey(HotkeyPin), a.PinFromClipboard),
+		trayItem("从剪贴板贴图", a.Hotkey(HotkeyPin), a.PinFromClipboard),
 	)
 
 	if a.HasPins() {
 		if a.HasClickThroughPins() {
-			items = append(items, trayItem("恢复全部贴图穿透", "", a.RestoreAllPinsClickThrough))
+			items = append(items, trayItem("关闭全部贴图鼠标穿透", "", a.RestoreAllPinsClickThrough))
 		}
 		if a.AllPinsHidden() {
 			items = append(items, trayItem("显示全部贴图", "", func() { a.SetAllPinsVisible(true) }))
@@ -318,9 +318,9 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 
 func (a *App) trayTooltip() string {
 	if hk := a.Hotkey(HotkeyArea); hk != "" {
-		return "Koma — 按 " + FormatHotkeyDisplay(hk) + " 随时截屏"
+		return "Koma · 按 " + FormatHotkeyDisplay(hk) + " 随时截图"
 	}
-	return "Koma — 截图与标注"
+	return "Koma · 截图与标注"
 }
 
 func (a *App) refreshTrayMenu() {

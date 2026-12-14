@@ -51,14 +51,14 @@ type modelAsset struct {
 var ortWheelByArch = map[string]modelAsset{
 	"amd64": {
 		Name:   "onnxruntime-1.32.0-win_amd64.whl",
-		Label:  "ONNX Runtime 推理引擎",
+		Label:  "推理引擎",
 		URL:    "https://files.pythonhosted.org/packages/a9/3e/27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
 		SHA256: "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40",
 		IsWhl:  true,
 	},
 	"arm64": {
 		Name:   "onnxruntime-1.32.0-win_arm64.whl",
-		Label:  "ONNX Runtime 推理引擎",
+		Label:  "推理引擎",
 		URL:    "https://files.pythonhosted.org/packages/5d/e1/2ee4e15cebe7c2868e1d9ef391450db0951e6bbb2f01b2eb926722e19397/onnxruntime-1.32.0-cp312-cp312-win_arm64.whl",
 		SHA256: "64d394c69d561af3efd4d4f49dcac8f11d0ce135a20701c16d53b74056cd4cf8",
 		IsWhl:  true,
@@ -71,18 +71,18 @@ func ppocrAssets() ([]modelAsset, error) {
 	}
 	ort, ok := ortWheelByArch[runtime.GOARCH]
 	if !ok {
-		return nil, fmt.Errorf("不支持的系统架构: %s", runtime.GOARCH)
+		return nil, fmt.Errorf("不支持的系统架构：%s", runtime.GOARCH)
 	}
 	return []modelAsset{
 		{
 			Name:   detModelFile,
-			Label:  "PP-OCRv6 文本检测模型",
+			Label:  "检测模型",
 			URL:    "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_small.onnx",
 			SHA256: "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
 		},
 		{
 			Name:   recModelFile,
-			Label:  "PP-OCRv6 文本识别模型",
+			Label:  "识别模型",
 			URL:    "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_small.onnx",
 			SHA256: "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884",
 		},
@@ -146,7 +146,7 @@ func DownloadPPOCRv6(ctx context.Context, dir string, onProgress func(DownloadPr
 		return err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("创建模型目录失败: %w", err)
+		return fmt.Errorf("创建模型目录失败：%w", err)
 	}
 	client := &http.Client{
 		Transport: &http.Transport{ResponseHeaderTimeout: 30 * time.Second, TLSHandshakeTimeout: 20 * time.Second},
@@ -164,7 +164,7 @@ func DownloadPPOCRv6(ctx context.Context, dir string, onProgress func(DownloadPr
 		}
 		if (!a.IsWhl && verifyFileSHA256(filepath.Join(dir, a.Name), a.SHA256)) ||
 			(a.IsWhl && fileSize(filepath.Join(dir, ortDLLFile)) > 1024*1024) {
-			report(a.Label, float64(i+1)*100/float64(totalItems), i+1, 0, 0)
+			report("下载"+a.Label, float64(i+1)*100/float64(totalItems), i+1, 0, 0)
 			continue
 		}
 
@@ -175,23 +175,23 @@ func DownloadPPOCRv6(ctx context.Context, dir string, onProgress func(DownloadPr
 			if total > 0 {
 				frac = min(1.0, float64(done)/float64(total))
 			}
-			report(a.Label, (float64(i)+frac)*100/float64(totalItems), i+1, done, total)
+			report("下载"+a.Label, (float64(i)+frac)*100/float64(totalItems), i+1, done, total)
 		})
 		if err != nil {
 			_ = os.Remove(tmpFile)
 			if errors.Is(err, context.Canceled) {
 				return errors.New("已取消下载")
 			}
-			return fmt.Errorf("下载 %s 失败: %w", a.Label, err)
+			return fmt.Errorf("下载%s失败：%w", a.Label, err)
 		}
 		if a.IsWhl {
 			err = extractORTDLLs(tmpFile, dir)
 			_ = os.Remove(tmpFile)
 			if err != nil {
-				return fmt.Errorf("解压 ONNX Runtime 失败: %w", err)
+				return fmt.Errorf("解压推理引擎失败：%w", err)
 			}
 		} else if err := atomicRename(tmpFile, filepath.Join(dir, a.Name)); err != nil {
-			return fmt.Errorf("写入 %s 失败: %w", a.Name, err)
+			return fmt.Errorf("写入 %s 失败：%w", a.Name, err)
 		}
 	}
 	report("安装完成", 100, totalItems, 0, 0)

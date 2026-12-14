@@ -107,10 +107,10 @@ func TestScrollBarWindowHoverTooltipNoFlicker(t *testing.T) {
 				btn string
 				tip string
 			}{
-				{"重置", "重置长截图"},
+				{"重置", "清空并重新开始长截图"},
 				{"编辑", "在工作台编辑长截图"},
 				{"贴图", FormatHotkeyTooltip("贴图到桌面", DefaultLocalPin)},
-				{"完成", "完成并复制到剪贴板"},
+				{"完成", "完成并复制到剪贴板 (Enter)"},
 			}
 			for _, tgt := range targets {
 				br, ok := tt.Find(tgt.btn)

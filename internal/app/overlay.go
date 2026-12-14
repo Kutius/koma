@@ -745,7 +745,7 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 
 		openPane := func(p *overlayPane, inactive bool) {
 			w := mygo.NewWindow(mygo.WindowOptions{
-				Title:         "Koma Capture",
+				Title:         "Koma 截图",
 				X:             p.display.Bounds.X,
 				Y:             p.display.Bounds.Y,
 				Width:         p.display.Bounds.Width,

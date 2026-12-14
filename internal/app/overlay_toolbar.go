@@ -193,7 +193,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		}
 		ocrTip := FormatHotkeyTooltip("提取文字", appRef.LocalShortcut(LocalActionOCR))
 		if appRef != nil && appRef.OCRAutoCopy() {
-			ocrTip += " · 识别后自动复制（Alt+点击原位选字）"
+			ocrTip += " · 自动复制（按住 Alt 点击留在画面选字）"
 		}
 		if glassToolBtn(c, inks, icons.OCR, "提取文字", ocrTip, p.liveOCR.Active, false) {
 			p.liveOCRSkipAutoCopy = c.Modifiers()&ui.Alt != 0

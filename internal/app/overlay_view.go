@@ -300,7 +300,7 @@ func (p *overlayPane) handlePreSelectionShortcuts(c *ui.Context, viewW, viewH fl
 				p.armKeyClose(c, ui.KeyC, func() {
 					app.writeClipboardText(colStr)
 					if app != nil {
-						app.NotifyToast("已复制色号 " + colStr)
+						app.NotifyToast("已复制色值 " + colStr)
 					}
 					p.session.closeAll()
 				})
@@ -1114,7 +1114,7 @@ func (p *overlayPane) paintOverlaySelectionBox(
 			})
 		} else if snap.target.isWindow && !snap.target.isScreen {
 			spans = append(spans, ui.Span{
-				Text:   "  ·  Tab 细选",
+				Text:   "  ·  Tab 选控件",
 				Size:   11,
 				Weight: 500,
 				Color:  ui.RGBA(255, 255, 255, 0.56),

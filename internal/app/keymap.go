@@ -67,7 +67,7 @@ var hotkeyOrder = []hotkeyMeta{
 	{HotkeyOCR, "文字识别", DefaultHotkeyOCR},
 	{HotkeyFull, "全屏截图", DefaultHotkeyFull},
 	{HotkeyDelay, "延时 3 秒截图", DefaultHotkeyDelay},
-	{HotkeyPin, "贴图剪贴板", DefaultHotkeyPin},
+	{HotkeyPin, "从剪贴板贴图", DefaultHotkeyPin},
 	{HotkeyRepeat, "重复上次区域", DefaultHotkeyRepeat},
 }
 
@@ -80,10 +80,10 @@ type localActionMeta struct {
 var localActionOrder = []localActionMeta{
 	{LocalActionOCR, "提取文字", DefaultLocalOCR},
 	{LocalActionPin, "贴图到桌面", DefaultLocalPin},
-	{LocalActionLongCapture, "长截图", DefaultLocalLongCapture},
-	{LocalActionEditStudio, "转入工作台", DefaultLocalEditStudio},
+	{LocalActionLongCapture, "转为长截图", DefaultLocalLongCapture},
+	{LocalActionEditStudio, "在工作台编辑", DefaultLocalEditStudio},
 	{LocalActionSmartRedact, "智能打码", DefaultLocalSmartRedact},
-	{LocalActionWindowStyle, "窗口圆角样式", DefaultLocalWindowStyle},
+	{LocalActionWindowStyle, "切换窗口样式", DefaultLocalWindowStyle},
 }
 
 type parsedBinding struct {
@@ -241,7 +241,7 @@ func (a *App) SetLocalShortcut(action LocalAction, acc string) error {
 			if strings.EqualFold(a.hotkeys[m.Action], canonical) {
 				a.mu.Unlock()
 				if m.Action == HotkeyOCR && action == LocalActionOCR {
-					return fmt.Errorf("快捷键 %s 已设为全局「文字识别」，截屏时可直接按下触发", FormatHotkeyDisplay(canonical))
+					return fmt.Errorf("快捷键 %s 已设为全局「文字识别」，截图时可直接按下触发", FormatHotkeyDisplay(canonical))
 				}
 				return fmt.Errorf("快捷键 %s 已被全局「%s」使用", FormatHotkeyDisplay(canonical), m.Label)
 			}
@@ -284,7 +284,7 @@ func (a *App) ResetDefaultLocalShortcuts() error {
 	}
 	_ = a.SaveSettings()
 	if len(skipped) > 0 {
-		return fmt.Errorf("部分默认快捷键与全局热键冲突：%s", strings.Join(skipped, "、"))
+		return fmt.Errorf("部分默认快捷键与全局快捷键冲突：%s", strings.Join(skipped, "、"))
 	}
 	return nil
 }

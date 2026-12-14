@@ -516,8 +516,8 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 		if got := a.Hotkey(HotkeyArea); got != "Alt+Q" {
 			t.Fatalf("after recording Alt+Q, HotkeyArea = %q, want Alt+Q", got)
 		}
-		if err := ttSettings.Click("取消全屏截图快捷键"); err != nil {
-			t.Fatalf("click 取消全屏截图快捷键 failed: %v", err)
+		if err := ttSettings.Click("清除全屏截图快捷键"); err != nil {
+			t.Fatalf("click 清除全屏截图快捷键 failed: %v", err)
 		}
 		if got := a.Hotkey(HotkeyFull); got != "" {
 			t.Fatalf("after canceling 全屏截图 hotkey, got %q, want empty", got)

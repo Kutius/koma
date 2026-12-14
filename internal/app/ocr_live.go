@@ -323,7 +323,7 @@ func (s *liveTextState) SetResult(res winapi.OCRResult, eng ocr.Engine, offset i
 			s.FallbackText = trimmed
 			s.TotalRunes = len([]rune(trimmed))
 		} else {
-			s.ErrMsg = "未在选区中识别到文字"
+			s.ErrMsg = "未识别到文字"
 		}
 	}
 	s.RevealStart = time.Now()
@@ -1440,7 +1440,7 @@ func renderLiveOCRQuickCopyPill(
 			redBtn := ui.Box(c.Key(key+"-redact")).
 				Size(24, 24).Radius(12).Center().Shrink(0).
 				Role(ui.RoleButton).Label("打码选中文字").
-				Cursor(ui.CursorPointer).Tooltip("将选中文字一键打码")
+				Cursor(ui.CursorPointer).Tooltip("打码选中文字")
 			fg := inks.Primary
 			if redBtn.Hovered() {
 				redBtn.Background(inks.AccentFill)

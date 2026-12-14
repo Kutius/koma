@@ -356,7 +356,7 @@ func (p *PinWindow) renderColorPinView(c *ui.Context, hovered bool) {
 		swatchR := ui.Rect{X: 0, Y: 0, W: r.W, H: 66}
 		pt.Fill(swatchR, col, 0)
 		// Crisp WCAG contrast readouts anchored inside swatch bottom
-		wcagTxt := fmt.Sprintf("白 %.1f:1  ·  墨 %.1f:1", crWhite, crDark)
+		wcagTxt := fmt.Sprintf("白字 %.1f:1  ·  黑字 %.1f:1", crWhite, crDark)
 		ws := ui.Span{Text: wcagTxt, Size: 10.5, Weight: 600, Color: onSwatch.Alpha(0.86)}
 		_, wh := pt.MeasureText(0, ws)
 		pt.RichText(12, swatchR.H-wh-8, 0, ws)
@@ -498,7 +498,7 @@ func (p *PinWindow) renderSimplePinHoverBar(c *ui.Context, onCopy func()) {
 		if glassMiniBtn(c, inks, icons.Copy, "复制 (Ctrl+C)", false, false) && onCopy != nil {
 			onCopy()
 		}
-		if glassMiniBtn(c, inks, icons.Collapse, "折叠为胶囊 (H)", false, false) {
+		if glassMiniBtn(c, inks, icons.Collapse, "收起为标题条 (H)", false, false) {
 			p.toggleCollapse()
 		}
 		if glassMiniBtn(c, inks, icons.Close, "关闭 (Esc)", false, true) {

@@ -908,7 +908,7 @@ func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
 			}
 		}
 		pipeBtn := ui.Box(c.Key(th.scopePrefix+"-eyedropper")).Size(22, 22).Radius(11).Center().
-			Role(ui.RoleButton).Label("画布吸管").
+			Role(ui.RoleButton).Label("吸管取色").
 			Cursor(ui.CursorPointer).Tooltip("从画面吸取颜色 (I)")
 		pipeFg := th.inks.Secondary
 		if s.eyedropperActive {
@@ -966,10 +966,23 @@ var mosaicStyleOrder = []canvas.MosaicStyle{
 	canvas.MosaicRedact,
 }
 
+func mosaicStyleTooltip(st canvas.MosaicStyle) string {
+	switch st {
+	case canvas.MosaicBlur:
+		return "高斯模糊"
+	case canvas.MosaicPixel:
+		return "经典像素马赛克"
+	case canvas.MosaicRedact:
+		return "纯色块完全遮盖"
+	default:
+		return "磨砂晶格马赛克"
+	}
+}
+
 func (s *annotSession) renderMosaicControls(c *ui.Context, th subBarTheme, sliderW float32, busy bool, onSelectStyle func(canvas.MosaicStyle), onSmartRedact func()) {
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 		for _, st := range mosaicStyleOrder {
-			if glassChipScoped(c, th.inks, st.Name(), s.mosaicStyle == st, th.scopePrefix+"-mosaic-style") {
+			if glassChipScopedTip(c, th.inks, st.Name(), mosaicStyleTooltip(st), s.mosaicStyle == st, th.scopePrefix+"-mosaic-style") {
 				onSelectStyle(st)
 				s.mosaicStyle = st
 				if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolPixelate {
@@ -1034,7 +1047,7 @@ func (s *annotSession) renderTextControls(c *ui.Context, th subBarTheme, sliderW
 	}
 	prevFS := int(math.Round(s.fontSize))
 	ui.Slider(c, &s.fontSize, float64(canvas.MinFontSize), float64(canvas.MaxFontSize)).
-		Width(sliderW).Label("字号").Tooltip("调整字号 (12–72 px，快捷键 [ / ])")
+		Width(sliderW).Label("字号").Tooltip("调整字号 (12~72 px，快捷键 [ / ])")
 	if curFS := int(math.Round(s.fontSize)); curFS != prevFS {
 		s.applyFontSize(float32(curFS), true)
 	}
@@ -1048,7 +1061,7 @@ func (s *annotSession) renderTextControls(c *ui.Context, th subBarTheme, sliderW
 		FontSize(11.5).FontWeight(600).TextColor(th.inks.Primary).SingleLine().Shrink(0).
 		ContentTransition(glasswork.ContentNumeric)
 	glassSep(c, th.inks)
-	if glassChip(c, th.inks, "底色", s.filled) {
+	if glassChipTip(c, th.inks, "底色", "为文字添加色块背景", s.filled) {
 		s.filled = !s.filled
 		if ann := s.selectedAnn(); !s.textEditing && ann != nil && ann.Kind == canvas.ToolText {
 			s.pushUndo()
@@ -1066,14 +1079,14 @@ func (s *annotSession) renderLoupeControls(c *ui.Context, th subBarTheme) {
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 		for _, z := range canvas.LoupeZoomSteps {
 			active := math.Abs(float64(canvas.ClampLoupeZoom(s.loupeZoom)-z)) < 0.2
-			if glassChipScoped(c, th.inks, fmt.Sprintf("%.0f×", z), active, th.scopePrefix+"-loupe-zoom") {
+			if glassChipScopedTip(c, th.inks, fmt.Sprintf("%.0f×", z), fmt.Sprintf("放大 %.0f 倍", z), active, th.scopePrefix+"-loupe-zoom") {
 				s.applyLoupeZoom(z)
 			}
 		}
 	})
 	glassSep(c, th.inks)
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-		if glassChipScoped(c, th.inks, "圆形", !s.loupeRect, th.scopePrefix+"-loupe-shape") {
+		if glassChipScopedTip(c, th.inks, "圆形", "圆形放大镜", !s.loupeRect, th.scopePrefix+"-loupe-shape") {
 			s.loupeRect = false
 			if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLoupe && ann.LoupeRect {
 				s.pushUndo()
@@ -1081,7 +1094,7 @@ func (s *annotSession) renderLoupeControls(c *ui.Context, th subBarTheme) {
 				s.markDirty()
 			}
 		}
-		if glassChipScoped(c, th.inks, "圆角", s.loupeRect, th.scopePrefix+"-loupe-shape") {
+		if glassChipScopedTip(c, th.inks, "方形", "圆角方形放大镜", s.loupeRect, th.scopePrefix+"-loupe-shape") {
 			s.loupeRect = true
 			if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLoupe && !ann.LoupeRect {
 				s.pushUndo()
@@ -1091,7 +1104,7 @@ func (s *annotSession) renderLoupeControls(c *ui.Context, th subBarTheme) {
 		}
 	})
 	glassSep(c, th.inks)
-	if glassChip(c, th.inks, "像素", s.loupePixelated) {
+	if glassChipTip(c, th.inks, "像素格", "关闭平滑缩放，按原像素锐利放大", s.loupePixelated) {
 		s.loupePixelated = !s.loupePixelated
 		if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLoupe {
 			s.pushUndo()
@@ -1116,7 +1129,7 @@ func (s *annotSession) renderCounterControls(c *ui.Context, th subBarTheme) {
 	ui.Textf(c, "#%d", s.nextCounter).
 		FontSize(12).FontWeight(700).TextColor(th.inks.Primary).SingleLine().Shrink(0).
 		ContentTransition(glasswork.ContentNumeric)
-	if glassChip(c, th.inks, "重置", false) {
+	if glassChipTip(c, th.inks, "重置", "将下一个序号重置为 1", false) {
 		s.nextCounter = 1
 	}
 	glassSep(c, th.inks)
@@ -1148,14 +1161,14 @@ func (s *annotSession) renderShapeOptionChips(c *ui.Context, th subBarTheme, act
 		return
 	}
 	glassSep(c, th.inks)
-	if glassChip(c, th.inks, "填充", s.filled) {
+	if glassChipTip(c, th.inks, "填充", "开启或关闭半透明填充", s.filled) {
 		s.filled = !s.filled
 		if ann := s.selectedAnn(); ann != nil && (ann.Kind == canvas.ToolRect || ann.Kind == canvas.ToolEllipse) {
 			s.pushUndo()
 			ann.Filled = s.filled
 		}
 	}
-	if activeTool == canvas.ToolRect && glassChip(c, th.inks, "圆角", s.rounded) {
+	if activeTool == canvas.ToolRect && glassChipTip(c, th.inks, "圆角", "开启或关闭矩形圆角", s.rounded) {
 		s.rounded = !s.rounded
 		if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolRect {
 			s.pushUndo()

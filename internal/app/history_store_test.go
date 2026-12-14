@@ -247,13 +247,13 @@ func TestSettingsPersistHistoryToggleHeadless(t *testing.T) {
 	if a.PersistHistory() {
 		t.Fatalf("expected PersistHistory initially false")
 	}
-	if err := tt.Click("跨重启保留历史"); err != nil {
+	if err := tt.Click("重启后保留历史截图"); err != nil {
 		t.Fatalf("failed clicking persist history switch: %v", err)
 	}
 	if !a.PersistHistory() {
 		t.Fatalf("expected clicking switch to enable PersistHistory")
 	}
-	if err := tt.Click("跨重启保留历史"); err != nil {
+	if err := tt.Click("重启后保留历史截图"); err != nil {
 		t.Fatalf("failed toggling persist history switch off: %v", err)
 	}
 	if a.PersistHistory() {
