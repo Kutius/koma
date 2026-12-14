@@ -815,10 +815,9 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 								e.app.CancelPPOCRDownload()
 							}
 						} else if ocrSt.Installed {
-							mb := float64(ocrSt.DiskBytes) / (1024 * 1024)
 							ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
 								ui.Text(c, "PP-OCRv6").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).SingleLine()
-								settingsBadge(c, fmt.Sprintf("已就绪 · %.1f MB", mb), tk.inks.AccentFill, tk.inks.AccentBorder, tk.inks.Accent, "")
+								settingsBadge(c, "已就绪", tk.inks.AccentFill, tk.inks.AccentBorder, tk.inks.Accent, "")
 							})
 							if settingsDangerPillBtn(c, tk, "settings-ocr-delete", "删除", "删除模型", "删除本地 PP-OCRv6 模型并切回系统原生") {
 								if err := e.app.DeletePPOCRModels(); err != nil {
