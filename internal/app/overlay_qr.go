@@ -245,12 +245,12 @@ func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
 	// Absorb stray clicks on pill padding so they never reset the selection underneath.
 	pill.Clicked()
 
-	pill.Children(func() {
+	glasswork.WithTooltipGroup(c, pill, "qq-qr-pill", func() {
 		ui.Icon(c, icons.QRCode.Idle).Size(15, 15).TextColor(inks.Accent).Shrink(0)
-		ui.Text(c, preview).
+		prevTxt := ui.Text(c, preview).
 			FontSize(12).FontWeight(500).TextColor(inks.Primary).
-			SingleLine().Shrink(0).
-			Tooltip(p.qrResult.Text)
+			SingleLine().Shrink(0)
+		glasswork.AttachTooltipDisabled(c, prevTxt, p.qrResult.Text)
 
 		ui.Box(c).Size(1, 14).Background(inks.Hairline).Margin(0, 2, 0, 2).Shrink(0)
 
@@ -263,7 +263,8 @@ func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
 			copyBtn := ui.Box(c.Key("qq-qr-copy")).
 				Size(24, 24).Center().Radius(12).
 				Role(ui.RoleButton).Label("复制二维码").
-				Cursor(ui.CursorPointer).Tooltip("复制链接").Shrink(0)
+				Cursor(ui.CursorPointer).Shrink(0)
+			glasswork.AttachTooltip(c, copyBtn, "复制链接")
 			copyFg := inks.Primary
 			if copyBtn.Hovered() {
 				copyBtn.Background(inks.Hover)

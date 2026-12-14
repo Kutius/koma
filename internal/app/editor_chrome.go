@@ -161,18 +161,19 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 	// On Home stage, keep it calm and uncluttered (brand + history + active countdown)
 	// so it never duplicates the central capture CTA and action bar; in Studio mode,
 	// surface the full quick-capture shortcuts cleanly.
-	leftCap := ui.Row(c).
+	leftCap := ui.Row(c.Key("studio-top-left")).
 		Absolute().Top(topY).Left(leftX).Height(40).
 		Padding(4, 10, 4, 8).Gap(4).
 		Radius(20).
 		Material(tk.glass).
 		AlignItems(ui.Center)
 	leftCap.Clicked()
-	leftCap.Children(func() {
+	glasswork.WithTooltipGroup(c, leftCap, "studio-top-left", func() {
 		brand := ui.Row(c).Gap(7).Padding(0, 4, 0, 2).AlignItems(ui.Center).
 			Role(ui.RoleButton).Label("Koma 首页")
 		if e.baseImg != nil {
-			brand.Cursor(ui.CursorPointer).Tooltip("返回首页")
+			brand.Cursor(ui.CursorPointer)
+			glasswork.AttachTooltip(c, brand, "返回首页")
 		}
 		brand.Children(func() {
 			if e.brandBmp != nil {
@@ -222,7 +223,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			AlignItems(ui.Center).
 			Transition(glasswork.PanelTransition(10, 0))
 		rightCap.Clicked()
-		rightCap.Children(func() {
+		glasswork.WithTooltipGroup(c, rightCap, "studio-top-right", func() {
 			if glassToolBtnSizedDisabled(c, tk.inks, 30, 17, icons.Undo, "撤销", "撤销 (Ctrl+Z)", len(e.undoStack) == 0) {
 				e.undo()
 			}
@@ -316,12 +317,12 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 		}
 
 		// Compact Secondary Glasswork Action Capsule (essential capture & open actions only)
-		ui.Row(c).
+		homeBar := ui.Row(c.Key("home-action-bar")).
 			Height(44).Padding(5, 8, 5, 8).Gap(3).
 			Radius(22).
 			Material(tk.glass).
-			AlignItems(ui.Center).
-			Children(func() {
+			AlignItems(ui.Center)
+		glasswork.WithTooltipGroup(c, homeBar, "home-action-bar", func() {
 				if appleDockPillBtn(c, tk, icons.LongCapture, "长截图", FormatHotkeyTooltip("滚动长截图", e.app.Hotkey(HotkeyLong))) {
 					e.app.StartLongCapture(true)
 				}
@@ -526,7 +527,7 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 					Transition(glasswork.MorphBarTransition(8))
 				sub.Clicked()
 
-				sub.Children(func() {
+				glasswork.WithTooltipGroup(c, sub, "studio-sub-pill", func() {
 					if e.liveOCR.Active {
 						renderLiveOCRSubControls(c, e.app, &e.liveOCR, tk.inks, liveOCRBarCallbacks{
 							KeyPrefix: "studio-ocr",
@@ -580,7 +581,8 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 					case canvas.ToolMeasure:
 						e.renderColorDots(c, subTheme)
 						glassSep(c, tk.inks)
-						ui.Slider(c, &e.measureSens, 10, 75).Width(110).Label("边缘灵敏度").Tooltip("边缘灵敏度").Shrink(0)
+						mSlider := ui.Slider(c, &e.measureSens, 10, 75).Width(110).Label("边缘灵敏度").Shrink(0)
+						glasswork.AttachTooltip(c, mSlider, "边缘灵敏度")
 						ui.Textf(c, "%d", int(math.Round(e.measureSens))).
 							FontSize(11.5).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0).
 							ContentTransition(glasswork.ContentNumeric)
@@ -629,7 +631,7 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 				AlignItems(ui.Center).
 				Transition(glasswork.PanelTransition(0, 14))
 			dock.Clicked()
-			dock.Children(func() {
+			glasswork.WithTooltipGroup(c, dock, "studio-bottom-dock", func() {
 				for idx, item := range studioDockTools {
 					if idx == 1 || idx == 9 || idx == 12 {
 						glassSep(c, tk.inks)
@@ -714,20 +716,21 @@ func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
 		}
 	})
 
-	rightPill := ui.Row(c).
+	rightPill := ui.Row(c.Key("studio-corner-right")).
 		Absolute().Bottom(21).Right(16).Height(36).
 		Padding(0, 8, 0, 8).Gap(2).
 		Radius(18).
 		Material(tk.glass).
 		AlignItems(ui.Center)
 	rightPill.Clicked()
-	rightPill.Children(func() {
+	glasswork.WithTooltipGroup(c, rightPill, "studio-corner-right", func() {
 		if glassMiniBtn(c, tk.inks, icons.ZoomOut, "缩小", false, false) {
 			e.zoomAround(e.lastViewW/2, e.lastViewH/2, 1.0/1.25)
 		}
 		zBtn := ui.Box(c).Padding(2, 6, 2, 6).Radius(8).
 			Role(ui.RoleButton).Label("100%").
-			Cursor(ui.CursorPointer).Tooltip("100% 原始尺寸 (Ctrl+1)")
+			Cursor(ui.CursorPointer)
+		glasswork.AttachTooltip(c, zBtn, "100% 原始尺寸 (Ctrl+1)")
 		if zBtn.Hovered() {
 			zBtn.Background(tk.hoverFill)
 		}
@@ -753,14 +756,14 @@ func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
 }
 
 func (e *EditorState) renderHomeCornerControls(c *ui.Context, tk appleTokens) {
-	pill := ui.Row(c).
+	pill := ui.Row(c.Key("home-corner-right")).
 		Absolute().Bottom(18).Right(18).Height(36).
 		Padding(0, 8, 0, 8).Gap(4).
 		Radius(18).
 		Material(tk.glass).
 		AlignItems(ui.Center)
 	pill.Clicked()
-	pill.Children(func() {
+	glasswork.WithTooltipGroup(c, pill, "home-corner-right", func() {
 		e.renderThemeAndHelpBtns(c, tk)
 	})
 }
@@ -774,7 +777,8 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 	}
 	themeBtn := ui.Box(c.Key("theme-toggle-btn")).Size(24, 24).Center().Radius(12).
 		Role(ui.RoleButton).Label(themeTip).
-		Cursor(ui.CursorPointer).Tooltip(themeTip)
+		Cursor(ui.CursorPointer)
+	glasswork.AttachTooltip(c, themeBtn, themeTip)
 	col := tk.inks.Primary
 	if themeBtn.Hovered() {
 		themeBtn.Background(tk.inks.Hover)
@@ -795,7 +799,8 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 	settingsGeneralActive := e.settingsOpen && e.settingsTab == settingsTabGeneral
 	settingsBtn := ui.Box(c.Key("settings-toggle-btn")).Size(24, 24).Center().Radius(12).
 		Role(ui.RoleButton).Label("设置").
-		Cursor(ui.CursorPointer).Tooltip(settingsTip)
+		Cursor(ui.CursorPointer)
+	glasswork.AttachTooltip(c, settingsBtn, settingsTip)
 	sCol := tk.inks.Primary
 	if settingsGeneralActive {
 		settingsBtn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
@@ -824,7 +829,8 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 	shortcutsActive := e.settingsOpen && e.settingsTab == settingsTabShortcuts
 	helpBtn := ui.Box(c.Key("shortcuts-toggle-btn")).Size(24, 24).Center().Radius(12).
 		Role(ui.RoleButton).Label("快捷键").
-		Cursor(ui.CursorPointer).Tooltip("快捷键 (F1)")
+		Cursor(ui.CursorPointer)
+	glasswork.AttachTooltip(c, helpBtn, "快捷键 (F1)")
 	hCol := tk.inks.Primary
 	if shortcutsActive {
 		helpBtn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
@@ -964,7 +970,7 @@ func appleDockPillBtn(c *ui.Context, tk appleTokens, ic icons.IconPair, label, t
 	btn := ui.Row(c).Height(32).Padding(0, 12, 0, 10).Gap(6).Radius(16).AlignItems(ui.Center).
 		Role(ui.RoleButton).Label(label).Cursor(ui.CursorPointer)
 	if tip != "" {
-		btn.Tooltip(tip)
+		glasswork.AttachTooltip(c, btn, tip)
 	}
 	hov := btn.Hovered()
 	col := tk.textSecondary

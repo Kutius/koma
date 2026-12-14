@@ -1204,7 +1204,8 @@ func renderLiveOCRSubControls(
 		Height(24).Padding(0, 9, 0, 9).Radius(12).
 		AlignItems(ui.Center).Shrink(0).
 		Role(ui.RoleButton).Label("切换识别引擎").
-		Cursor(ui.CursorPointer).Tooltip(engTip)
+		Cursor(ui.CursorPointer)
+	glasswork.AttachTooltip(c, engBtn, engTip)
 	engFg := inks.Primary
 	if eng == ocr.EnginePPOCRv6 {
 		engBtn.Background(inks.AccentFill).Border(1, inks.AccentBorder)
@@ -1283,7 +1284,8 @@ func renderLiveOCRSubControls(
 			Height(24).Padding(0, 9, 0, 8).Gap(4).Radius(12).
 			AlignItems(ui.Center).Shrink(0).
 			Role(ui.RoleButton).Label("文本窗口").
-			Cursor(ui.CursorPointer).Tooltip("在窗口中编辑文本")
+			Cursor(ui.CursorPointer)
+		glasswork.AttachTooltip(c, txtBtn, "在窗口中编辑文本")
 		if txtBtn.Hovered() {
 			txtBtn.Background(inks.Active)
 		} else {
@@ -1391,7 +1393,7 @@ func renderLiveOCRQuickCopyPill(
 		AlignItems(ui.Center).
 		Transition(glasswork.ToolbarAppearTransition(4))
 	pill.Clicked()
-	pill.Children(func() {
+	glasswork.WithTooltipGroup(c, pill, key, func() {
 		if isColor {
 			ui.Box(c.Key(key+"-swatch")).Size(12, 12).Radius(4).Margin(0, 0, 0, 4).
 				Background(swatchCol).Border(1, inks.Hairline).Shrink(0)
@@ -1414,7 +1416,8 @@ func renderLiveOCRQuickCopyPill(
 			openBtn := ui.Row(c.Key(key+"-open")).
 				Height(24).Padding(0, 8, 0, 7).Gap(4).Radius(12).AlignItems(ui.Center).Shrink(0).
 				Role(ui.RoleButton).Label("打开链接").
-				Cursor(ui.CursorPointer).Tooltip("在浏览器打开 " + actionURL)
+				Cursor(ui.CursorPointer)
+			glasswork.AttachTooltip(c, openBtn, "在浏览器打开 "+actionURL)
 			fg := inks.Primary
 			if openBtn.Hovered() {
 				openBtn.Background(inks.AccentFill)
@@ -1440,7 +1443,8 @@ func renderLiveOCRQuickCopyPill(
 			redBtn := ui.Box(c.Key(key+"-redact")).
 				Size(24, 24).Radius(12).Center().Shrink(0).
 				Role(ui.RoleButton).Label("打码选中文字").
-				Cursor(ui.CursorPointer).Tooltip("打码选中文字")
+				Cursor(ui.CursorPointer)
+			glasswork.AttachTooltip(c, redBtn, "打码选中文字")
 			fg := inks.Primary
 			if redBtn.Hovered() {
 				redBtn.Background(inks.AccentFill)
@@ -1460,7 +1464,8 @@ func renderLiveOCRQuickCopyPill(
 		clearBtn := ui.Box(c.Key(key+"-clear")).
 			Size(24, 24).Radius(12).Center().Shrink(0).
 			Role(ui.RoleButton).Label("取消选择").
-			Cursor(ui.CursorPointer).Tooltip("取消选择")
+			Cursor(ui.CursorPointer)
+		glasswork.AttachTooltip(c, clearBtn, "取消选择")
 		if clearBtn.Hovered() {
 			clearBtn.Background(inks.Hover)
 		}

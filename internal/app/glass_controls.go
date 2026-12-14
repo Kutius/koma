@@ -21,7 +21,8 @@ func glassToolBtnSized(
 	rad := size / 2
 	btn := ui.Box(c).Size(size, size).Center().Radius(rad).
 		Role(ui.RoleButton).Label(label).
-		Cursor(ui.CursorPointer).Tooltip(tip)
+		Cursor(ui.CursorPointer)
+	glasswork.AttachTooltip(c, btn, tip)
 	iconCol := inks.Primary
 	if active {
 		if lensScope == "" {
@@ -61,7 +62,9 @@ func glassToolBtnScoped(c *ui.Context, inks glasswork.InkColors, ic icons.IconPa
 // glassToolBtnSizedDisabled renders a muted placeholder when disabled or glassToolBtnSized when enabled.
 func glassToolBtnSizedDisabled(c *ui.Context, inks glasswork.InkColors, size, iconSize float32, ic icons.IconPair, label, tip string, disabled bool) bool {
 	if disabled {
-		ui.Box(c).Size(30, 30).Center().Radius(15).Opacity(0.32).Tooltip(tip).Children(func() {
+		disBox := ui.Box(c).Size(30, 30).Center().Radius(15).Opacity(0.32)
+		glasswork.AttachTooltipDisabled(c, disBox, tip)
+		disBox.Children(func() {
 			ui.Icon(c, ic.Idle).Size(16.5, 16.5).TextColor(inks.Primary)
 		})
 		return false
@@ -100,7 +103,7 @@ func glassChipScopedTip(c *ui.Context, inks glasswork.InkColors, label, tip stri
 	btn := ui.Row(c).Height(24).Padding(0, 9, 0, 9).Radius(12).AlignItems(ui.Center).Shrink(0).
 		Role(ui.RoleButton).Label(label).Cursor(ui.CursorPointer)
 	if tip != "" {
-		btn.Tooltip(tip)
+		glasswork.AttachTooltip(c, btn, tip)
 	}
 	fg := inks.Primary
 	if active {
@@ -133,7 +136,8 @@ func glassSep(c *ui.Context, inks glasswork.InkColors) {
 func glassStepBtn(c *ui.Context, inks glasswork.InkColors, glyph, label, tip string) bool {
 	btn := ui.Box(c).Size(22, 22).Radius(11).Center().Shrink(0).
 		Role(ui.RoleButton).Label(label).
-		Cursor(ui.CursorPointer).Tooltip(tip)
+		Cursor(ui.CursorPointer)
+	glasswork.AttachTooltip(c, btn, tip)
 	fg := inks.Primary
 	if btn.Hovered() {
 		btn.Background(inks.Hover)
@@ -161,7 +165,8 @@ func glassCTABtn(
 		Radius(h / 2).AlignItems(ui.Center).Shrink(0).
 		Role(ui.RoleButton).Label(label).
 		Material(glasswork.Tinted(inks.CTABg)).
-		Cursor(ui.CursorPointer).Tooltip(tip)
+		Cursor(ui.CursorPointer)
+	glasswork.AttachTooltip(c, btn, tip)
 	if marginL > 0 {
 		btn.Margin(0, 0, 0, marginL)
 	}

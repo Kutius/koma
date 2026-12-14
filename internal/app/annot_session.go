@@ -865,7 +865,8 @@ func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
 			active := s.colorIdx == i
 			ring := ui.Box(c).Size(22, 22).Radius(11).Center().
 				Role(ui.RoleButton).Label(sw.Name).
-				Cursor(ui.CursorPointer).Tooltip(sw.Name)
+				Cursor(ui.CursorPointer)
+			glasswork.AttachTooltip(c, ring, sw.Name)
 			glasswork.ApplyLiquidButton(ring, glasswork.CompactButtonOpts())
 			ring.Children(func() {
 				if active {
@@ -888,7 +889,8 @@ func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
 			active := s.colorIdx < 0
 			ring := ui.Box(c.Key(th.scopePrefix+"-custom-color")).Size(22, 22).Radius(11).Center().
 				Role(ui.RoleButton).Label("吸取色").
-				Cursor(ui.CursorPointer).Tooltip(fmt.Sprintf("已吸取色 #%02X%02X%02X", s.customColor.R, s.customColor.G, s.customColor.B))
+				Cursor(ui.CursorPointer)
+			glasswork.AttachTooltip(c, ring, fmt.Sprintf("已吸取色 #%02X%02X%02X", s.customColor.R, s.customColor.G, s.customColor.B))
 			glasswork.ApplyLiquidButton(ring, glasswork.CompactButtonOpts())
 			ring.Children(func() {
 				if active {
@@ -909,7 +911,8 @@ func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
 		}
 		pipeBtn := ui.Box(c.Key(th.scopePrefix+"-eyedropper")).Size(22, 22).Radius(11).Center().
 			Role(ui.RoleButton).Label("吸管取色").
-			Cursor(ui.CursorPointer).Tooltip("从画面吸取颜色 (I)")
+			Cursor(ui.CursorPointer)
+		glasswork.AttachTooltip(c, pipeBtn, "从画面吸取颜色 (I)")
 		pipeFg := th.inks.Secondary
 		if s.eyedropperActive {
 			pipeBtn.Background(th.inks.AccentFill).Border(1, th.inks.AccentBorder)
@@ -936,7 +939,8 @@ func (s *annotSession) renderStrokeDots(c *ui.Context, th subBarTheme) {
 			active := math.Abs(float64(s.strokeWidth-st.Width)) < 0.3
 			btn := ui.Box(c).Size(24, 24).Radius(12).Center().
 				Role(ui.RoleButton).Label(st.Label).
-				Cursor(ui.CursorPointer).Tooltip(fmt.Sprintf("%s (%.0fpx · [ / ])", st.Label, st.Width))
+				Cursor(ui.CursorPointer)
+			glasswork.AttachTooltip(c, btn, fmt.Sprintf("%s (%.0fpx · [ / ])", st.Label, st.Width))
 			if !active && btn.Hovered() {
 				btn.Background(th.inks.Hover)
 			}
@@ -999,7 +1003,8 @@ func (s *annotSession) renderMosaicControls(c *ui.Context, th subBarTheme, slide
 			tip = "模糊强度"
 		}
 		prevBS := int(math.Round(s.blockSize))
-		ui.Slider(c, &s.blockSize, 6, float64(s.maxBlockSize)).Width(sliderW).Label(tip).Tooltip(tip)
+		sl := ui.Slider(c, &s.blockSize, 6, float64(s.maxBlockSize)).Width(sliderW).Label(tip)
+		glasswork.AttachTooltip(c, sl, tip)
 		if curBS := int(math.Round(s.blockSize)); curBS != prevBS {
 			s.applyBlockSize(curBS, true)
 		}
@@ -1016,7 +1021,8 @@ func (s *annotSession) renderMosaicControls(c *ui.Context, th subBarTheme, slide
 		Height(26).Padding(0, 10, 0, 8).Gap(5).Radius(13).
 		AlignItems(ui.Center).Shrink(0).
 		Role(ui.RoleButton).Label("智能打码").
-		Cursor(ui.CursorPointer).Tooltip(FormatHotkeyTooltip("离线识别并打码敏感信息", th.smartRedactAcc))
+		Cursor(ui.CursorPointer)
+	glasswork.AttachTooltip(c, smartBtn, FormatHotkeyTooltip("离线识别并打码敏感信息", th.smartRedactAcc))
 	sFg := th.inks.Accent
 	if busy {
 		smartBtn.Background(th.inks.AccentFill).Border(1, th.inks.AccentBorder).Opacity(0.75)
@@ -1046,8 +1052,9 @@ func (s *annotSession) renderTextControls(c *ui.Context, th subBarTheme, sliderW
 		}
 	}
 	prevFS := int(math.Round(s.fontSize))
-	ui.Slider(c, &s.fontSize, float64(canvas.MinFontSize), float64(canvas.MaxFontSize)).
-		Width(sliderW).Label("字号").Tooltip("调整字号 (12~72 px，快捷键 [ / ])")
+	fsSlider := ui.Slider(c, &s.fontSize, float64(canvas.MinFontSize), float64(canvas.MaxFontSize)).
+		Width(sliderW).Label("字号")
+	glasswork.AttachTooltip(c, fsSlider, "调整字号 (12~72 px，快捷键 [ / ])")
 	if curFS := int(math.Round(s.fontSize)); curFS != prevFS {
 		s.applyFontSize(float32(curFS), true)
 	}

@@ -166,7 +166,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 	// Absorb clicks on gaps inside the bar so clicks never leak through to `surface`!
 	mainBar.Clicked()
 
-	mainBar.Children(func() {
+	glasswork.WithTooltipGroup(c, mainBar, "qq-main-bar", func() {
 		for _, item := range overlayToolbarTools {
 			active := p.activeTool == item.t || (item.t == canvas.ToolArrow && p.activeTool == canvas.ToolLine)
 			tip := fmt.Sprintf("%s (%s)", item.t.Name(), item.t.Shortcut())
@@ -219,8 +219,8 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 				Height(28).Padding(0, 8, 0, 8).Margin(0, 2, 0, 2).
 				Radius(14).AlignItems(ui.Center).Shrink(0).
 				Role(ui.RoleButton).Label("保存 HDR 原图").
-				Cursor(ui.CursorPointer).
-				Tooltip("保存无损 16-bit HDR 原图 (BT.2020 PQ PNG · Shift+S)")
+				Cursor(ui.CursorPointer)
+			glasswork.AttachTooltip(c, hdrBtn, "保存无损 16-bit HDR 原图 (BT.2020 PQ PNG · Shift+S)")
 			hFg := inks.Accent
 			if hdrBtn.Hovered() || hdrBtn.Pressed() {
 				hdrBtn.Background(inks.AccentFill).Border(1, inks.AccentBorder)
@@ -275,7 +275,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		}
 		subBar.Clicked()
 
-		subBar.Children(func() {
+		glasswork.WithTooltipGroup(c, subBar, "qq-sub-bar", func() {
 			if p.liveOCR.Active {
 				renderLiveOCRSubControls(c, p.session.app, &p.liveOCR, inks, liveOCRBarCallbacks{
 					KeyPrefix: "qq-ocr",

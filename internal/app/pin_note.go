@@ -293,7 +293,7 @@ func (p *PinWindow) renderCollapsedPinView(c *ui.Context, hovered bool) {
 	actions := ui.Row(c.Key("pin-collapsed-actions")).
 		Absolute().Top(6).Right(6).Gap(3).AlignItems(ui.Center)
 	actions.Clicked()
-	actions.Children(func() {
+	glasswork.WithTooltipGroup(c, actions, "pin-collapsed-actions", func() {
 		if glassMiniBtn(c, inks, icons.ChevronDown, "展开贴图 (H)", false, false) {
 			p.toggleCollapse()
 		}
@@ -493,7 +493,7 @@ func (p *PinWindow) renderSimplePinHoverBar(c *ui.Context, onCopy func()) {
 		AlignItems(ui.Center).
 		Transition(glasswork.ToolbarAppearTransition(-5))
 	bar.Clicked()
-	bar.Children(func() {
+	glasswork.WithTooltipGroup(c, bar, "pin-simple-bar", func() {
 		inks := glasswork.KindDark.Inks()
 		if glassMiniBtn(c, inks, icons.Copy, "复制 (Ctrl+C)", false, false) && onCopy != nil {
 			onCopy()

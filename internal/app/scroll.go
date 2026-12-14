@@ -1166,7 +1166,7 @@ func (s *scrollSession) renderControlBar(c *ui.Context, isAuto bool) {
 		Transition(glasswork.ToolbarAppearTransition(6))
 	ctrlBar.Clicked()
 
-	ctrlBar.Children(func() {
+	glasswork.WithTooltipGroup(c, ctrlBar, "scroll-ctrl-bar", func() {
 		autoLabel := "自动滚动"
 		autoTip := "自动向下滚动并拼接 (Space)"
 		autoIcon := icons.Play
@@ -1179,7 +1179,8 @@ func (s *scrollSession) renderControlBar(c *ui.Context, isAuto bool) {
 			Height(32).Padding(0, 12, 0, 9).Gap(5).Shrink(0).
 			Radius(16).AlignItems(ui.Center).
 			Role(ui.RoleButton).Label(autoLabel).
-			Cursor(ui.CursorPointer).Tooltip(autoTip)
+			Cursor(ui.CursorPointer)
+		glasswork.AttachTooltip(c, autoBtn, autoTip)
 		autoFg := inks.Primary
 		if isAuto {
 			autoBtn.Background(ui.Hex("#22C55E").Alpha(0.28)).Border(1, ui.Hex("#4ADE80").Alpha(0.58))

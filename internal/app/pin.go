@@ -972,7 +972,7 @@ func (p *PinWindow) view(c *ui.Context) {
 						Material(glasswork.Dark()).AlignItems(ui.Center).
 						Transition(glasswork.ToolbarAppearTransition(5))
 					bar.Clicked()
-					bar.Children(func() {
+					glasswork.WithTooltipGroup(c, bar, "pin-ocr-bar", func() {
 						inks := glasswork.KindDark.Inks()
 						if p.liveOCR.Loading {
 							ui.Text(c, "正在识别文字…").FontSize(11).FontWeight(600).TextColor(inks.Secondary).SingleLine()
@@ -1008,7 +1008,7 @@ func (p *PinWindow) view(c *ui.Context) {
 				AlignItems(ui.Center).
 				Transition(glasswork.ToolbarAppearTransition(-6))
 			bar.Clicked()
-			bar.Children(func() {
+			glasswork.WithTooltipGroup(c, bar, "pin-action-bar", func() {
 				inks := glasswork.KindDark.Inks()
 				if hasQR {
 					tip := "复制二维码内容"
