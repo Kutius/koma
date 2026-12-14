@@ -1033,6 +1033,7 @@ func newOverlayPane(session *overlaySession, d mygo.Display, cap winapi.MonitorC
 		activeTool:     canvas.ToolSelect,
 	}
 	p.annotSession = newAnnotSession(32, p.pushUndo, func() { p.effectDirty = true })
+	p.annotSession.fontFamily = p.sessionApp().AnnotationFont()
 	return p
 }
 

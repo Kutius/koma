@@ -710,7 +710,7 @@ func (p *PinWindow) copyImage() {
 }
 
 func (p *PinWindow) view(c *ui.Context) {
-	c.SetTheme(ui.DarkTheme())
+	c.SetTheme(p.app.applyThemeFont(ui.DarkTheme()))
 	if p.kind == pinKindImage && p.liveOCR.Active && p.ocrImg != nil {
 		p.liveOCR.Drain(p.ocrImg, nil)
 	}

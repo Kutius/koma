@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"koma/internal/ocr"
 )
@@ -90,6 +91,8 @@ type persistedSettings struct {
 	ShortcutOCR        *string           `json:"shortcut_ocr,omitempty"` // legacy read-only fallback
 	LocalShortcuts     map[string]string `json:"local_shortcuts,omitempty"`
 	RedactKeywords     *string           `json:"redact_keywords,omitempty"`
+	UIFont             *string           `json:"ui_font,omitempty"`
+	AnnotationFont     *string           `json:"annotation_font,omitempty"`
 }
 
 func (ps *persistedSettings) hotkeyField(action HotkeyAction) **string {
@@ -224,6 +227,12 @@ func (a *App) LoadSettings() error {
 	if ps.RedactKeywords != nil {
 		a.redactKeywords = strings.TrimSpace(*ps.RedactKeywords)
 	}
+	if ps.UIFont != nil {
+		a.uiFont = strings.TrimSpace(*ps.UIFont)
+	}
+	if ps.AnnotationFont != nil {
+		a.annotationFont = strings.TrimSpace(*ps.AnnotationFont)
+	}
 	a.mu.Unlock()
 	return nil
 }
@@ -241,6 +250,8 @@ func (a *App) SaveSettings() error {
 	ocrEng := string(ocr.NormalizeEngine(string(a.ocrEngine)))
 	ocrAutoCopy := a.ocrAutoCopy
 	redactKw := a.redactKeywords
+	uiFont := a.uiFont
+	annotFont := a.annotationFont
 	var localOverrides map[string]string
 	for _, m := range localActionOrder {
 		val := a.localShortcuts[m.Action]
@@ -262,6 +273,8 @@ func (a *App) SaveSettings() error {
 		OCRAutoCopy:        &ocrAutoCopy,
 		LocalShortcuts:     localOverrides,
 		RedactKeywords:     &redactKw,
+		UIFont:             &uiFont,
+		AnnotationFont:     &annotFont,
 	}
 	for _, m := range hotkeyOrder {
 		val := a.hotkeys[m.Action]
@@ -346,6 +359,65 @@ func (a *App) SetRedactKeywords(raw string) {
 	if changed {
 		_ = a.SaveSettings()
 	}
+}
+
+// UIFont returns the user-configured global UI font family ("" means system default).
+func (a *App) UIFont() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.uiFont
+}
+
+// SetUIFont updates and persists the global UI font family and redraws open windows.
+func (a *App) SetUIFont(family string) {
+	family = strings.TrimSpace(family)
+	a.mu.Lock()
+	changed := a.uiFont != family
+	a.uiFont = family
+	a.mu.Unlock()
+	if changed {
+		a.invalidateThemedWindows()
+		_ = a.SaveSettings()
+	}
+}
+
+// AnnotationFont returns the user-configured default text annotation font family ("" means system default).
+func (a *App) AnnotationFont() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.annotationFont
+}
+
+// SetAnnotationFont updates and persists the default text annotation font family.
+func (a *App) SetAnnotationFont(family string) {
+	family = strings.TrimSpace(family)
+	a.mu.Lock()
+	changed := a.annotationFont != family
+	a.annotationFont = family
+	a.mu.Unlock()
+	if changed {
+		_ = a.SaveSettings()
+	}
+}
+
+// applyThemeFont returns th with Koma's custom UI font applied when configured.
+func (a *App) applyThemeFont(th *ui.Theme) *ui.Theme {
+	if a == nil || th == nil {
+		return th
+	}
+	font := a.UIFont()
+	if font == "" {
+		return th
+	}
+	cp := *th
+	cp.Font = font
+	return &cp
 }
 
 // SaveDir returns the user-configured save directory ("" means system Pictures folder).

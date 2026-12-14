@@ -94,6 +94,7 @@ func NewEditorState(a *App) *EditorState {
 		brandBmp:           brandBmp,
 	}
 	e.annotSession = newAnnotSession(36, e.pushUndo, func() { e.rasterDirty = true })
+	e.annotSession.fontFamily = e.app.AnnotationFont()
 	return e
 }
 
@@ -583,9 +584,9 @@ func (e *EditorState) tokens() appleTokens {
 // View renders the full-bleed canvas with floating Glasswork liquid glass chrome.
 func (e *EditorState) View(c *ui.Context) {
 	if e.app.IsDarkMode() {
-		c.SetTheme(ui.DarkTheme().WithAccent(glasswork.KindDark.Inks().CTABg))
+		c.SetTheme(e.app.applyThemeFont(ui.DarkTheme().WithAccent(glasswork.KindDark.Inks().CTABg)))
 	} else {
-		c.SetTheme(ui.LightTheme().WithAccent(glasswork.KindLight.Inks().CTABg))
+		c.SetTheme(e.app.applyThemeFont(ui.LightTheme().WithAccent(glasswork.KindLight.Inks().CTABg)))
 	}
 	tk := e.tokens()
 	e.drainPendingRedact()

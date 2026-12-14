@@ -1020,12 +1020,24 @@ func writeLoupeAnnotationSVG(sb *strings.Builder, a Annotation) {
 	}
 }
 
+func svgTextFontFamily(custom string) string {
+	const fallback = "Segoe UI, Microsoft YaHei UI, sans-serif"
+	f := strings.TrimSpace(custom)
+	f = strings.ReplaceAll(f, `"`, "")
+	f = strings.ReplaceAll(f, `'`, "")
+	if f == "" {
+		return fallback
+	}
+	return html.EscapeString(f) + ", " + fallback
+}
+
 func writeTextAnnotationSVG(sb *strings.Builder, a Annotation, col string) {
 	txt := strings.TrimRight(a.Text, "\r\n")
 	if strings.TrimSpace(txt) == "" {
 		return
 	}
 	fs := ClampFontSize(a.FontSize)
+	fontFam := svgTextFontFamily(a.FontFamily)
 	lines := strings.Split(strings.ReplaceAll(txt, "\r\n", "\n"), "\n")
 	if a.Filled {
 		var maxLineW float32
@@ -1039,8 +1051,8 @@ func writeTextAnnotationSVG(sb *strings.Builder, a Annotation, col string) {
 		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="1.1"/>`, px, py, pillW, pillH, rad, col, rgbaCSS(PillBorderColor(a.Color)))
 		for i, line := range lines {
 			if line != "" {
-				fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="%.1f" font-weight="600" dominant-baseline="hanging">%s</text>`,
-					a.Start.X+padX*0.4, a.Start.Y+float32(i)*lineH, txtCol, fs, html.EscapeString(line))
+				fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="%s" font-size="%.1f" font-weight="600" dominant-baseline="hanging">%s</text>`,
+					a.Start.X+padX*0.4, a.Start.Y+float32(i)*lineH, txtCol, fontFam, fs, html.EscapeString(line))
 			}
 		}
 		return
@@ -1050,8 +1062,8 @@ func writeTextAnnotationSVG(sb *strings.Builder, a Annotation, col string) {
 	haloW := min(float32(5.2), max(float32(2.4), fs*0.14))
 	for i, line := range lines {
 		if line != "" {
-			fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" stroke="%s" stroke-width="%.1f" stroke-linejoin="round" paint-order="stroke fill" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="%.1f" font-weight="700" dominant-baseline="hanging">%s</text>`,
-				a.Start.X, a.Start.Y+float32(i)*lineH, col, haloCSS, haloW, fs, html.EscapeString(line))
+			fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" stroke="%s" stroke-width="%.1f" stroke-linejoin="round" paint-order="stroke fill" font-family="%s" font-size="%.1f" font-weight="700" dominant-baseline="hanging">%s</text>`,
+				a.Start.X, a.Start.Y+float32(i)*lineH, col, haloCSS, haloW, fontFam, fs, html.EscapeString(line))
 		}
 	}
 }

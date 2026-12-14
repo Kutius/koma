@@ -117,7 +117,7 @@ func (p *overlayPane) view(c *ui.Context) {
 	if p.bmp == nil || p.capture.Image == nil {
 		return
 	}
-	c.SetTheme(ui.DarkTheme().WithAccent(glasswork.KindDark.Inks().Accent))
+	c.SetTheme(p.sessionApp().applyThemeFont(ui.DarkTheme().WithAccent(glasswork.KindDark.Inks().Accent)))
 	viewW, viewH := c.Size()
 	p.lastViewW, p.lastViewH = viewW, viewH
 	p.drainPendingRedact()

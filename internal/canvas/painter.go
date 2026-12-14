@@ -185,7 +185,7 @@ func drawTextAnnotationLive(p *ui.Painter, a Annotation, sx, sy, zoom float32) {
 			if measureTxt == "" {
 				measureTxt = " "
 			}
-			tw, _ := p.MeasureText(0, ui.Span{Text: measureTxt, Size: fs * zoom, Weight: 600, Color: txtCol})
+			tw, _ := p.MeasureText(0, ui.Span{Text: measureTxt, Font: a.FontFamily, Size: fs * zoom, Weight: 600, Color: txtCol})
 			maxW = max(maxW, tw)
 		}
 		maxLineW := maxW / max(zoom, 1e-4)
@@ -198,7 +198,7 @@ func drawTextAnnotationLive(p *ui.Painter, a Annotation, sx, sy, zoom float32) {
 		p.Stroke(pill, PillBorderColor(a.Color), radZ, max(1, 1.1*zoom))
 		for i, line := range lines {
 			if line != "" {
-				p.RichText(sx+padXZ*0.4, sy+float32(i)*lineHZ, 0, ui.Span{Text: line, Size: fs * zoom, Weight: 600, Color: txtCol})
+				p.RichText(sx+padXZ*0.4, sy+float32(i)*lineHZ, 0, ui.Span{Text: line, Font: a.FontFamily, Size: fs * zoom, Weight: 600, Color: txtCol})
 			}
 		}
 		return
@@ -218,11 +218,11 @@ func drawTextAnnotationLive(p *ui.Painter, a Annotation, sx, sy, zoom float32) {
 			continue
 		}
 		ly := sy + float32(i)*lineHZ
-		haloSpan := ui.Span{Text: line, Size: fs * zoom, Weight: 700, Color: haloCol}
+		haloSpan := ui.Span{Text: line, Font: a.FontFamily, Size: fs * zoom, Weight: 700, Color: haloCol}
 		for _, off := range haloOffsets {
 			p.RichText(sx+off[0], ly+off[1], 0, haloSpan)
 		}
-		p.RichText(sx, ly, 0, ui.Span{Text: line, Size: fs * zoom, Weight: 700, Color: a.Color})
+		p.RichText(sx, ly, 0, ui.Span{Text: line, Font: a.FontFamily, Size: fs * zoom, Weight: 700, Color: a.Color})
 	}
 }
 

@@ -239,9 +239,9 @@ func (o *ocrResultWindow) copyText(closeAfter bool) {
 func (o *ocrResultWindow) view(c *ui.Context) {
 	dark := o.app.IsDarkMode()
 	if dark {
-		c.SetTheme(ui.DarkTheme().WithAccent(glasswork.KindDark.Inks().Accent))
+		c.SetTheme(o.app.applyThemeFont(ui.DarkTheme().WithAccent(glasswork.KindDark.Inks().Accent)))
 	} else {
-		c.SetTheme(ui.LightTheme().WithAccent(glasswork.KindLight.Inks().Accent))
+		c.SetTheme(o.app.applyThemeFont(ui.LightTheme().WithAccent(glasswork.KindLight.Inks().Accent)))
 	}
 
 	if c.Shortcut(0, ui.KeyEscape) {

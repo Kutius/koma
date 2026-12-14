@@ -31,6 +31,7 @@ type annotSession struct {
 	strokeWidth     float32
 	filled          bool
 	rounded         bool
+	fontFamily      string
 	fontSize        float64
 	counterSize     float32
 	blockSize       float64
@@ -165,6 +166,7 @@ func (s *annotSession) syncPropsFromAnnotation(ann canvas.Annotation) {
 	s.colorIdx = s.findPaletteIndex(ann.Color)
 	switch ann.Kind {
 	case canvas.ToolText:
+		s.fontFamily = ann.FontFamily
 		s.fontSize = float64(canvas.ClampFontSize(ann.FontSize))
 		s.filled = ann.Filled
 	case canvas.ToolCounter:
@@ -345,6 +347,18 @@ func (s *annotSession) pushUndoMaybeSlider(annID int, fromSlider bool) {
 	}
 }
 
+func (s *annotSession) applyFontFamily(family string) {
+	family = strings.TrimSpace(family)
+	s.fontFamily = family
+	if ann := s.selectedAnn(); !s.textEditing && ann != nil && ann.Kind == canvas.ToolText && ann.FontFamily != family {
+		s.pushUndo()
+		ann.FontFamily = family
+	}
+	if s.textEditing {
+		s.textEditNeedFocus = true
+	}
+}
+
 func (s *annotSession) applyFontSize(fs float32, fromSlider bool) {
 	fs = canvas.ClampFontSize(float32(math.Round(float64(fs))))
 	s.fontSize = float64(fs)
@@ -478,6 +492,7 @@ func (s *annotSession) commitTextEdit() {
 		ann := &s.annotations[idx]
 		ann.Start = pos
 		ann.Text = val
+		ann.FontFamily = s.fontFamily
 		ann.FontSize = fs
 		ann.Filled = s.filled
 		ann.Color = s.activeColor()
@@ -487,13 +502,14 @@ func (s *annotSession) commitTextEdit() {
 
 	s.nextAnnID++
 	s.annotations = append(s.annotations, canvas.Annotation{
-		ID:       s.nextAnnID,
-		Kind:     canvas.ToolText,
-		Start:    pos,
-		Color:    s.activeColor(),
-		FontSize: fs,
-		Filled:   s.filled,
-		Text:     val,
+		ID:         s.nextAnnID,
+		Kind:       canvas.ToolText,
+		Start:      pos,
+		Color:      s.activeColor(),
+		FontFamily: s.fontFamily,
+		FontSize:   fs,
+		Filled:     s.filled,
+		Text:       val,
 	})
 	s.setSelectedAnnotation(len(s.annotations) - 1)
 }
@@ -822,6 +838,9 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 			Cursor(ui.CursorText).
 			Placeholder("输入文字… (Enter 确认，Shift+Enter 换行)").
 			PlaceholderColor(txtCol.Alpha(0.55))
+		if s.fontFamily != "" {
+			ta.Font(s.fontFamily)
+		}
 
 		ta.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key == ui.KeyEscape {

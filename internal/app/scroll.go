@@ -952,7 +952,7 @@ func (s *scrollSession) handleCommonShortcuts(c *ui.Context) bool {
 
 // frameView renders ONLY the static click-through capture frame around selDip.
 func (s *scrollSession) frameView(c *ui.Context) {
-	c.SetTheme(ui.DarkTheme())
+	c.SetTheme(s.app.applyThemeFont(ui.DarkTheme()))
 	c.Root().Background(ui.Transparent)
 
 	s.uiMu.Lock()
@@ -976,7 +976,7 @@ func (s *scrollSession) frameView(c *ui.Context) {
 
 // previewView renders ONLY the compact floating Liquid Glass live preview card.
 func (s *scrollSession) previewView(c *ui.Context) {
-	c.SetTheme(ui.DarkTheme())
+	c.SetTheme(s.app.applyThemeFont(ui.DarkTheme()))
 	c.Root().Background(ui.Transparent)
 	if s.handleCommonShortcuts(c) {
 		return
@@ -1005,7 +1005,7 @@ func (s *scrollSession) previewView(c *ui.Context) {
 // barView renders ONLY the compact floating Liquid Glass control bar and forwards
 // mouse-wheel scrolling on the bar straight to the target window under selDip.
 func (s *scrollSession) barView(c *ui.Context) {
-	c.SetTheme(ui.DarkTheme())
+	c.SetTheme(s.app.applyThemeFont(ui.DarkTheme()))
 	c.Root().Background(ui.Transparent)
 	if s.handleCommonShortcuts(c) {
 		return

@@ -56,6 +56,8 @@ type settingsSheetState struct {
 	formatSelect           syncedSelect[string]
 	winStyleSelect         syncedSelect[WindowCaptureStyle]
 	ocrEngineSelect        syncedSelect[ocr.Engine]
+	uiFontOpen             bool
+	annotFontOpen          bool
 	ocrAutoCopyToggle      bool
 	redactKeywordsInput    string
 	recordingHotkey        HotkeyAction
@@ -77,6 +79,8 @@ func (s *settingsSheetState) closeSettingsSelects() {
 	s.formatSelect.open = false
 	s.winStyleSelect.open = false
 	s.ocrEngineSelect.open = false
+	s.uiFontOpen = false
+	s.annotFontOpen = false
 }
 
 func (s *settingsSheetState) syncSelectChoices(a *App) {
@@ -87,7 +91,7 @@ func (s *settingsSheetState) syncSelectChoices(a *App) {
 }
 
 func (s *settingsSheetState) anySettingsSelectOpen() bool {
-	return s.themeSelect.open || s.formatSelect.open || s.winStyleSelect.open || s.ocrEngineSelect.open
+	return s.themeSelect.open || s.formatSelect.open || s.winStyleSelect.open || s.ocrEngineSelect.open || s.uiFontOpen || s.annotFontOpen
 }
 
 func (s *settingsSheetState) ensureHotkeyRecHandles() {
@@ -351,6 +355,37 @@ func settingsSelectRow[T comparable](
 	})
 }
 
+func settingsFontRow(
+	c *ui.Context,
+	tk appleTokens,
+	rowKey, pickerKey, title, label, tip string,
+	current string,
+	open *bool,
+	onSelect func(string),
+) {
+	val := current
+	ui.Row(c.Key(rowKey)).
+		Height(40).Padding(0, 12, 0, 14).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Grow(1)
+		if glasswork.FontPicker(c, glasswork.FontPickerProps{
+			Key:          pickerKey,
+			Label:        label,
+			Tooltip:      tip,
+			Selected:     &val,
+			DefaultLabel: "跟随系统",
+			Open:         open,
+			Width:        164,
+			Height:       28,
+			PopupWidth:   252,
+			Kind:         tk.glass.Kind,
+			Accent:       tk.accent,
+			AlignEnd:     true,
+		}) && onSelect != nil {
+			onSelect(val)
+		}
+	})
+}
+
 func (e *EditorState) renderSettingsTabControl(c *ui.Context, tk appleTokens) {
 	trackBg := ui.RGBA(118, 118, 128, 0.12)
 	trackBorder := ui.RGBA(0, 0, 0, 0.04)
@@ -472,10 +507,10 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 
 func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 	// Balanced 2-column macOS Tahoe grouped inset layout:
-	// Left: 常规 (4) + 更新与诊断 (3)  |  Right: 保存偏好 (3) + 文字识别 (4)
+	// Left: 常规 (3) + 字体 (2) + 更新与诊断 (3)  |  Right: 截图与保存 (4) + 文字识别 (4)
 	ui.Row(c.Key("settings-general-columns")).Gap(20).AlignItems(ui.Start).Children(func() {
-		// Left column: General + Updates
-		ui.Column(c).Width(352).Gap(16).Children(func() {
+		// Left column: General + Fonts + Updates
+		ui.Column(c).Width(352).Gap(14).Children(func() {
 			ui.Column(c).Gap(7).Children(func() {
 				settingsSectionTitle(c, tk, "常规")
 				settingsGroupCard(c, tk, func() {
@@ -519,18 +554,36 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 								e.SetToast("已关闭本地保留，并清理历史缓存")
 							}
 						})
+				})
+			})
+
+			ui.Column(c).Gap(7).Children(func() {
+				settingsSectionTitle(c, tk, "字体")
+				settingsGroupCard(c, tk, func() {
+					settingsFontRow(c, tk, "settings-ui-font-row", "settings-ui-font-picker",
+						"界面字体", "选择界面字体", "设置 Koma 全局界面字体，选择「跟随系统」可恢复默认",
+						e.app.UIFont(), &e.uiFontOpen, func(family string) {
+							e.app.SetUIFont(family)
+							if family == "" {
+								e.SetToast("界面字体已恢复跟随系统")
+							} else {
+								e.SetToast("界面字体已切换为 " + family)
+							}
+						})
 					settingsInsetDivider(c, tk)
 
-					settingsSelectRow(c, tk, "settings-winstyle-row", "settings-winstyle-select",
-						"窗口截图样式", "选择窗口截图样式", "吸附截取圆角窗口时的默认样式（选区后也可临时切换）",
-						&e.winStyleSelect, 132,
-						[]glasswork.SelectOption[WindowCaptureStyle]{
-							{Value: WindowCaptureRounded, Label: "透明圆角"},
-							{Value: WindowCaptureShadow, Label: "圆角 + 投影"},
-							{Value: WindowCaptureRect, Label: "原始矩形"},
-						}, func(st WindowCaptureStyle) {
-							e.winStyleSelect.synced = st
-							e.app.SetWindowCaptureStyle(st)
+					settingsFontRow(c, tk, "settings-annot-font-row", "settings-annot-font-picker",
+						"标注字体", "选择标注字体", "设置文字标注工具（T）的默认字体，选择「跟随系统」可恢复默认",
+						e.app.AnnotationFont(), &e.annotFontOpen, func(family string) {
+							e.app.SetAnnotationFont(family)
+							if !e.textEditing && e.selectedAnn() == nil {
+								e.annotSession.fontFamily = family
+							}
+							if family == "" {
+								e.SetToast("标注字体已恢复跟随系统")
+							} else {
+								e.SetToast("标注字体已切换为 " + family)
+							}
 						})
 				})
 			})
@@ -627,11 +680,24 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 			})
 		})
 
-		// Right column: Save Preferences + Offline OCR
-		ui.Column(c).Grow(1).Gap(16).Children(func() {
+		// Right column: Capture & Save + Offline OCR
+		ui.Column(c).Grow(1).Gap(14).Children(func() {
 			ui.Column(c).Gap(7).Children(func() {
-				settingsSectionTitle(c, tk, "保存偏好")
+				settingsSectionTitle(c, tk, "截图与保存")
 				settingsGroupCard(c, tk, func() {
+					settingsSelectRow(c, tk, "settings-winstyle-row", "settings-winstyle-select",
+						"窗口截图样式", "选择窗口截图样式", "吸附截取圆角窗口时的默认样式（选区后也可临时切换）",
+						&e.winStyleSelect, 132,
+						[]glasswork.SelectOption[WindowCaptureStyle]{
+							{Value: WindowCaptureRounded, Label: "透明圆角"},
+							{Value: WindowCaptureShadow, Label: "圆角 + 投影"},
+							{Value: WindowCaptureRect, Label: "原始矩形"},
+						}, func(st WindowCaptureStyle) {
+							e.winStyleSelect.synced = st
+							e.app.SetWindowCaptureStyle(st)
+						})
+					settingsInsetDivider(c, tk)
+
 					e.renderLiquidSwitchRowTip(c, tk, "settings-quicksave", "快速保存",
 						"开启后跳过「另存为」弹窗，直接存入下方保存目录",
 						&e.quickSaveToggle, func(on bool) {

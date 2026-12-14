@@ -107,6 +107,7 @@ type Annotation struct {
 	Filled      bool        // Rect/Ellipse filled translucent; Text pill background
 	Rounded     bool        // Rect rounded corners
 	Text        string      // ToolText
+	FontFamily  string      // ToolText custom font family ("" = system default)
 	FontSize    float32     // ToolText / ToolCounter radius
 	CounterNum  int         // ToolCounter
 	BlockSize      int         // ToolPixelate intensity (px)

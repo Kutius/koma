@@ -169,9 +169,9 @@ func (h *globalToastHUD) Close() {
 func (h *globalToastHUD) view(c *ui.Context) {
 	dark := h.app.IsDarkMode()
 	if dark {
-		c.SetTheme(ui.DarkTheme())
+		c.SetTheme(h.app.applyThemeFont(ui.DarkTheme()))
 	} else {
-		c.SetTheme(ui.LightTheme())
+		c.SetTheme(h.app.applyThemeFont(ui.LightTheme()))
 	}
 	// Transparent windows MUST clear root background immediately after SetTheme.
 	c.Root().Background(ui.Transparent)
@@ -250,7 +250,7 @@ func (d *delayCountdownHUD) Close() {
 }
 
 func (d *delayCountdownHUD) view(c *ui.Context) {
-	c.SetTheme(ui.DarkTheme())
+	c.SetTheme(d.app.applyThemeFont(ui.DarkTheme()))
 	c.Root().Background(ui.Transparent)
 
 	d.mu.Lock()

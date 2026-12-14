@@ -86,6 +86,8 @@ type App struct {
 	themeMode      ThemeMode
 	systemDark     bool
 	darkMode       bool
+	uiFont         string
+	annotationFont string
 	openAtLogin    bool
 	hotkeysPaused  bool
 	delayCountdown int
