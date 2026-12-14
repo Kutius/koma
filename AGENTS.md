@@ -37,5 +37,5 @@ When changing UI, shaders, icons, or layout, inspect `KOMA_PREVIEW_DIR` PNGs (`H
 ## Changelog (`CHANGELOG.md`)
 
 Each `## <version>` section renders verbatim in Koma's compact `620x440` native update dialog and GitHub Releases. Write for everyday users deciding in 3 seconds:
-- **Format**: 2–4 bullets, each `- **4~6 字短标题**：35~55 字大白话` (1–2 short sentences, no semicolons, no `—`/`–`).
+- **Format**: 2–4 bullets, each `- **自明短标题**：35~55 字大白话` (natural, self-explanatory title without rigid character-count truncation; 1–2 short sentences, no semicolons, no `—`/`–`).
 - **Outcomes only**: State user-visible capabilities or fixed symptoms, never internal APIs, shaders, GC, or root causes. Mention at most one primary trigger per feature. Diff against the previous release only; never rewrite published versions.
