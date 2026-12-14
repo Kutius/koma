@@ -121,6 +121,25 @@ func isWindowTooltipOwner(c *ui.Context, key string) bool {
 	return owner == "" || owner == key
 }
 
+// HasActiveTooltip reports whether any TooltipGroup in the current window is
+// currently showing a tooltip (including during its brief gap/arc exit grace).
+// Container elements outside the group can check this to avoid fighting an
+// active bar tooltip during curved pointer sweeps.
+func HasActiveTooltip(c *ui.Context) bool {
+	return windowTooltipState(c).owner != ""
+}
+
+// ReleaseTooltipGroup clears window tooltip ownership if it was held by key.
+// Call this when a conditionally-mounted TooltipGroup (such as hover-revealed
+// card actions) is unmounted so it does not leave a stale owner behind.
+func ReleaseTooltipGroup(c *ui.Context, key string) {
+	ws := windowTooltipState(c)
+	if ws.owner == key {
+		ws.owner = ""
+		c.Invalidate()
+	}
+}
+
 // AttachTooltip binds a hover tooltip to el. Inside a WithTooltipGroup bar it
 // participates in the bar's shared sliding tooltip (with gap/entry tolerance and
 // directional displacement); outside a group it falls back to MyGo's el.Tooltip.

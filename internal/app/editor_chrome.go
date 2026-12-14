@@ -352,7 +352,7 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 					tip := fmt.Sprintf("%s · %d×%d", it.Title, it.Width, it.Height)
 					card := ui.Column(c.Key(it.ID)).
 						Width(156).Padding(6).Gap(5).Radius(16).
-						Role(ui.RoleButton).Label(tip).Tooltip(tip).
+						Role(ui.RoleButton).Label(tip).
 						Material(tk.glass).Cursor(ui.CursorPointer).
 						Transition(glasswork.StaggeredEnterTransition(i))
 					hov := card.Hovered()
@@ -361,25 +361,33 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 					}
 					glasswork.ApplyLiquidButton(card, glasswork.CardHoverOpts())
 					actionClicked := false
+					actionsKey := fmt.Sprintf("home-recent-actions-%d", it.ID)
 					card.Children(func() {
-						e.renderHistoryThumb(c, tk, it, 88, 10)
+						e.renderHistoryThumb(c, tk, it, 88, 10, tip)
 						ui.Row(c).Height(20).Padding(0, 4, 0, 4).Gap(3).AlignItems(ui.Center).Children(func() {
 							ui.Textf(c, "%d × %d", it.Width, it.Height).FontSize(10.5).FontWeight(600).TextColor(tk.textSecondary).Grow(1)
 							if hov {
-								if glassMiniBtn(c, tk.inks, icons.Copy, "复制", false, false) {
+								actionsRow := ui.Row(c.Key("actions")).Gap(3).AlignItems(ui.Center)
+								if actionsRow.Clicked() {
 									actionClicked = true
-									if len(it.PNG) > 0 {
-										_ = e.app.writeClipboardImage(it.PNG)
-										e.SetToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", it.Width, it.Height))
-									}
 								}
-								if glassMiniBtn(c, tk.inks, icons.Pin, "贴图", false, false) {
-									actionClicked = true
-									if img := it.DecodeImage(); img != nil {
-										e.app.OpenPinWithPNG(img, it.PNG, 0, 0, 0)
+								glasswork.WithTooltipGroup(c, actionsRow, actionsKey, func() {
+									if glassMiniBtn(c, tk.inks, icons.Copy, "复制", false, false) {
+										actionClicked = true
+										if len(it.PNG) > 0 {
+											_ = e.app.writeClipboardImage(it.PNG)
+											e.SetToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", it.Width, it.Height))
+										}
 									}
-								}
+									if glassMiniBtn(c, tk.inks, icons.Pin, "贴图", false, false) {
+										actionClicked = true
+										if img := it.DecodeImage(); img != nil {
+											e.app.OpenPinWithPNG(img, it.PNG, 0, 0, 0)
+										}
+									}
+								})
 							} else {
+								glasswork.ReleaseTooltipGroup(c, actionsKey)
 								ui.Text(c, it.CapturedAt.Format("15:04")).FontSize(10.5).TextColor(tk.textTertiary)
 							}
 						})
@@ -395,11 +403,15 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 	})
 }
 
-func (e *EditorState) renderHistoryThumb(c *ui.Context, tk appleTokens, it HistoryEntry, h, rad float32) {
+func (e *EditorState) renderHistoryThumb(c *ui.Context, tk appleTokens, it HistoryEntry, h, rad float32, tip string) {
 	if it.Thumb == nil && !it.thumbFailed {
 		e.app.RequestHistoryThumb(it.ID)
 	}
-	ui.Box(c).Height(h).Radius(rad).Background(tk.canvasBg).Center().Children(func() {
+	thumbBox := ui.Box(c).Height(h).Radius(rad).Background(tk.canvasBg).Center()
+	if tip != "" && !glasswork.HasActiveTooltip(c) {
+		thumbBox.Tooltip(tip)
+	}
+	thumbBox.Children(func() {
 		if it.Thumb != nil {
 			ui.Image(c, it.Thumb).Fill().Fit(ui.Contain).Radius(rad)
 		}
@@ -891,7 +903,7 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 				tip := fmt.Sprintf("%s · %d×%d · %s", it.Title, it.Width, it.Height, it.CapturedAt.Format("15:04:05"))
 				card := ui.Column(c.Key(it.ID)).
 					Padding(6).Gap(5).Radius(14).
-					Role(ui.RoleButton).Label(tip).Tooltip(tip).
+					Role(ui.RoleButton).Label(tip).
 					Background(tk.groupBg).Border(1, tk.groupBorder).
 					Cursor(ui.CursorPointer).
 					Transition(glasswork.StaggeredEnterTransition(idx))
@@ -901,29 +913,38 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 				}
 				glasswork.ApplyLiquidButton(card, glasswork.CardHoverOpts())
 				actionClicked := false
+				actionsKey := fmt.Sprintf("hist-drawer-actions-%d", it.ID)
 				card.Children(func() {
-					e.renderHistoryThumb(c, tk, it, 96, 9)
+					e.renderHistoryThumb(c, tk, it, 96, 9, tip)
 					ui.Row(c).Height(22).Padding(0, 3, 0, 3).AlignItems(ui.Center).Gap(4).Children(func() {
 						ui.Textf(c, "%d×%d · %s", it.Width, it.Height, it.CapturedAt.Format("15:04")).
 							FontSize(10.5).FontWeight(500).TextColor(tk.textSecondary).Grow(1)
 						if hov {
-							if glassMiniBtn(c, tk.inks, icons.Copy, "复制", false, false) {
+							actionsRow := ui.Row(c.Key("actions")).Gap(4).AlignItems(ui.Center)
+							if actionsRow.Clicked() {
 								actionClicked = true
-								if len(it.PNG) > 0 {
-									_ = e.app.writeClipboardImage(it.PNG)
-									e.SetToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", it.Width, it.Height))
+							}
+							glasswork.WithTooltipGroup(c, actionsRow, actionsKey, func() {
+								if glassMiniBtn(c, tk.inks, icons.Copy, "复制", false, false) {
+									actionClicked = true
+									if len(it.PNG) > 0 {
+										_ = e.app.writeClipboardImage(it.PNG)
+										e.SetToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", it.Width, it.Height))
+									}
 								}
-							}
-							if glassMiniBtn(c, tk.inks, icons.Pin, "贴图", false, false) {
-								actionClicked = true
-								if img := it.DecodeImage(); img != nil {
-									e.app.OpenPinWithPNG(img, it.PNG, 0, 0, 0)
+								if glassMiniBtn(c, tk.inks, icons.Pin, "贴图", false, false) {
+									actionClicked = true
+									if img := it.DecodeImage(); img != nil {
+										e.app.OpenPinWithPNG(img, it.PNG, 0, 0, 0)
+									}
 								}
-							}
-							if glassMiniBtn(c, tk.inks, icons.Trash, "移除", false, true) {
-								actionClicked = true
-								e.app.DeleteHistoryEntry(it.ID)
-							}
+								if glassMiniBtn(c, tk.inks, icons.Trash, "移除", false, true) {
+									actionClicked = true
+									e.app.DeleteHistoryEntry(it.ID)
+								}
+							})
+						} else {
+							glasswork.ReleaseTooltipGroup(c, actionsKey)
 						}
 					})
 				})
