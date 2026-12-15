@@ -1,11 +1,17 @@
+# Pushing a tag such as v0.9.6, or triggering this workflow manually from the
+# Actions tab (`gh workflow run release.yml`), runs the Windows test suite,
+# cross-compiles and signs Windows + macOS (Apple Silicon) builds on a single
+# ubuntu-latest runner (no macOS runner queue), uploads all release assets and
+# signed delta updates, and publishes the release with notes from CHANGELOG.md.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write # the draft release, and the uploads to it
+  contents: write # tag creation (manual dispatch), draft release, and asset uploads
 
 concurrency:
   group: release-${{ github.ref }}
@@ -21,121 +27,140 @@ jobs:
     needs: [verify]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
-      - name: Check the version
-        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version mygo.json)"
-      - name: Create the draft release
+      - name: Resolve version tag
+        id: tag
+        run: |
+          set -euo pipefail
+          tag="v$(jq -r .version mygo.json)"
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            if [ "$GITHUB_REF_NAME" != "$tag" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match mygo.json version $tag"
+              exit 1
+            fi
+          elif [ -z "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            git tag "$tag"
+            git push origin "refs/tags/$tag"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            args=(--draft --verify-tag --title "$GITHUB_REF_NAME")
-            if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+          set -euo pipefail
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            args=(--draft --verify-tag --title "$TAG")
+            if [[ "$TAG" == *-* ]]; then
               args+=(--prerelease)
             fi
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${args[@]}"
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "${args[@]}"
           fi
 
   build:
     needs: [draft-release]
-    name: Windows
+    name: Build & Upload (Windows + macOS)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.draft-release.outputs.tag }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Install NSIS, for the Windows installers
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis
-      - name: Build and upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: go tool mygo build -platform "windows/amd64,windows/arm64" -upload
-      - name: Upload portable Koma.exe
-        env:
-          GH_TOKEN: ${{ github.token }}
+          cache: false
+      - name: Find Go's caches
+        id: go-env
         run: |
-          gh release upload "$GITHUB_REF_NAME" build/windows-amd64/Koma.exe \
-            --repo "$GITHUB_REPOSITORY" --clobber
-
-  build-macos:
-    # Run after Windows upload so mygo merges SHA256SUMS cleanly without a parallel write race.
-    needs: [build]
-    name: macOS
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
         with:
-          go-version-file: go.mod
-      - name: Import macOS signing certificate (optional)
+          path: |
+            ${{ steps.go-env.outputs.build }}
+            ${{ steps.go-env.outputs.mod }}
+          key: release-go-linux-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: release-go-linux-
+      - name: Install NSIS and zip
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis zip
+      - name: Install rcodesign (Linux macOS bundle signer)
+        run: |
+          set -euo pipefail
+          version="0.29.0"
+          archive="apple-codesign-${version}-x86_64-unknown-linux-musl.tar.gz"
+          url="https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${version}/${archive}"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/$archive"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/rcodesign"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/rcodesign" --strip-components=1
+          echo "$RUNNER_TEMP/rcodesign" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/rcodesign/rcodesign" --version
+      - name: Prepare macOS signing certificate (optional)
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
           if [ -z "${MACOS_CERTIFICATE}" ]; then
-            echo "MACOS_CERTIFICATE not set; falling back to ad-hoc signing."
+            echo "MACOS_CERTIFICATE not set; falling back to rcodesign ad-hoc signing."
             exit 0
           fi
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          kc_pass="$(openssl rand -base64 24)"
-          security create-keychain -p "$kc_pass" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$kc_pass" "$keychain"
-          printf '%s\n' "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
-          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
-            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/certificate.p12"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$keychain"
-          security list-keychains -d user -s "$keychain" login.keychain
-
-          ident_line="$(security find-identity -p codesigning "$keychain" | awk '/^[[:space:]]*[0-9]+\)/ { print; exit }')"
-          if [ -z "$ident_line" ]; then
-            echo "No code-signing identity found in imported MACOS_CERTIFICATE" >&2
-            exit 1
-          fi
-          case "$ident_line" in
-            *'"Developer ID Application:'*)
-              identity="$(printf '%s\n' "$ident_line" | sed -E 's/.*"([^"]+)".*/\1/')"
-              ;;
-            *)
-              identity="$(printf '%s\n' "$ident_line" | awk '{ print $2 }')"
-              ;;
-          esac
-          echo "KOMA_MACOS_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-          echo "KOMA_MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
-          echo "Imported macOS signing identity: $ident_line"
-      - name: Build and upload
+          p12="$RUNNER_TEMP/certificate.p12"
+          pass="$RUNNER_TEMP/certificate.pass"
+          printf '%s\n' "$MACOS_CERTIFICATE" | base64 --decode > "$p12"
+          printf '%s' "$MACOS_CERTIFICATE_PASSWORD" > "$pass"
+          chmod 600 "$p12" "$pass"
+          echo "KOMA_MACOS_P12_FILE=$p12" >> "$GITHUB_ENV"
+          echo "KOMA_MACOS_P12_PASSWORD_FILE=$pass" >> "$GITHUB_ENV"
+      - name: Build and upload installers & updates
         env:
           CGO_ENABLED: "0"
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: go tool mygo build -platform "darwin/arm64" -upload
+        run: go tool mygo build -platform "windows/amd64,windows/arm64,darwin/arm64" -skip-dmg -upload
+      - name: Clean up signing certificate
+        if: always()
+        run: rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/certificate.pass"
+      - name: Upload portable Koma.exe and macOS .zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.draft-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          (cd build/darwin-arm64 && zip -qry "koma-${ver}-arm64.zip" Koma.app)
+          gh release upload "$TAG" \
+            build/windows-amd64/Koma.exe \
+            "build/darwin-arm64/koma-${ver}-arm64.zip" \
+            --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:
-    needs: [build, build-macos]
+    needs: [draft-release, build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.draft-release.outputs.tag }}
       - name: Verify required release assets
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.draft-release.outputs.tag }}
         run: |
           set -euo pipefail
-          ver="${GITHUB_REF_NAME#v}"
-          assets="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          ver="${TAG#v}"
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
           for required in \
             "Koma.exe" \
             "SHA256SUMS" \
+            "install.sh" \
             "koma-setup-${ver}-amd64.exe" \
             "koma-setup-${ver}-arm64.exe" \
-            "koma-${ver}-arm64.dmg" \
+            "koma-${ver}-arm64.zip" \
             "update-windows-amd64.json" \
             "update-windows-arm64.json" \
             "update-darwin-arm64.json"; do
@@ -147,9 +172,10 @@ jobs:
       - name: Generate release notes and publish
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.draft-release.outputs.tag }}
         run: |
           set -euo pipefail
-          ver="${GITHUB_REF_NAME#v}"
+          ver="${TAG#v}"
           notes_file="$(mktemp)"
 
           changelog_body="$(awk -v ver="$ver" '
@@ -165,7 +191,7 @@ jobs:
           fi
 
           {
-            echo "## Koma ${GITHUB_REF_NAME}"
+            echo "## Koma ${TAG}"
             echo ""
             printf '%s\n' "$changelog_body"
             echo ""
@@ -173,14 +199,15 @@ jobs:
             echo ""
             echo "- **Windows 便携版（免安装）**：直接下载 \`Koma.exe\` 运行（Windows x64）。"
             echo "- **Windows 安装程序**：下载 \`koma-setup-${ver}-amd64.exe\`（x64）或 \`koma-setup-${ver}-arm64.exe\`（ARM64）。"
-            echo "- **macOS 安装镜像（Apple Silicon / M 系列）**：下载 \`koma-${ver}-arm64.dmg\`（未公证构建，若首次打开提示无法验证，可在终端执行 \`xattr -cr /Applications/Koma.app\`）。"
+            echo "- **macOS 一键安装（Apple Silicon / M 系列，推荐）**：在终端执行 \`curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install.sh | sh\`，自动校验签名并安装到应用程序。"
+            echo "- **macOS 手动安装（Apple Silicon / M 系列）**：下载 \`koma-${ver}-arm64.zip\` 解压后拖入「应用程序」（未公证构建，若首次打开提示无法验证，可在终端执行 \`xattr -cr /Applications/Koma.app\`）。"
             echo "- **已安装旧版本用户**：可直接通过应用内「检查更新」自动下载差分增量包升级。"
 
             is_pre=0
-            if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            if [[ "$TAG" == *-* ]]; then
               is_pre=1
             fi
-            prev_tag="$(git -c versionsort.suffix=- ls-remote --tags --refs --sort=-v:refname origin 'refs/tags/v*' | awk -v cur="$GITHUB_REF_NAME" -v pre="$is_pre" '
+            prev_tag="$(git -c versionsort.suffix=- ls-remote --tags --refs --sort=-v:refname origin 'refs/tags/v*' | awk -v cur="$TAG" -v pre="$is_pre" '
               {
                 tag = $2
                 sub(/^refs\/tags\//, "", tag)
@@ -190,14 +217,14 @@ jobs:
             ')"
             if [ -n "$prev_tag" ]; then
               echo ""
-              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${prev_tag}...${GITHUB_REF_NAME}"
+              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${prev_tag}...${TAG}"
             fi
           } > "$notes_file"
 
-          args=(--draft=false --title "Koma ${GITHUB_REF_NAME}" --notes-file "$notes_file")
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+          args=(--draft=false --title "Koma ${TAG}" --notes-file "$notes_file")
+          if [[ "$TAG" == *-* ]]; then
             args+=(--prerelease --latest=false)
           else
             args+=(--latest)
           fi
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${args[@]}"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" "${args[@]}"
