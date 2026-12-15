@@ -72,6 +72,44 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Import macOS signing certificate (optional)
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MACOS_CERTIFICATE}" ]; then
+            echo "MACOS_CERTIFICATE not set; falling back to ad-hoc signing."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          kc_pass="$(openssl rand -base64 24)"
+          security create-keychain -p "$kc_pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$kc_pass" "$keychain"
+          printf '%s\n' "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain
+
+          ident_line="$(security find-identity -p codesigning "$keychain" | awk '/^[[:space:]]*[0-9]+\)/ { print; exit }')"
+          if [ -z "$ident_line" ]; then
+            echo "No code-signing identity found in imported MACOS_CERTIFICATE" >&2
+            exit 1
+          fi
+          case "$ident_line" in
+            *'"Developer ID Application:'*)
+              identity="$(printf '%s\n' "$ident_line" | sed -E 's/.*"([^"]+)".*/\1/')"
+              ;;
+            *)
+              identity="$(printf '%s\n' "$ident_line" | awk '{ print $2 }')"
+              ;;
+          esac
+          echo "KOMA_MACOS_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          echo "KOMA_MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "Imported macOS signing identity: $ident_line"
       - name: Build and upload
         env:
           CGO_ENABLED: "0"
