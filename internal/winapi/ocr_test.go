@@ -30,8 +30,8 @@ func TestCleanOCRLine(t *testing.T) {
 }
 
 func TestWindowsNativeOCREndToEnd(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows native OCR test only runs on Windows")
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("Native OS OCR test only runs on Windows or macOS")
 	}
 
 	// Render crisp high-contrast black text on white background via MyGo's SVG rasterizer.

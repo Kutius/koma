@@ -1,6 +1,12 @@
 package winapi
 
-import "image"
+import (
+	"errors"
+	"image"
+)
+
+// ErrScreenCapturePermissionDenied indicates OS screen-recording permission has not been granted.
+var ErrScreenCapturePermissionDenied = errors.New("需要授予「屏幕录制」权限才能截取屏幕")
 
 // Monitor describes a physical display on Windows.
 type Monitor struct {

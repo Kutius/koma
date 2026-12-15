@@ -4,10 +4,10 @@ import "image"
 
 // MeasureResult holds pixel distances from a probe point to the nearest contrasting edges.
 type MeasureResult struct {
-	OriginX, OriginY        int
+	OriginX, OriginY         int
 	Left, Right, Top, Bottom int
-	Width, Height           int
-	Valid                   bool
+	Width, Height            int
+	Valid                    bool
 }
 
 // MeasureEdges casts four rays from (x, y) on img to find the nearest contrasting pixel boundaries.
