@@ -58,7 +58,7 @@ jobs:
         run: go tool mygo vet .
 
   build-check:
-    name: Cross-Platform Build Check
+    name: Cross-Platform Compile Check
     if: ${{ !inputs.skip-build-check }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -88,18 +88,23 @@ jobs:
           for pkg in ./internal/winapi ./internal/ocr ./internal/canvas ./internal/redact ./internal/stitch ./internal/qr; do
             go test -c -o /dev/null "$pkg"
           done
-      - name: Verify macOS (darwin/arm64) compilation and test build
+      - name: Verify macOS (darwin/arm64) compilation
         env:
           CGO_ENABLED: "0"
+          GOOS: darwin
+          GOARCH: arm64
         run: |
-          go tool mygo build -platform darwin/arm64 -skip-dmg
-          for pkg in $(GOOS=darwin GOARCH=arm64 go list ./...); do
-            GOOS=darwin GOARCH=arm64 go test -c -o /dev/null "$pkg"
+          go build -o /dev/null .
+          for pkg in $(go list ./...); do
+            go test -c -o /dev/null "$pkg"
           done
-      - name: Verify Windows (amd64, arm64) builds
+      - name: Verify Windows (amd64, arm64) compilation
         env:
           CGO_ENABLED: "0"
-        run: go tool mygo build -platform windows/amd64,windows/arm64 -skip-installer
+          GOOS: windows
+        run: |
+          GOARCH=amd64 go build -o /dev/null .
+          GOARCH=arm64 go build -o /dev/null .
 
   test-macos:
     name: Test (macOS, manual)
