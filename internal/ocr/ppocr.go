@@ -91,7 +91,7 @@ func (e *PPOCREngine) ensureLoadedLocked() error {
 		return errors.New("PP-OCRv6 模型尚未下载")
 	}
 
-	rt, err := loadORTRuntime(filepath.Join(e.dir, ortDLLFile))
+	rt, err := loadORTRuntime(filepath.Join(e.dir, ortRuntimeFile()))
 	if err != nil {
 		return err
 	}
