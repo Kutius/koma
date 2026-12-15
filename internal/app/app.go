@@ -582,6 +582,31 @@ func (a *App) SetThemeMode(mode ThemeMode) {
 	_ = a.SaveSettings()
 }
 
+// ToggleSettings opens Studio Settings if closed (or on another tab), and closes it
+// if Studio is already visible with the General settings tab open (matching Cmd+,).
+func (a *App) ToggleSettings() {
+	a.mu.Lock()
+	hidden := a.editorHidden
+	edWin := a.editorWin
+	a.mu.Unlock()
+	if !hidden && edWin != nil {
+		edWin.Update(func() {
+			if a.editor.settingsOpen && a.editor.settingsTab == settingsTabGeneral {
+				if !a.editor.anySettingsSelectOpen() {
+					a.editor.CloseSettings()
+				}
+				return
+			}
+			a.editor.RestoreFromTray()
+			a.editor.OpenSettings()
+		})
+		edWin.Show()
+		edWin.Focus()
+		return
+	}
+	a.ShowSettings()
+}
+
 // ShowSettings brings Studio to the front and opens the Liquid Glass Settings sheet.
 func (a *App) ShowSettings() {
 	a.SyncOpenAtLogin()
@@ -706,7 +731,7 @@ func (a *App) CaptureFullscreen(hideEditorFirst bool) {
 		if hideEditorFirst && wasVisible && !(isMacOS && winapi.HasScreenCaptureKit()) {
 			sleepMs(190)
 		}
-		img, _, err := winapi.CaptureActiveMonitor()
+		img, mon, err := winapi.CaptureActiveMonitor()
 		if err != nil || img == nil {
 			if errors.Is(err, winapi.ErrScreenCapturePermissionDenied) {
 				a.handleScreenCapturePermissionDenied()
@@ -714,7 +739,7 @@ func (a *App) CaptureFullscreen(hideEditorFirst bool) {
 			a.ShowEditor()
 			return
 		}
-		a.OpenImageInEditor(img, "全屏截图")
+		a.OpenImageInEditorWithAnnotationsScale(img, nil, "全屏截图", float32(mon.Scale))
 	}()
 }
 
@@ -799,8 +824,17 @@ func (a *App) OpenImageInEditor(img *image.RGBA, title string) {
 // OpenImageInEditorWithAnnotations opens a capture along with any in-place
 // annotations drawn on the desktop overlay.
 func (a *App) OpenImageInEditorWithAnnotations(img *image.RGBA, anns []canvas.Annotation, title string) {
+	a.OpenImageInEditorWithAnnotationsScale(img, anns, title, 1)
+}
+
+// OpenImageInEditorWithAnnotationsScale opens a capture along with in-place overlay
+// annotations and preserves the source display's HiDPI pixel scale for subsequent Studio edits.
+func (a *App) OpenImageInEditorWithAnnotationsScale(img *image.RGBA, anns []canvas.Annotation, title string, displayScale float32) {
 	if img == nil {
 		return
+	}
+	if displayScale <= 0 {
+		displayScale = 1
 	}
 	pngBytes, _ := canvas.EncodePNG(img)
 	a.AddHistoryEntryWithPNG(img, pngBytes, title)
@@ -811,6 +845,7 @@ func (a *App) OpenImageInEditorWithAnnotations(img *image.RGBA, anns []canvas.An
 
 	apply := func() {
 		a.editor.loadOwnedImage(img, pngBytes, title)
+		a.editor.displayScale = displayScale
 		if len(anns) > 0 {
 			a.editor.annotations = canvas.CloneAnnotations(anns)
 			a.editor.rasterDirty = true

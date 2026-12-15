@@ -379,8 +379,12 @@ func (s *scrollSession) finishCopy() {
 }
 
 func (s *scrollSession) finishEdit() {
+	scale := float32(s.display.ScaleFactor)
+	if scale <= 0 {
+		scale = 1
+	}
 	s.finishAsync(func(app *App, img *image.RGBA) {
-		app.OpenImageInEditor(img, "长截图")
+		app.OpenImageInEditorWithAnnotationsScale(img, nil, "长截图", scale)
 	})
 }
 

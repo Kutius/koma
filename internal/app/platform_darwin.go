@@ -18,6 +18,7 @@ const (
 	primaryModAcc     = "Super"
 	primaryModPrefix  = "⌘"
 	redoShortcutLabel = "⇧⌘Z"
+	redoShortLabel    = "⇧⌘Z"
 	altModLabel       = "Option"
 	shortcutsHelpKey  = "⌘/"
 	deleteKeyLabel    = "⌫"
@@ -183,6 +184,19 @@ func (a *App) refreshPlatformMenus() {
 		return
 	}
 
+	// While the user is recording a shortcut in Settings, omit custom NSMenu
+	// accelerators so AppKit's performKeyEquivalent: never hijacks keys before
+	// the shortcut recorder receives keyDown:.
+	a.mu.Lock()
+	paused := a.hotkeysPaused
+	a.mu.Unlock()
+	menuAcc := func(acc string) string {
+		if paused {
+			return ""
+		}
+		return acc
+	}
+
 	// Native macOS Application Menu Bar
 	appMenu := mygo.NewMenu([]*mygo.MenuItem{
 		{
@@ -191,7 +205,7 @@ func (a *App) refreshPlatformMenus() {
 				{Role: mygo.RoleAbout, Label: "关于 Koma"},
 				mygo.Separator(),
 				trayItem(a.trayUpdateLabel(), "", a.CheckForUpdates),
-				trayItem("设置…", "Cmd+,", a.ShowSettings),
+				trayItem("设置…", menuAcc("Cmd+,"), a.ToggleSettings),
 				mygo.Separator(),
 				{Role: mygo.RoleServices, Label: "服务"},
 				mygo.Separator(),
@@ -206,19 +220,19 @@ func (a *App) refreshPlatformMenus() {
 			Label: "截图",
 			Submenu: func() []*mygo.MenuItem {
 				items := []*mygo.MenuItem{
-					trayItem("区域截图", a.Hotkey(HotkeyArea), func() { a.StartAreaCapture(true) }),
+					trayItem("区域截图", menuAcc(a.Hotkey(HotkeyArea)), func() { a.StartAreaCapture(true) }),
 				}
 				if a.HasLastCaptureRegion() {
-					items = append(items, trayItem("重复上次区域", a.Hotkey(HotkeyRepeat), func() { a.RepeatLastAreaCapture(true) }))
+					items = append(items, trayItem("重复上次区域", menuAcc(a.Hotkey(HotkeyRepeat)), func() { a.RepeatLastAreaCapture(true) }))
 				}
 				items = append(items,
-					trayItem("滚动长截图", a.Hotkey(HotkeyLong), func() { a.StartLongCapture(true) }),
-					trayItem("文字识别", a.Hotkey(HotkeyOCR), func() { a.StartOCRCapture(true) }),
-					trayItem("全屏截图", a.Hotkey(HotkeyFull), func() { a.CaptureFullscreen(true) }),
-					trayItem("延时截图 (3 秒)", a.Hotkey(HotkeyDelay), func() { a.StartDelayedCapture(3) }),
+					trayItem("滚动长截图", menuAcc(a.Hotkey(HotkeyLong)), func() { a.StartLongCapture(true) }),
+					trayItem("文字识别", menuAcc(a.Hotkey(HotkeyOCR)), func() { a.StartOCRCapture(true) }),
+					trayItem("全屏截图", menuAcc(a.Hotkey(HotkeyFull)), func() { a.CaptureFullscreen(true) }),
+					trayItem("延时截图 (3 秒)", menuAcc(a.Hotkey(HotkeyDelay)), func() { a.StartDelayedCapture(3) }),
 					mygo.Separator(),
-					trayItem("从剪贴板贴图", a.Hotkey(HotkeyPin), a.PinFromClipboard),
-					trayItem("打开本地图片…", "Cmd+O", a.OpenImageFromDisk),
+					trayItem("从剪贴板贴图", menuAcc(a.Hotkey(HotkeyPin)), a.PinFromClipboard),
+					trayItem("打开本地图片…", menuAcc("Cmd+O"), a.OpenImageFromDisk),
 				)
 				return items
 			}(),
@@ -267,12 +281,16 @@ func (a *App) handleScreenCapturePermissionDenied() {
 }
 
 func openScreenCaptureSettings() {
+	// Register Koma with macOS TCC first so it appears in Privacy & Security -> Screen Recording.
+	winapi.RequestScreenCapturePermission()
 	if winapi.ScreenCaptureSettingsURL != "" {
 		_ = mygo.Shell.OpenExternal(winapi.ScreenCaptureSettingsURL)
 	}
 }
 
 func openAccessibilitySettings() {
+	// Register Koma with macOS TCC first so it appears in Privacy & Security -> Accessibility.
+	winapi.RequestAccessibilityPermission()
 	if winapi.AccessibilitySettingsURL != "" {
 		_ = mygo.Shell.OpenExternal(winapi.AccessibilitySettingsURL)
 	}

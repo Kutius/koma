@@ -312,6 +312,7 @@ func (a *App) PauseGlobalShortcuts() {
 	a.mu.Unlock()
 	if mygo.App.IsReady() {
 		mygo.GlobalShortcut.UnregisterAll()
+		a.refreshPlatformMenus()
 	}
 }
 
@@ -323,6 +324,7 @@ func (a *App) ResumeGlobalShortcuts() {
 	a.mu.Unlock()
 	if wasPaused {
 		a.reregisterAllGlobalShortcuts()
+		a.refreshPlatformMenus()
 	}
 }
 

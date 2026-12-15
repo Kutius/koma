@@ -1360,8 +1360,9 @@ func (p *overlayPane) commitEdit(viewW, viewH float32) {
 		}
 	}
 	app := p.session.app
+	scale := p.pxScale()
 	p.session.closeAll()
-	app.OpenImageInEditorWithAnnotations(cropped, anns, "截图编辑")
+	app.OpenImageInEditorWithAnnotationsScale(cropped, anns, "截图编辑", scale)
 }
 
 func (p *overlayPane) commitPin(viewW, viewH float32) {

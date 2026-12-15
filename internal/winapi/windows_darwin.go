@@ -203,7 +203,7 @@ func ListVisibleWindows() []WindowInfo {
 			results = append(results, WindowInfo{
 				Handle:       handle,
 				Title:        rw.title,
-				Bounds:       phys,
+				Bounds:       inter,
 				CornerRadius: darwinDefaultWindowCornerRadius(maximized),
 				Maximized:    maximized,
 			})

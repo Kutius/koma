@@ -99,7 +99,7 @@ func (g *ScreenGrabber) Close() {
 // at physical pixel coordinate (screenPxX, screenPxY).
 func ScrollWindowAt(screenPxX, screenPxY, wheelDelta int, useSendInput bool) bool {
 	initDarwinLibs()
-	if (cgEventCreateScrollWheelEvent2 == nil && cgEventCreateScrollWheelEvent == nil) || cgEventPost == nil {
+	if cgEventCreateScrollWheelEvent2 == nil || cgEventPost == nil {
 		return false
 	}
 	geos := snapshotMonitors()
@@ -130,12 +130,7 @@ func ScrollWindowAt(screenPxX, screenPxY, wheelDelta int, useSendInput bool) boo
 			pixels = 20
 		}
 	}
-	var ev uintptr
-	if cgEventCreateScrollWheelEvent2 != nil {
-		ev = cgEventCreateScrollWheelEvent2(0, kCGScrollEventUnitPixel, 1, pixels, 0, 0)
-	} else {
-		ev = cgEventCreateScrollWheelEvent(0, kCGScrollEventUnitPixel, 1, pixels)
-	}
+	ev := cgEventCreateScrollWheelEvent2(0, kCGScrollEventUnitPixel, 1, pixels, 0, 0)
 	if ev == 0 {
 		return false
 	}

@@ -137,7 +137,7 @@ jobs:
             echo ""
             echo "- **Windows 便携版（免安装）**：直接下载 \`Koma.exe\` 运行（Windows x64）。"
             echo "- **Windows 安装程序**：下载 \`koma-setup-${ver}-amd64.exe\`（x64）或 \`koma-setup-${ver}-arm64.exe\`（ARM64）。"
-            echo "- **macOS 安装镜像**：Apple Silicon（M 系列）下载 \`koma-${ver}-arm64.dmg\`，Intel Mac 下载 \`koma-${ver}-amd64.dmg\`。"
+            echo "- **macOS 安装镜像**：Apple Silicon（M 系列）下载 \`koma-${ver}-arm64.dmg\`，Intel Mac 下载 \`koma-${ver}-amd64.dmg\`（未公证构建，若首次打开提示无法验证，可在终端执行 \`xattr -cr /Applications/Koma.app\`）。"
             echo "- **已安装旧版本用户**：可直接通过应用内「检查更新」自动下载差分增量包升级。"
 
             is_pre=0

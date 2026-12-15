@@ -125,7 +125,6 @@ var (
 	cgEventGetLocation             func(ev uintptr) cgPoint
 	cgEventSourceKeyState          func(stateID int32, key uint16) bool
 	cgWarpMouseCursorPosition      func(pt cgPoint) int32
-	cgEventCreateScrollWheelEvent  func(source uintptr, units uint32, wheelCount uint32, wheel1 int32) uintptr
 	cgEventCreateScrollWheelEvent2 func(source uintptr, units uint32, wheelCount uint32, wheel1, wheel2, wheel3 int32) uintptr
 	cgEventPost                    func(tap uint32, ev uintptr)
 
@@ -242,7 +241,6 @@ func initDarwinLibs() {
 		regLib(&cgEventGetLocation, libCG, "CGEventGetLocation")
 		regLib(&cgEventSourceKeyState, libCG, "CGEventSourceKeyState")
 		regLib(&cgWarpMouseCursorPosition, libCG, "CGWarpMouseCursorPosition")
-		regLib(&cgEventCreateScrollWheelEvent, libCG, "CGEventCreateScrollWheelEvent")
 		regLib(&cgEventCreateScrollWheelEvent2, libCG, "CGEventCreateScrollWheelEvent2")
 		regLib(&cgEventPost, libCG, "CGEventPost")
 

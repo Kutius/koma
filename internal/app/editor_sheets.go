@@ -453,7 +453,14 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 	// Anchor the sheet's top edge instead of vertically centering it so switching
 	// between tabs of different natural heights never shifts the header or makes
 	// SlidingAccentLens jump diagonally, while each tab hugs its own content cleanly.
-	topPad := clamp32((viewH-560)*0.45, 28, 120)
+	sheetTargetH := float32(560)
+	minTopPad := float32(28)
+	if isMacOS {
+		sheetTargetH = 610
+		minTopPad = 18
+	}
+	topPad := clamp32((viewH-sheetTargetH)*0.45, minTopPad, 120)
+	maxBodyH := max(float32(220), viewH-topPad-132)
 
 	ui.Overlay(c, func() {
 		scrimAnim := glasswork.AnimColorFade
@@ -493,11 +500,13 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 					})
 				})
 
-				if e.settingsTab == settingsTabShortcuts {
-					e.renderSettingsShortcutsTab(c, tk)
-				} else {
-					e.renderSettingsGeneralTab(c, tk)
-				}
+				ui.Scroll(c.Key("settings-body-scroll")).MaxHeight(maxBodyH).Gap(18).Children(func() {
+					if e.settingsTab == settingsTabShortcuts {
+						e.renderSettingsShortcutsTab(c, tk)
+					} else {
+						e.renderSettingsGeneralTab(c, tk)
+					}
+				})
 
 				if e.settingsErr != "" {
 					ui.Row(c.Key("settings-err")).
@@ -964,7 +973,7 @@ var shortcutRefRightRows = []shortcutRefRow{
 	{"R / O / A / P / H", "矩形 / 椭圆 / 箭头 / 画笔 / 荧光笔"},
 	{"X / B / S / Z / I", "马赛克 / 模糊 / 聚光灯 / 放大镜 / 吸管"},
 	{"T / N / M · [ ]", "文字 / 序号 / 测距 / 调尺寸与倍率"},
-	{primaryModPrefix + "Z / " + redoShortcutLabel + " · H / 滚轮", "撤销重做 · 贴图收起 / 缩放 / 调透明度"},
+	{primaryModPrefix + "Z / " + redoShortLabel + " · H / 滚轮", "撤销重做 · 贴图收起 / 缩放 / 调透明度"},
 }
 
 func (e *EditorState) renderSettingsShortcutsTab(c *ui.Context, tk appleTokens) {

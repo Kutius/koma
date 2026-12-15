@@ -317,6 +317,9 @@ func extractORTDLLs(whlPath, destDir string) error {
 	if runtime.GOOS == "darwin" {
 		foundMain := false
 		for _, zf := range zr.File {
+			if zf.Mode()&os.ModeSymlink != 0 || zf.UncompressedSize64 < 1024 {
+				continue
+			}
 			base := filepath.Base(zf.Name)
 			if !strings.HasPrefix(zf.Name, "onnxruntime/capi/") || !strings.HasSuffix(base, ".dylib") {
 				continue

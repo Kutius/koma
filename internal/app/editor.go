@@ -214,7 +214,7 @@ func (e *EditorState) triggerSmartRedact() {
 	e.tool = canvas.ToolPixelate
 	appRef := e.app
 	if msg, ok := e.startSmartRedact(appRef, e.baseImg, e.baseImg.Bounds(), canvas.ToolPixelate, e.mosaicStyle,
-		int(math.Round(e.blockSize)), &e.annotSession,
+		max(6, int(math.Round(e.blockSize*float64(e.pxScale())))), &e.annotSession,
 		"已智能打码 %d 处敏感信息", "未发现新的敏感信息 · 点击文字可单独打码",
 		func() {
 			if appRef != nil {
@@ -248,6 +248,7 @@ func (e *EditorState) loadOwnedImage(img *image.RGBA, pngBytes []byte, title str
 	}
 	e.cancelTextEdit()
 	e.resetDocumentState(true)
+	e.displayScale = 1
 	e.baseImg = img
 	e.basePNG = pngBytes
 	e.fitPending = true

@@ -257,3 +257,27 @@ func TestDarwinCGImageCropTopLeftOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestDarwinVisionReadingOrderSortTransitive(t *testing.T) {
+	// Deliberately construct an input that forms a cycle under a naive tolerance comparator:
+	// A(x=100,midY=10), B(x=50,midY=15), C(x=10,midY=20) with height=12 (tol=6),
+	// plus a second clearly lower row with two columns.
+	items := []ocrLineItem{
+		{text: "R2-right", rect: image.Rect(160, 48, 220, 62)},
+		{text: "A", rect: image.Rect(100, 4, 140, 16)},
+		{text: "C", rect: image.Rect(10, 14, 40, 26)},
+		{text: "R2-left", rect: image.Rect(10, 50, 80, 64)},
+		{text: "B", rect: image.Rect(50, 9, 90, 21)},
+	}
+	sortOCRLineItems(items)
+	got := make([]string, len(items))
+	for i, it := range items {
+		got[i] = it.text
+	}
+	want := []string{"B", "A", "C", "R2-left", "R2-right"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("sortOCRLineItems order = %v, want %v", got, want)
+		}
+	}
+}

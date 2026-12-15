@@ -16,6 +16,7 @@ const (
 	primaryModAcc     = "Ctrl"
 	primaryModPrefix  = "Ctrl+"
 	redoShortcutLabel = "Ctrl+Y"
+	redoShortLabel    = "Y"
 	altModLabel       = "Alt"
 	shortcutsHelpKey  = "F1"
 	deleteKeyLabel    = "Delete"

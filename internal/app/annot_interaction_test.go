@@ -456,4 +456,16 @@ func TestOverlayRetina2xTextAnnotationSizeParity(t *testing.T) {
 		t.Fatalf("expected ] to step logical=26 / physical=52, got logical=%.1f physical=%.1f",
 			pane.fontSize, pane.annotations[0].FontSize)
 	}
+
+	// Opening the Retina 2x capture in Studio must preserve displayScale=2.0 so
+	// overlay annotations and subsequent Studio edits stay 1:1 in physical size.
+	a.OpenImageInEditorWithAnnotationsScale(makeTwoToneTestImage(800, 600), pane.annotations, "截图编辑", pane.pxScale())
+	if math.Abs(float64(a.editor.pxScale()-2.0)) > 0.01 {
+		t.Fatalf("expected Studio displayScale=2.0 after Retina overlay transfer, got %.2f", a.editor.pxScale())
+	}
+	a.editor.fontSize = 14
+	a.editor.syncPropsFromAnnotation(a.editor.annotations[0])
+	if math.Abs(a.editor.fontSize-26) > 0.01 {
+		t.Fatalf("Studio syncPropsFromAnnotation should restore logical fontSize=26, got %.1f", a.editor.fontSize)
+	}
 }

@@ -74,12 +74,6 @@ func RecognizeText(img *image.RGBA) (OCRResult, error) {
 	}
 	defer cgImageRelease(cgImg)
 
-	type ocrLineItem struct {
-		text  string
-		rect  image.Rectangle
-		words []OCRWord
-	}
-
 	var (
 		items  []ocrLineItem
 		runErr error
@@ -167,16 +161,9 @@ func RecognizeText(img *image.RGBA) (OCRResult, error) {
 		return OCRResult{}, nil
 	}
 
-	// Sort observations into natural reading order (top-to-bottom, then left-to-right on same line).
-	slices.SortFunc(items, func(a, b ocrLineItem) int {
-		aMidY := (a.rect.Min.Y + a.rect.Max.Y) / 2
-		bMidY := (b.rect.Min.Y + b.rect.Max.Y) / 2
-		tol := max(6, min(a.rect.Dy(), b.rect.Dy())/2)
-		if absInt(aMidY-bMidY) <= tol {
-			return cmp.Compare(a.rect.Min.X, b.rect.Min.X)
-		}
-		return cmp.Compare(aMidY, bMidY)
-	})
+	// Sort observations into natural reading order using strictly transitive comparators:
+	// first sort by vertical center, cluster into visual rows, then sort each row left-to-right.
+	sortOCRLineItems(items)
 
 	lines := make([]string, 0, len(items))
 	words := make([]OCRWord, 0, len(items)*4)
@@ -189,6 +176,58 @@ func RecognizeText(img *image.RGBA) (OCRResult, error) {
 		Lines: lines,
 		Words: words,
 	}, nil
+}
+
+type ocrLineItem struct {
+	text  string
+	rect  image.Rectangle
+	words []OCRWord
+}
+
+func sortOCRLineItems(items []ocrLineItem) {
+	if len(items) < 2 {
+		return
+	}
+	midY := func(r image.Rectangle) int { return (r.Min.Y + r.Max.Y) / 2 }
+	slices.SortFunc(items, func(a, b ocrLineItem) int {
+		if c := cmp.Compare(midY(a.rect), midY(b.rect)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.rect.Min.X, b.rect.Min.X); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.rect.Min.Y, b.rect.Min.Y)
+	})
+
+	rowStart := 0
+	rowRefY := midY(items[0].rect)
+	rowMinH := items[0].rect.Dy()
+	flushRow := func(end int) {
+		if end-rowStart > 1 {
+			slices.SortFunc(items[rowStart:end], func(a, b ocrLineItem) int {
+				if c := cmp.Compare(a.rect.Min.X, b.rect.Min.X); c != 0 {
+					return c
+				}
+				return cmp.Compare(a.rect.Min.Y, b.rect.Min.Y)
+			})
+		}
+	}
+	for i := 1; i < len(items); i++ {
+		y := midY(items[i].rect)
+		h := items[i].rect.Dy()
+		tol := max(6, min(rowMinH, h)/2)
+		if absInt(y-rowRefY) <= tol {
+			if h < rowMinH {
+				rowMinH = h
+			}
+			continue
+		}
+		flushRow(i)
+		rowStart = i
+		rowRefY = y
+		rowMinH = h
+	}
+	flushRow(len(items))
 }
 
 func visionRectToPixels(r cgRect, imgW, imgH int) image.Rectangle {
