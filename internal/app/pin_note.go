@@ -344,13 +344,7 @@ func (p *PinWindow) renderColorPinView(c *ui.Context, hovered bool) {
 			}
 		case ui.InputScroll:
 			if ev.Mods&ui.Alt != 0 || hasPrimaryMod(ev.Mods) {
-				if ev.Precise {
-					p.applyOpacityDelta(-float64(ev.DY) * 0.0025)
-				} else if ev.DY < 0 {
-					p.applyOpacityDelta(0.08)
-				} else if ev.DY > 0 {
-					p.applyOpacityDelta(-0.08)
-				}
+				p.applyOpacityWheel(ev)
 				return true
 			}
 		}
@@ -435,35 +429,14 @@ func (p *PinWindow) renderTextPinView(c *ui.Context, hovered bool) {
 			}
 		case ui.InputScroll:
 			if ev.Mods&ui.Alt != 0 {
-				if ev.Precise {
-					p.applyOpacityDelta(-float64(ev.DY) * 0.0025)
-				} else if ev.DY < 0 {
-					p.applyOpacityDelta(0.08)
-				} else if ev.DY > 0 {
-					p.applyOpacityDelta(-0.08)
-				}
+				p.applyOpacityWheel(ev)
 				return true
 			}
 			if hasPrimaryMod(ev.Mods) {
-				if ev.Precise {
-					if (p.fontWheelAccum > 0 && ev.DY < 0) || (p.fontWheelAccum < 0 && ev.DY > 0) {
-						p.fontWheelAccum = 0
-					}
-					p.fontWheelAccum += ev.DY
-					const stepThreshold float32 = 28
-					if p.fontWheelAccum <= -stepThreshold {
-						p.fontWheelAccum = 0
+				if step := stepScrollWheel(&p.fontWheelAccum, ev, 28); step != 0 {
+					if step < 0 {
 						p.noteFontSize = min(float32(28), fs+1.5)
-						p.flashHUD(fmt.Sprintf("字号 %.0f px", p.noteFontSize))
-					} else if p.fontWheelAccum >= stepThreshold {
-						p.fontWheelAccum = 0
-						p.noteFontSize = max(float32(10), fs-1.5)
-						p.flashHUD(fmt.Sprintf("字号 %.0f px", p.noteFontSize))
-					}
-				} else {
-					if ev.DY < 0 {
-						p.noteFontSize = min(float32(28), fs+1.5)
-					} else if ev.DY > 0 {
+					} else {
 						p.noteFontSize = max(float32(10), fs-1.5)
 					}
 					p.flashHUD(fmt.Sprintf("字号 %.0f px", p.noteFontSize))

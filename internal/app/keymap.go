@@ -448,6 +448,26 @@ func (a *App) ResetDefaultHotkeys() error {
 	return nil
 }
 
+var macKeySymbols = map[string]string{
+	"Ctrl":      "⌃",
+	"Alt":       "⌥",
+	"Shift":     "⇧",
+	"Super":     "⌘",
+	"Enter":     "↩",
+	"Backspace": "⌫",
+	"Delete":    "⌦",
+	"Escape":    "⎋",
+	"Up":        "↑",
+	"Down":      "↓",
+	"Left":      "←",
+	"Right":     "→",
+	"NumDec":    "Num.",
+	"NumAdd":    "Num+",
+	"NumSub":    "Num-",
+	"NumMult":   "Num*",
+	"NumDiv":    "Num/",
+}
+
 // FormatHotkeyDisplay formats a canonical accelerator (e.g. "Ctrl+Shift+A" or "Ctrl+Super+A") for UI display.
 func FormatHotkeyDisplay(acc string) string {
 	acc = strings.TrimSpace(acc)
@@ -458,42 +478,9 @@ func FormatHotkeyDisplay(acc string) string {
 	if isMacOS {
 		var sb strings.Builder
 		for _, p := range parts {
-			switch p {
-			case "Ctrl":
-				sb.WriteString("⌃")
-			case "Alt":
-				sb.WriteString("⌥")
-			case "Shift":
-				sb.WriteString("⇧")
-			case "Super":
-				sb.WriteString("⌘")
-			case "Enter":
-				sb.WriteString("↩")
-			case "Backspace":
-				sb.WriteString("⌫")
-			case "Delete":
-				sb.WriteString("⌦")
-			case "Escape":
-				sb.WriteString("⎋")
-			case "Up":
-				sb.WriteString("↑")
-			case "Down":
-				sb.WriteString("↓")
-			case "Left":
-				sb.WriteString("←")
-			case "Right":
-				sb.WriteString("→")
-			case "NumDec":
-				sb.WriteString("Num.")
-			case "NumAdd":
-				sb.WriteString("Num+")
-			case "NumSub":
-				sb.WriteString("Num-")
-			case "NumMult":
-				sb.WriteString("Num*")
-			case "NumDiv":
-				sb.WriteString("Num/")
-			default:
+			if sym, ok := macKeySymbols[p]; ok {
+				sb.WriteString(sym)
+			} else {
 				sb.WriteString(p)
 			}
 		}

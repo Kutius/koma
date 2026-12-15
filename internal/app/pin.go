@@ -695,6 +695,43 @@ func (p *PinWindow) applyZoom(factor float64) {
 	p.flashHUD(fmt.Sprintf("%d%%", int(math.Round(p.scale*100))))
 }
 
+// stepScrollWheel normalizes both discrete mouse wheels and high-resolution
+// trackpad deltas into a single step (-1 scroll up, +1 scroll down, 0 none).
+func stepScrollWheel(accum *float32, ev ui.InputEvent, threshold float32) int {
+	if !ev.Precise {
+		if ev.DY < 0 {
+			return -1
+		}
+		if ev.DY > 0 {
+			return 1
+		}
+		return 0
+	}
+	if (*accum > 0 && ev.DY < 0) || (*accum < 0 && ev.DY > 0) {
+		*accum = 0
+	}
+	*accum += ev.DY
+	if *accum <= -threshold {
+		*accum = 0
+		return -1
+	}
+	if *accum >= threshold {
+		*accum = 0
+		return 1
+	}
+	return 0
+}
+
+func (p *PinWindow) applyOpacityWheel(ev ui.InputEvent) {
+	if ev.Precise {
+		p.applyOpacityDelta(-float64(ev.DY) * 0.0025)
+	} else if ev.DY < 0 {
+		p.applyOpacityDelta(0.08)
+	} else if ev.DY > 0 {
+		p.applyOpacityDelta(-0.08)
+	}
+}
+
 func (p *PinWindow) applyOpacityDelta(delta float64) {
 	p.opacity = math.Max(0.2, math.Min(1.0, p.opacity+delta))
 	if p.win != nil {
@@ -836,26 +873,12 @@ func (p *PinWindow) view(c *ui.Context) {
 				}
 				return false
 			case ui.InputScroll:
-				if ev.Mods&ui.Alt != 0 {
-					if ev.Precise {
-						p.applyOpacityDelta(-float64(ev.DY) * 0.0025)
-					} else if ev.DY < 0 {
-						p.applyOpacityDelta(0.08)
-					} else if ev.DY > 0 {
-						p.applyOpacityDelta(-0.08)
-					}
+				if ev.Mods&ui.Alt != 0 || (hasPrimaryMod(ev.Mods) && !p.tallScroll) {
+					p.applyOpacityWheel(ev)
 				} else if p.tallScroll && !hasPrimaryMod(ev.Mods) {
 					contentH := p.viewW * float32(p.imgAspect)
 					maxScroll := max(float32(0), contentH-p.viewH)
 					p.scrollY = clamp32(p.scrollY+ev.DY, 0, maxScroll)
-				} else if hasPrimaryMod(ev.Mods) && !p.tallScroll {
-					if ev.Precise {
-						p.applyOpacityDelta(-float64(ev.DY) * 0.0025)
-					} else if ev.DY < 0 {
-						p.applyOpacityDelta(0.08)
-					} else if ev.DY > 0 {
-						p.applyOpacityDelta(-0.08)
-					}
 				} else {
 					if ev.Precise {
 						p.applyZoom(math.Exp(-float64(ev.DY) * 0.006))

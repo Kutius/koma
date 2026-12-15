@@ -518,22 +518,9 @@ func (p *overlayPane) handleOverlaySurfaceInput(ev ui.InputEvent, viewW, viewH f
 	switch ev.Kind {
 	case ui.InputScroll:
 		if !p.hasSelection && !otherHasSelection && p.dragMode == dragNone && p.isSnapEnabled() {
-			if ev.Precise {
-				if (p.snapWheelAccum > 0 && ev.DY < 0) || (p.snapWheelAccum < 0 && ev.DY > 0) {
-					p.snapWheelAccum = 0
-				}
-				p.snapWheelAccum += ev.DY
-				const stepThreshold float32 = 28
-				if p.snapWheelAccum <= -stepThreshold {
-					p.snapWheelAccum = 0
-					p.stepSnapHierarchy(1, false, viewW, viewH)
-				} else if p.snapWheelAccum >= stepThreshold {
-					p.snapWheelAccum = 0
-					p.stepSnapHierarchy(-1, false, viewW, viewH)
-				}
-			} else if ev.DY < 0 {
+			if step := stepScrollWheel(&p.snapWheelAccum, ev, 28); step < 0 {
 				p.stepSnapHierarchy(1, false, viewW, viewH)
-			} else if ev.DY > 0 {
+			} else if step > 0 {
 				p.stepSnapHierarchy(-1, false, viewW, viewH)
 			}
 			return true

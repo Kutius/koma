@@ -32,12 +32,12 @@ func detectMacOSMajorVersion() int {
 			if cls == 0 {
 				return
 			}
-			pi := cls.Send(objc.RegisterName("processInfo"))
+			pi := cls.Send(sel("processInfo"))
 			if pi == 0 {
 				return
 			}
 			// Parse major version from operatingSystemVersionString (e.g. "Version 15.2 ..." or "Version 26.0 ...").
-			verStr := goStringFromNS(pi.Send(objc.RegisterName("operatingSystemVersionString")))
+			verStr := goStringFromNS(pi.Send(sel("operatingSystemVersionString")))
 			for _, field := range strings.Fields(verStr) {
 				if len(field) > 0 && field[0] >= '0' && field[0] <= '9' {
 					major := 0

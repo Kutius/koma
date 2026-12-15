@@ -83,12 +83,15 @@ func macTrafficLightPosition() *mygo.Point {
 	return &mygo.Point{X: 16, Y: 24}
 }
 
-// configureOverlayWindow turns a macOS capture overlay into a true borderless
-// non-activating panel at NSScreenSaverWindowLevel and re-applies its full display
-// bounds. Stripping NSWindowStyleMaskTitled prevents AppKit's constrainFrameRect:toScreen:
-// from pushing the overlay down below the Menu Bar (which otherwise causes a duplicate
-// Menu Bar at the top and clips the bottom of the Dock).
-func configureOverlayWindow(w *mygo.Window, bounds mygo.Rectangle) {
+type macPanelOpts struct {
+	level              uintptr
+	collectionBehavior uintptr
+	borderless         bool // strips NSWindowStyleMaskTitled & zoom animation so AppKit never clamps below Menu Bar
+	noShadow           bool
+	bounds             mygo.Rectangle
+}
+
+func configureMacPanel(w *mygo.Window, opts macPanelOpts) {
 	if w == nil || !mygo.App.IsReady() {
 		return
 	}
@@ -98,54 +101,53 @@ func configureOverlayWindow(w *mygo.Window, bounds mygo.Rectangle) {
 			return
 		}
 		win := objc.ID(h)
-		win.Send(objc.RegisterName("setStyleMask:"), uintptr(nsStyleMaskNonactivatingPanel))
-		win.Send(objc.RegisterName("setAnimationBehavior:"), uintptr(nsWindowAnimationBehaviorNone))
-		win.Send(objc.RegisterName("setLevel:"), uintptr(nsScreenSaverWindowLevel))
-		win.Send(objc.RegisterName("setCollectionBehavior:"),
-			uintptr(nsCollectionCanJoinAllSpaces|nsCollectionStationary|nsCollectionIgnoresCycle|nsCollectionFullScreenAuxiliary))
+		if opts.borderless {
+			win.Send(objc.RegisterName("setStyleMask:"), uintptr(nsStyleMaskNonactivatingPanel))
+			win.Send(objc.RegisterName("setAnimationBehavior:"), uintptr(nsWindowAnimationBehaviorNone))
+		}
+		win.Send(objc.RegisterName("setLevel:"), opts.level)
+		win.Send(objc.RegisterName("setCollectionBehavior:"), opts.collectionBehavior)
 		win.Send(objc.RegisterName("setHidesOnDeactivate:"), uintptr(0))
-		win.Send(objc.RegisterName("setHasShadow:"), uintptr(0))
-		if bounds.Width > 0 && bounds.Height > 0 {
-			w.SetBounds(bounds)
+		if opts.noShadow {
+			win.Send(objc.RegisterName("setHasShadow:"), uintptr(0))
+		}
+		if opts.borderless && opts.bounds.Width > 0 && opts.bounds.Height > 0 {
+			w.SetBounds(opts.bounds)
 		}
 	})
 }
 
+// configureOverlayWindow turns a macOS capture overlay into a true borderless
+// non-activating panel at NSScreenSaverWindowLevel and re-applies its full display
+// bounds so AppKit never clamps it below the Menu Bar.
+func configureOverlayWindow(w *mygo.Window, bounds mygo.Rectangle) {
+	configureMacPanel(w, macPanelOpts{
+		level:              nsScreenSaverWindowLevel,
+		collectionBehavior: nsCollectionCanJoinAllSpaces | nsCollectionStationary | nsCollectionIgnoresCycle | nsCollectionFullScreenAuxiliary,
+		borderless:         true,
+		noShadow:           true,
+		bounds:             bounds,
+	})
+}
+
 // configureFloatingWindow elevates macOS Panel windows above the Menu Bar when requested
-// (used by Scroll Capture chrome and floating HUDs). Regular floating Panels already inherit
-// non-activating NSPanel, all-Spaces, and full-screen auxiliary behavior from WindowOptions.Panel.
+// (used by Scroll Capture chrome and floating HUDs).
 func configureFloatingWindow(w *mygo.Window, aboveMenuBar bool) {
 	configureFloatingWindowBounds(w, aboveMenuBar, mygo.Rectangle{})
 }
 
-// configureFloatingWindowBounds is like configureFloatingWindow, and when bounds are
-// provided for an above-Menu-Bar panel, strips NSWindowStyleMaskTitled and restores the
-// exact screen bounds so Scroll Capture frames near the top edge are never shifted down.
+// configureFloatingWindowBounds is like configureFloatingWindow and restores exact
+// screen bounds for above-Menu-Bar panels so top-edge frames are never shifted down.
 func configureFloatingWindowBounds(w *mygo.Window, aboveMenuBar bool, bounds mygo.Rectangle) {
-	if w == nil || !mygo.App.IsReady() {
-		return
-	}
 	level := uintptr(nsFloatingWindowLevel)
 	if aboveMenuBar {
-		level = uintptr(nsStatusWindowLevel)
+		level = nsStatusWindowLevel
 	}
-	mygo.RunOnMain(func() {
-		h := w.NativeHandle()
-		if h == 0 {
-			return
-		}
-		win := objc.ID(h)
-		if aboveMenuBar {
-			win.Send(objc.RegisterName("setStyleMask:"), uintptr(nsStyleMaskNonactivatingPanel))
-			win.Send(objc.RegisterName("setAnimationBehavior:"), uintptr(nsWindowAnimationBehaviorNone))
-		}
-		win.Send(objc.RegisterName("setLevel:"), level)
-		win.Send(objc.RegisterName("setCollectionBehavior:"),
-			uintptr(nsCollectionCanJoinAllSpaces|nsCollectionFullScreenAuxiliary|nsCollectionIgnoresCycle))
-		win.Send(objc.RegisterName("setHidesOnDeactivate:"), uintptr(0))
-		if aboveMenuBar && bounds.Width > 0 && bounds.Height > 0 {
-			w.SetBounds(bounds)
-		}
+	configureMacPanel(w, macPanelOpts{
+		level:              level,
+		collectionBehavior: nsCollectionCanJoinAllSpaces | nsCollectionFullScreenAuxiliary | nsCollectionIgnoresCycle,
+		borderless:         aboveMenuBar,
+		bounds:             bounds,
 	})
 }
 

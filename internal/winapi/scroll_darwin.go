@@ -158,12 +158,12 @@ func ActivateWindowAt(screenPxX, screenPxY int) bool {
 		if cls == 0 {
 			return
 		}
-		app := cls.Send(objc.RegisterName("runningApplicationWithProcessIdentifier:"), uintptr(pid))
+		app := cls.Send(sel("runningApplicationWithProcessIdentifier:"), uintptr(pid))
 		if app == 0 {
 			return
 		}
 		// NSApplicationActivateIgnoringOtherApps = 1 << 1
-		activated = app.Send(objc.RegisterName("activateWithOptions:"), uintptr(2)) != 0
+		activated = app.Send(sel("activateWithOptions:"), uintptr(2)) != 0
 	})
 	return activated
 }

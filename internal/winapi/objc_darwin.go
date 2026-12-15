@@ -67,7 +67,6 @@ var (
 	// Typed objc_msgSend wrappers for floating-point / struct / out-pointer arguments & returns.
 	objcMsgRect            func(obj objc.ID, sel objc.SEL) cgRect
 	objcMsgFloat64         func(obj objc.ID, sel objc.SEL) float64
-	objcMsgSetRect         func(obj objc.ID, sel objc.SEL, r cgRect)
 	objcMsgRangeErrID      func(obj objc.ID, sel objc.SEL, rng nsRange, errPtr *objc.ID) objc.ID
 	objcMsgPerformRequests func(obj objc.ID, sel objc.SEL, reqs objc.ID, errPtr *objc.ID) bool
 
@@ -99,7 +98,6 @@ var (
 	cgDisplayModeGetPixelWidth   func(mode uintptr) uintptr
 	cgDisplayModeGetPixelHeight  func(mode uintptr) uintptr
 	cgDisplayModeGetWidth        func(mode uintptr) uintptr
-	cgDisplayModeGetHeight       func(mode uintptr) uintptr
 	cgDisplayModeRelease         func(mode uintptr)
 	cgDisplayCreateImage         func(display uint32) uintptr
 	cgDisplayCreateImageForRect  func(display uint32, rect cgRect) uintptr
@@ -166,7 +164,6 @@ func initDarwinLibs() {
 				}
 				purego.RegisterFunc(&objcMsgRect, stret)
 				purego.RegisterFunc(&objcMsgFloat64, msgSend)
-				purego.RegisterFunc(&objcMsgSetRect, msgSend)
 				purego.RegisterFunc(&objcMsgRangeErrID, msgSend)
 				purego.RegisterFunc(&objcMsgPerformRequests, msgSend)
 			}
@@ -216,7 +213,6 @@ func initDarwinLibs() {
 		regLib(&cgDisplayModeGetPixelWidth, libCG, "CGDisplayModeGetPixelWidth")
 		regLib(&cgDisplayModeGetPixelHeight, libCG, "CGDisplayModeGetPixelHeight")
 		regLib(&cgDisplayModeGetWidth, libCG, "CGDisplayModeGetWidth")
-		regLib(&cgDisplayModeGetHeight, libCG, "CGDisplayModeGetHeight")
 		regLib(&cgDisplayModeRelease, libCG, "CGDisplayModeRelease")
 		regLib(&cgDisplayCreateImage, libCG, "CGDisplayCreateImage")
 		regLib(&cgDisplayCreateImageForRect, libCG, "CGDisplayCreateImageForRect")
