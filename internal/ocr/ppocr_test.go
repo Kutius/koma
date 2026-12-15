@@ -157,7 +157,7 @@ func TestInstalledAndUninstallLifecycle(t *testing.T) {
 		t.Fatalf("empty dir should not report Installed")
 	}
 	stub := make([]byte, 2048)
-	for _, name := range []string{detModelFile, recModelFile, ortDLLFile, ortProvFile} {
+	for _, name := range append([]string{detModelFile, recModelFile}, ortExtraFiles()...) {
 		if err := os.WriteFile(filepath.Join(dir, name), stub, 0o644); err != nil {
 			t.Fatalf("write stub %s: %v", name, err)
 		}
@@ -182,8 +182,8 @@ func TestLivePPOCRv6DownloadAndRecognize(t *testing.T) {
 	if os.Getenv("KOMA_TEST_LIVE_PPOCR") != "1" {
 		t.Skip("set KOMA_TEST_LIVE_PPOCR=1 to run live PP-OCRv6 download and inference test")
 	}
-	if runtime.GOOS != "windows" {
-		t.Skip("PP-OCRv6 Windows DLL test only runs on Windows")
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("PP-OCRv6 native runtime test only runs on Windows or macOS")
 	}
 
 	dir := os.Getenv("KOMA_TEST_OCR_DIR")

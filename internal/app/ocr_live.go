@@ -649,7 +649,7 @@ func (s *liveTextState) PointerDown(px, py float32, clicks int, mods ui.Modifier
 				Start: liveTextPos{Line: li, Rune: 0},
 				End:   liveTextPos{Line: li, Rune: len(ln.Runes)},
 			}
-			if mods&ui.Ctrl != 0 {
+			if hasPrimaryMod(mods) {
 				s.toggleRange(rg)
 			} else {
 				s.Ranges = []liveTextRange{rg}
@@ -728,7 +728,7 @@ func (s *liveTextState) PointerUp(px, py float32, mods ui.Modifiers, canceled bo
 	}
 	if moved {
 		if hasDrag && cmpLivePos(dragRng.Start, dragRng.End) < 0 {
-			if mods&ui.Ctrl != 0 {
+			if hasPrimaryMod(mods) {
 				s.mergeAddRange(dragRng)
 			} else {
 				s.Ranges = []liveTextRange{dragRng}
@@ -741,7 +741,7 @@ func (s *liveTextState) PointerUp(px, py float32, mods ui.Modifiers, canceled bo
 
 	li, sp, ok := s.hitWordAt(px, py)
 	if !ok {
-		if mods&ui.Ctrl == 0 {
+		if !hasPrimaryMod(mods) {
 			s.ClearSelection()
 		}
 		return true
@@ -752,7 +752,7 @@ func (s *liveTextState) PointerUp(px, py float32, mods ui.Modifiers, canceled bo
 	}
 	s.Anchor = rg.Start
 	s.HasAnchor = true
-	if mods&ui.Ctrl != 0 {
+	if hasPrimaryMod(mods) {
 		s.toggleRange(rg)
 	} else {
 		s.Ranges = []liveTextRange{rg}
@@ -1308,7 +1308,7 @@ func renderLiveOCRSubControls(
 	// appear on screen at once. When nothing is selected, the bottom bar provides
 	// the primary "复制全部" action.
 	if !hasSel && cb.OnCopy != nil && live.HasText() {
-		if glassCTABtn(c, cb.KeyPrefix+"-copy", "复制全部", "复制全部", "复制全部 (Ctrl+C)", icons.Copy.Idle, 26, 14, 11.5, 11, 9, 5, 0, inks, false) {
+		if glassCTABtn(c, cb.KeyPrefix+"-copy", "复制全部", "复制全部", primaryShortcutTip("复制全部", "C"), icons.Copy.Idle, 26, 14, 11.5, 11, 9, 5, 0, inks, false) {
 			cb.OnCopy()
 		}
 	}
@@ -1398,7 +1398,7 @@ func renderLiveOCRQuickCopyPill(
 			ui.Box(c.Key(key+"-swatch")).Size(12, 12).Radius(4).Margin(0, 0, 0, 4).
 				Background(swatchCol).Border(1, inks.Hairline).Shrink(0)
 		}
-		copyTip := "复制 (Ctrl+C)"
+		copyTip := primaryShortcutTip("复制", "C")
 		if preview := strings.ReplaceAll(strings.TrimSpace(selectedText), "\n", " "); preview != "" {
 			if rs := []rune(preview); len(rs) > 24 {
 				preview = string(rs[:23]) + "…"

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -114,7 +115,11 @@ func (a *App) StartScrollCapture(params ScrollCaptureParams) {
 		var err error
 		first, err = winapi.CaptureRectAuto(params.PhysRect)
 		if err != nil || first == nil {
-			a.NotifyToast("无法启动长截图")
+			if errors.Is(err, winapi.ErrScreenCapturePermissionDenied) {
+				a.handleScreenCapturePermissionDenied()
+			} else {
+				a.NotifyToast("无法启动长截图")
+			}
 			return
 		}
 	}
@@ -141,15 +146,22 @@ func (a *App) StartScrollCapture(params ScrollCaptureParams) {
 	fy1 := clamp32(s.selDip.Y+s.selDip.H+framePad, fy0+4, dispH)
 	s.frameWinOffX, s.frameWinOffY = fx0, fy0
 
+	fwRect := mygo.Rectangle{
+		X:      disp.X + int(math.Floor(float64(fx0))),
+		Y:      disp.Y + int(math.Floor(float64(fy0))),
+		Width:  max(32, int(math.Ceil(float64(fx1-fx0)))),
+		Height: max(32, int(math.Ceil(float64(fy1-fy0)))),
+	}
 	fw := mygo.NewWindow(mygo.WindowOptions{
 		Title:             "Koma 长截图框",
-		X:                 disp.X + int(math.Floor(float64(fx0))),
-		Y:                 disp.Y + int(math.Floor(float64(fy0))),
-		Width:             max(32, int(math.Ceil(float64(fx1-fx0)))),
-		Height:            max(32, int(math.Ceil(float64(fy1-fy0)))),
+		X:                 fwRect.X,
+		Y:                 fwRect.Y,
+		Width:             fwRect.Width,
+		Height:            fwRect.Height,
 		Frameless:         true,
 		Transparent:       true,
 		AlwaysOnTop:       true,
+		Panel:             isMacOS,
 		SkipTaskbar:       true,
 		DisableShadow:     true,
 		DisableResize:     true,
@@ -159,6 +171,7 @@ func (a *App) StartScrollCapture(params ScrollCaptureParams) {
 		Content:           ui.View(s.frameView),
 	})
 	fw.SetContentProtection(true)
+	configureFloatingWindowBounds(fw, true, fwRect)
 	fw.OnClosed(func() { s.close() })
 	s.frameWin = fw
 
@@ -176,15 +189,22 @@ func (a *App) StartScrollCapture(params ScrollCaptureParams) {
 		}
 		s.prevWinOffX, s.prevWinOffY = px0, py0
 
+		pwRect := mygo.Rectangle{
+			X:      disp.X + int(math.Floor(float64(px0))),
+			Y:      disp.Y + int(math.Floor(float64(py0))),
+			Width:  max(80, int(math.Ceil(float64(px1-px0)))),
+			Height: max(80, int(math.Ceil(float64(py1-py0)))),
+		}
 		pw := mygo.NewWindow(mygo.WindowOptions{
 			Title:         "Koma 长截图预览",
-			X:             disp.X + int(math.Floor(float64(px0))),
-			Y:             disp.Y + int(math.Floor(float64(py0))),
-			Width:         max(80, int(math.Ceil(float64(px1-px0)))),
-			Height:        max(80, int(math.Ceil(float64(py1-py0)))),
+			X:             pwRect.X,
+			Y:             pwRect.Y,
+			Width:         pwRect.Width,
+			Height:        pwRect.Height,
 			Frameless:     true,
 			Transparent:   true,
 			AlwaysOnTop:   true,
+			Panel:         isMacOS,
 			SkipTaskbar:   true,
 			DisableShadow: true,
 			DisableResize: true,
@@ -193,6 +213,7 @@ func (a *App) StartScrollCapture(params ScrollCaptureParams) {
 			Content:       ui.View(s.previewView),
 		})
 		pw.SetContentProtection(true)
+		configureFloatingWindowBounds(pw, true, pwRect)
 		pw.OnClosed(func() { s.close() })
 		s.previewWin = pw
 	}
@@ -203,15 +224,22 @@ func (a *App) StartScrollCapture(params ScrollCaptureParams) {
 	barWinR := computeScrollBarWindowRect(s.selDip, s.barCardR, dispW, dispH)
 	s.barWinOffX, s.barWinOffY = barWinR.X, barWinR.Y
 
+	bwRect := mygo.Rectangle{
+		X:      disp.X + int(barWinR.X),
+		Y:      disp.Y + int(barWinR.Y),
+		Width:  int(barWinR.W),
+		Height: int(barWinR.H),
+	}
 	bw := mygo.NewWindow(mygo.WindowOptions{
 		Title:         "Koma 长截图工具栏",
-		X:             disp.X + int(barWinR.X),
-		Y:             disp.Y + int(barWinR.Y),
-		Width:         int(barWinR.W),
-		Height:        int(barWinR.H),
+		X:             bwRect.X,
+		Y:             bwRect.Y,
+		Width:         bwRect.Width,
+		Height:        bwRect.Height,
 		Frameless:     true,
 		Transparent:   true,
 		AlwaysOnTop:   true,
+		Panel:         isMacOS,
 		SkipTaskbar:   true,
 		DisableShadow: true,
 		DisableResize: true,
@@ -220,6 +248,7 @@ func (a *App) StartScrollCapture(params ScrollCaptureParams) {
 		Content:       ui.View(s.barView),
 	})
 	bw.SetContentProtection(true)
+	configureFloatingWindowBounds(bw, true, bwRect)
 	bw.OnClosed(func() { s.close() })
 	s.barWin = bw
 
@@ -350,8 +379,12 @@ func (s *scrollSession) finishCopy() {
 }
 
 func (s *scrollSession) finishEdit() {
+	scale := float32(s.display.ScaleFactor)
+	if scale <= 0 {
+		scale = 1
+	}
 	s.finishAsync(func(app *App, img *image.RGBA) {
-		app.OpenImageInEditor(img, "长截图")
+		app.OpenImageInEditorWithAnnotationsScale(img, nil, "长截图", scale)
 	})
 }
 
@@ -388,7 +421,22 @@ func (s *scrollSession) toggleAutoScroll() {
 		s.uiMu.Unlock()
 		return
 	}
-	s.autoScroll = !s.autoScroll
+	wantOn := !s.autoScroll
+	s.uiMu.Unlock()
+
+	if wantOn && isMacOS && mygo.App.IsReady() && !winapi.HasAccessibilityPermission() {
+		if s.app != nil {
+			s.app.NotifyToast("自动滚动需要「辅助功能」权限，请在设置中授权，或直接手动滚轮长截图")
+		}
+		return
+	}
+
+	s.uiMu.Lock()
+	if s.closed {
+		s.uiMu.Unlock()
+		return
+	}
+	s.autoScroll = wantOn
 	turningOn := s.autoScroll
 	if turningOn {
 		s.state = scrollStateAuto
@@ -524,9 +572,15 @@ func (s *scrollSession) forwardWheel(dy float32, precise bool) {
 func (s *scrollSession) captureLoop() {
 	grabber, err := winapi.NewScreenGrabber(s.physRect)
 	if err != nil {
+		if s.app != nil {
+			s.app.LogEvent("scroll", "NewScreenGrabber failed rect=%v err=%v", s.physRect, err)
+		}
 		return
 	}
 	defer grabber.Close()
+	if s.app != nil {
+		s.app.LogEvent("scroll", "loop started physRect=%v stitched=%dx%d", s.physRect, s.stitchedW, s.stitchedH)
+	}
 
 	s.uiMu.Lock()
 	s.loopRunning = true
@@ -555,10 +609,14 @@ func (s *scrollSession) captureLoop() {
 		lastAutoTick  time.Time
 		autoNoMove    int
 		postMsgWorked bool
-		useSendInput  bool
-		sentCursorX   int
-		sentCursorY   int
-		hadSentCursor bool
+		// On macOS, CGEventPost delivers wheel events to the window under the
+		// cursor, so always warp to the target region center to avoid hitting barWin.
+		useSendInput   = isMacOS
+		sentCursorX    int
+		sentCursorY    int
+		hadSentCursor  bool
+		loggedGrabErr  bool
+		loggedSizeDiff bool
 	)
 
 	swapPreviewLocked := func(scaledH int) {
@@ -659,6 +717,10 @@ func (s *scrollSession) captureLoop() {
 			// Capture desktop rect into reusable buffer (no lock held).
 			frameBuf, err = grabber.GrabInto(frameBuf)
 			if err != nil {
+				if !loggedGrabErr && s.app != nil {
+					loggedGrabErr = true
+					s.app.LogEvent("scroll", "GrabInto failed rect=%v err=%v", s.physRect, err)
+				}
 				continue
 			}
 
@@ -667,6 +729,11 @@ func (s *scrollSession) captureLoop() {
 			if s.stitcher == nil {
 				s.stitchMu.Unlock()
 				return
+			}
+			if !loggedSizeDiff && s.app != nil && (frameBuf.Bounds().Dx() != s.stitcher.Width() || frameBuf.Bounds().Dy() != s.physRect.Dy()) {
+				loggedSizeDiff = true
+				s.app.LogEvent("scroll", "frame size mismatch got=%dx%d stitcherW=%d phys=%dx%d",
+					frameBuf.Bounds().Dx(), frameBuf.Bounds().Dy(), s.stitcher.Width(), s.physRect.Dx(), s.physRect.Dy())
 			}
 			res := s.stitcher.Feed(frameBuf)
 			stW := s.stitcher.Width()
@@ -1239,4 +1306,3 @@ func scrollStatusInfo(st scrollStateKind) (label string, dot ui.Color) {
 		return "向下滚动页面", ui.Hex("#5B95FF")
 	}
 }
-

@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -378,10 +379,10 @@ func TestHotkeyOCRPersistenceMigrationAndUI(t *testing.T) {
 		t.Fatalf("reset HotkeyOCR = %q, want %q", got, DefaultHotkeyOCR)
 	}
 
-	// 2. Legacy settings.json migration: if user already bound Ctrl+Shift+O to another action,
+	// 2. Legacy settings.json migration: if user already bound DefaultHotkeyOCR to another action,
 	// missing hotkey_ocr must NOT collide with their existing shortcut.
 	conflictCfg := filepath.Join(dir, "legacy_conflict.json")
-	if err := os.WriteFile(conflictCfg, []byte(`{"hotkey_area": "Ctrl+Shift+O"}`), 0o644); err != nil {
+	if err := os.WriteFile(conflictCfg, []byte(`{"hotkey_area": "`+DefaultHotkeyOCR+`"}`), 0o644); err != nil {
 		t.Fatalf("write legacy conflict config: %v", err)
 	}
 	d := New()
@@ -389,7 +390,7 @@ func TestHotkeyOCRPersistenceMigrationAndUI(t *testing.T) {
 	if err := d.LoadSettings(); err != nil {
 		t.Fatalf("LoadSettings(legacy conflict): %v", err)
 	}
-	if d.Hotkey(HotkeyArea) != "Ctrl+Shift+O" || d.Hotkey(HotkeyOCR) != "" {
+	if d.Hotkey(HotkeyArea) != DefaultHotkeyOCR || d.Hotkey(HotkeyOCR) != "" {
 		t.Fatalf("legacy conflict migration failed: area=%q ocr=%q", d.Hotkey(HotkeyArea), d.Hotkey(HotkeyOCR))
 	}
 
@@ -512,7 +513,7 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 	}
 
 	// Built-in tool, other local action, & global conflicts must be rejected
-	for _, bad := range []string{"O", "C", "R", "Enter", "Ctrl+C", "Shift+X", "Ctrl+T", "L", "E", "W", "Ctrl+Shift+A", "Ctrl+Shift+O"} {
+	for _, bad := range []string{"O", "C", "R", "Enter", primaryModAcc + "+C", "Shift+X", DefaultLocalPin, "L", "E", "W", DefaultHotkeyArea, DefaultHotkeyOCR} {
 		if err := a.SetLocalShortcut(LocalActionOCR, bad); err == nil {
 			t.Fatalf("expected SetLocalShortcut(LocalActionOCR, %q) to reject conflicting shortcut", bad)
 		}
@@ -795,12 +796,22 @@ func TestNumpadHotkeyInputDisplayPersistenceAndUI(t *testing.T) {
 
 	// 5. Display formatting distinguishes numpad keys clearly
 	dispCases := map[string]string{
-		"Ctrl+Num1":       "Ctrl + Num1",
-		"Ctrl+NumAdd":     "Ctrl + Num+",
-		"Alt+NumSub":      "Alt + Num-",
-		"Ctrl+NumMult":    "Ctrl + Num*",
+		"Ctrl+Num1":         "Ctrl + Num1",
+		"Ctrl+NumAdd":       "Ctrl + Num+",
+		"Alt+NumSub":        "Alt + Num-",
+		"Ctrl+NumMult":      "Ctrl + Num*",
 		"Ctrl+Shift+NumDiv": "Ctrl + Shift + Num/",
-		"Ctrl+NumDec":     "Ctrl + Num.",
+		"Ctrl+NumDec":       "Ctrl + Num.",
+	}
+	if isMacOS {
+		dispCases = map[string]string{
+			"Ctrl+Num1":         "⌃Num1",
+			"Ctrl+NumAdd":       "⌃Num+",
+			"Alt+NumSub":        "⌥Num-",
+			"Ctrl+NumMult":      "⌃Num*",
+			"Ctrl+Shift+NumDiv": "⌃⇧Num/",
+			"Ctrl+NumDec":       "⌃Num.",
+		}
 	}
 	for in, want := range dispCases {
 		if got := FormatHotkeyDisplay(in); got != want {
@@ -860,8 +871,8 @@ func TestNumpadHotkeyInputDisplayPersistenceAndUI(t *testing.T) {
 	if got := b.Hotkey(HotkeyArea); got != "Ctrl+NumAdd" {
 		t.Fatalf("after CodeDown(Ctrl, CodeNumpadAdd), HotkeyArea = %q, want Ctrl+NumAdd", got)
 	}
-	if !tt.HasText("Ctrl + Num+") {
-		t.Fatalf("expected Settings UI to display Ctrl + Num+, got %q", tt.Texts())
+	if want := FormatHotkeyDisplay("Ctrl+NumAdd"); !tt.HasText(want) {
+		t.Fatalf("expected Settings UI to display %s, got %q", want, tt.Texts())
 	}
 
 	if err := tt.Click("修改全屏截图快捷键"); err != nil {
@@ -871,8 +882,8 @@ func TestNumpadHotkeyInputDisplayPersistenceAndUI(t *testing.T) {
 	if got := b.Hotkey(HotkeyFull); got != "Alt+Num1" {
 		t.Fatalf("after CodeDown(Alt, CodeNumpad1), HotkeyFull = %q, want Alt+Num1", got)
 	}
-	if !tt.HasText("Alt + Num1") {
-		t.Fatalf("expected Settings UI to display Alt + Num1, got %q", tt.Texts())
+	if want := FormatHotkeyDisplay("Alt+Num1"); !tt.HasText(want) {
+		t.Fatalf("expected Settings UI to display %s, got %q", want, tt.Texts())
 	}
 
 	if err := tt.Click("修改提取文字快捷键"); err != nil {
@@ -891,9 +902,10 @@ func TestLocalShortcutConflictsLoupeEyedropperDuplicateAndPinAlias(t *testing.T)
 	a := New()
 	a.SetSettingsPath(filepath.Join(t.TempDir(), "conflicts.json"))
 
-	// Newly covered built-in conflicts: ToolLoupe (Z), eyedropper (I), duplicate annotation (Ctrl+D),
-	// and legacy Ctrl+P pin alias while LocalActionPin is at default (Ctrl+T).
-	for _, bad := range []string{"Z", "z", "I", "i", "Ctrl+D", "ctrl+d", "Ctrl+P", "ctrl+p"} {
+	// Newly covered built-in conflicts: ToolLoupe (Z), eyedropper (I), duplicate annotation (PrimaryMod+D),
+	// and legacy Pin alias (PrimaryMod+P) while LocalActionPin is at default.
+	lowAlias := strings.ToLower(legacyPinAlias)
+	for _, bad := range []string{"Z", "z", "I", "i", primaryModAcc + "+D", strings.ToLower(primaryModAcc) + "+d", legacyPinAlias, lowAlias} {
 		if err := a.SetLocalShortcut(LocalActionOCR, bad); err == nil {
 			t.Fatalf("expected SetLocalShortcut(LocalActionOCR, %q) to reject built-in conflict", bad)
 		}
@@ -907,23 +919,23 @@ func TestLocalShortcutConflictsLoupeEyedropperDuplicateAndPinAlias(t *testing.T)
 		t.Fatalf("SetLocalShortcut(LongCapture, L) failed: %v", err)
 	}
 
-	// Once LocalActionPin is rebound away from default, Ctrl+P is freed for other local actions.
+	// Once LocalActionPin is rebound away from default, legacyPinAlias is freed for other local actions.
 	if err := a.SetLocalShortcut(LocalActionPin, "Q"); err != nil {
 		t.Fatalf("SetLocalShortcut(Pin, Q) failed: %v", err)
 	}
-	if err := a.SetLocalShortcut(LocalActionOCR, "Ctrl+P"); err != nil {
-		t.Fatalf("expected Ctrl+P to be allowed for LocalActionOCR after Pin rebound away from default, got: %v", err)
+	if err := a.SetLocalShortcut(LocalActionOCR, legacyPinAlias); err != nil {
+		t.Fatalf("expected %s to be allowed for LocalActionOCR after Pin rebound away from default, got: %v", legacyPinAlias, err)
 	}
-	// Restoring Pin to DefaultLocalPin while another action holds Ctrl+P must be rejected.
+	// Restoring Pin to DefaultLocalPin while another action holds legacyPinAlias must be rejected.
 	if err := a.SetLocalShortcut(LocalActionPin, DefaultLocalPin); err == nil {
-		t.Fatalf("expected SetLocalShortcut(Pin, DefaultLocalPin) to reject collision with OCR=Ctrl+P")
+		t.Fatalf("expected SetLocalShortcut(Pin, DefaultLocalPin) to reject collision with OCR=%s", legacyPinAlias)
 	}
-	// Rebinding Pin itself directly to Ctrl+P is allowed once freed.
+	// Rebinding Pin itself directly to legacyPinAlias is allowed once freed.
 	if err := a.SetLocalShortcut(LocalActionOCR, "F"); err != nil {
 		t.Fatalf("SetLocalShortcut(OCR, F) failed: %v", err)
 	}
-	if err := a.SetLocalShortcut(LocalActionPin, "Ctrl+P"); err != nil {
-		t.Fatalf("expected LocalActionPin itself to accept Ctrl+P, got: %v", err)
+	if err := a.SetLocalShortcut(LocalActionPin, legacyPinAlias); err != nil {
+		t.Fatalf("expected LocalActionPin itself to accept %s, got: %v", legacyPinAlias, err)
 	}
 
 	// SetHotkey canonicalizes modifier order & key casing (including numpad and special keys).
@@ -963,48 +975,48 @@ func TestMatchLocalShortcutPinLegacyCtrlPAlias(t *testing.T) {
 	}
 	tt := newFastUITester(view, 320, 200)
 
-	// 1. Default LocalActionPin (Ctrl+T): both Ctrl+T and legacy Ctrl+P match.
-	tt.Key(ui.Ctrl, ui.KeyT)
+	// 1. Default LocalActionPin: both PrimaryMod+T and legacy PrimaryMod+P match.
+	tt.Key(primaryMod, ui.KeyT)
 	if hits != 1 {
-		t.Fatalf("default Ctrl+T hits = %d, want 1", hits)
+		t.Fatalf("default %sT hits = %d, want 1", primaryModPrefix, hits)
 	}
-	tt.Key(ui.Ctrl, ui.KeyP)
+	tt.Key(primaryMod, ui.KeyP)
 	if hits != 2 {
-		t.Fatalf("default legacy Ctrl+P alias hits = %d, want 2", hits)
+		t.Fatalf("default legacy %sP alias hits = %d, want 2", primaryModPrefix, hits)
 	}
 
-	// 2. Rebound to Q: Q matches, while Ctrl+T and legacy Ctrl+P do NOT match.
+	// 2. Rebound to Q: Q matches, while PrimaryMod+T and legacy PrimaryMod+P do NOT match.
 	if err := a.SetLocalShortcut(LocalActionPin, "Q"); err != nil {
 		t.Fatalf("SetLocalShortcut(Pin, Q) failed: %v", err)
 	}
-	tt.Key(ui.Ctrl, ui.KeyP)
-	tt.Key(ui.Ctrl, ui.KeyT)
+	tt.Key(primaryMod, ui.KeyP)
+	tt.Key(primaryMod, ui.KeyT)
 	if hits != 2 {
-		t.Fatalf("rebound Pin should not match Ctrl+P or Ctrl+T, hits = %d, want 2", hits)
+		t.Fatalf("rebound Pin should not match %sP or %sT, hits = %d, want 2", primaryModPrefix, primaryModPrefix, hits)
 	}
 	tt.Key(0, ui.KeyQ)
 	if hits != 3 {
 		t.Fatalf("rebound Pin Q hits = %d, want 3", hits)
 	}
 
-	// 3. Cleared (""): neither Ctrl+P nor Ctrl+T nor Q matches.
+	// 3. Cleared (""): neither PrimaryMod+P nor PrimaryMod+T nor Q matches.
 	if err := a.SetLocalShortcut(LocalActionPin, ""); err != nil {
 		t.Fatalf("SetLocalShortcut(Pin, empty) failed: %v", err)
 	}
-	tt.Key(ui.Ctrl, ui.KeyP)
-	tt.Key(ui.Ctrl, ui.KeyT)
+	tt.Key(primaryMod, ui.KeyP)
+	tt.Key(primaryMod, ui.KeyT)
 	tt.Key(0, ui.KeyQ)
 	if hits != 3 {
 		t.Fatalf("cleared Pin should not match any shortcut, hits = %d, want 3", hits)
 	}
 
-	// 4. Reset defaults restores cached binding so Ctrl+T and Ctrl+P match again.
+	// 4. Reset defaults restores cached binding so PrimaryMod+T and PrimaryMod+P match again.
 	if err := a.ResetDefaultLocalShortcuts(); err != nil {
 		t.Fatalf("ResetDefaultLocalShortcuts failed: %v", err)
 	}
-	tt.Key(ui.Ctrl, ui.KeyP)
+	tt.Key(primaryMod, ui.KeyP)
 	if hits != 4 {
-		t.Fatalf("reset default legacy Ctrl+P hits = %d, want 4", hits)
+		t.Fatalf("reset default legacy %sP hits = %d, want 4", primaryModPrefix, hits)
 	}
 }
 

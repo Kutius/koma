@@ -16,7 +16,7 @@ import (
 
 const (
 	persistedHistoryVersion = 1
-	maxHistoryIndexBytes    = 1 << 20        // 1 MiB safety ceiling for index.json
+	maxHistoryIndexBytes    = 1 << 20 // 1 MiB safety ceiling for index.json
 	maxSingleHistoryFile    = maxHistoryBytes * 2
 )
 

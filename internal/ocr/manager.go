@@ -23,11 +23,27 @@ const (
 	EngineSystem  Engine = "system"
 	EnginePPOCRv6 Engine = "ppocrv6"
 
-	detModelFile = "PP-OCRv6_det_small.onnx"
-	recModelFile = "PP-OCRv6_rec_small.onnx"
-	ortDLLFile   = "onnxruntime.dll"
-	ortProvFile  = "onnxruntime_providers_shared.dll"
+	detModelFile      = "PP-OCRv6_det_small.onnx"
+	recModelFile      = "PP-OCRv6_rec_small.onnx"
+	ortDLLFile        = "onnxruntime.dll"
+	ortProvFile       = "onnxruntime_providers_shared.dll"
+	ortDylibFile      = "libonnxruntime.dylib"
+	ortDarwinProvFile = "libonnxruntime_providers_shared.dylib"
 )
+
+func ortRuntimeFile() string {
+	if runtime.GOOS == "darwin" {
+		return ortDylibFile
+	}
+	return ortDLLFile
+}
+
+func ortExtraFiles() []string {
+	if runtime.GOOS == "darwin" {
+		return []string{ortDylibFile, ortDarwinProvFile}
+	}
+	return []string{ortDLLFile, ortProvFile}
+}
 
 func NormalizeEngine(s string) Engine {
 	if strings.EqualFold(strings.TrimSpace(s), string(EnginePPOCRv6)) {
@@ -48,30 +64,37 @@ type modelAsset struct {
 	IsWhl                    bool
 }
 
-var ortWheelByArch = map[string]modelAsset{
-	"amd64": {
+var ortWheelByPlatform = map[string]modelAsset{
+	"windows/amd64": {
 		Name:   "onnxruntime-1.32.0-win_amd64.whl",
 		Label:  "推理引擎",
 		URL:    "https://files.pythonhosted.org/packages/a9/3e/27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
 		SHA256: "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40",
 		IsWhl:  true,
 	},
-	"arm64": {
+	"windows/arm64": {
 		Name:   "onnxruntime-1.32.0-win_arm64.whl",
 		Label:  "推理引擎",
 		URL:    "https://files.pythonhosted.org/packages/5d/e1/2ee4e15cebe7c2868e1d9ef391450db0951e6bbb2f01b2eb926722e19397/onnxruntime-1.32.0-cp312-cp312-win_arm64.whl",
 		SHA256: "64d394c69d561af3efd4d4f49dcac8f11d0ce135a20701c16d53b74056cd4cf8",
 		IsWhl:  true,
 	},
+	"darwin/arm64": {
+		Name:   "onnxruntime-1.32.0-macosx_14_0_arm64.whl",
+		Label:  "推理引擎",
+		URL:    "https://files.pythonhosted.org/packages/6f/a4/480cd367bc135dd9951c89d461cc6af6be9302cd2ce91e231f6cb0e7ee1b/onnxruntime-1.32.0-cp312-cp312-macosx_14_0_arm64.whl",
+		SHA256: "d52510bbbcc880c13b826f7d75cdf33ac5cf0bb864d960000fc29ce73f0cb83e",
+		IsWhl:  true,
+	},
 }
 
 func ppocrAssets() ([]modelAsset, error) {
-	if runtime.GOOS != "windows" {
-		return nil, errors.New("PP-OCRv6 本地引擎目前仅支持 Windows")
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		return nil, errors.New("PP-OCRv6 本地引擎目前仅支持 Windows 与 macOS")
 	}
-	ort, ok := ortWheelByArch[runtime.GOARCH]
+	ort, ok := ortWheelByPlatform[runtime.GOOS+"/"+runtime.GOARCH]
 	if !ok {
-		return nil, fmt.Errorf("不支持的系统架构：%s", runtime.GOARCH)
+		return nil, fmt.Errorf("当前架构（%s/%s）暂不支持自动下载 PP-OCRv6 推理引擎，请使用系统原生文字识别", runtime.GOOS, runtime.GOARCH)
 	}
 	return []modelAsset{
 		{
@@ -92,17 +115,17 @@ func ppocrAssets() ([]modelAsset, error) {
 
 // DownloadProgress reports live progress while fetching PP-OCRv6 models and runtime.
 type DownloadProgress struct {
-	Stage               string
-	Percent             float64
+	Stage                string
+	Percent              float64
 	ItemIndex, ItemTotal int
-	Downloaded, Total   int64
+	Downloaded, Total    int64
 }
 
 func Installed(dir string) bool {
 	if dir == "" {
 		return false
 	}
-	for _, f := range []string{detModelFile, recModelFile, ortDLLFile} {
+	for _, f := range []string{detModelFile, recModelFile, ortRuntimeFile()} {
 		if info, err := os.Stat(filepath.Join(dir, f)); err != nil || info.IsDir() || info.Size() < 1024 {
 			return false
 		}
@@ -115,7 +138,8 @@ func DiskUsageBytes(dir string) int64 {
 		return 0
 	}
 	var total int64
-	for _, f := range []string{detModelFile, recModelFile, ortDLLFile, ortProvFile} {
+	files := append([]string{detModelFile, recModelFile}, ortExtraFiles()...)
+	for _, f := range files {
 		if info, err := os.Stat(filepath.Join(dir, f)); err == nil && !info.IsDir() {
 			total += info.Size()
 		}
@@ -128,7 +152,8 @@ func Uninstall(dir string) error {
 		return nil
 	}
 	var firstErr error
-	for _, f := range []string{detModelFile, recModelFile, ortDLLFile, ortProvFile} {
+	files := append([]string{detModelFile, recModelFile}, ortExtraFiles()...)
+	for _, f := range files {
 		if err := os.Remove(filepath.Join(dir, f)); err != nil && !os.IsNotExist(err) && firstErr == nil {
 			firstErr = err
 		}
@@ -163,7 +188,7 @@ func DownloadPPOCRv6(ctx context.Context, dir string, onProgress func(DownloadPr
 			return ctx.Err()
 		}
 		if (!a.IsWhl && verifyFileSHA256(filepath.Join(dir, a.Name), a.SHA256)) ||
-			(a.IsWhl && fileSize(filepath.Join(dir, ortDLLFile)) > 1024*1024) {
+			(a.IsWhl && fileSize(filepath.Join(dir, ortRuntimeFile())) > 1024*1024) {
 			report("下载"+a.Label, float64(i+1)*100/float64(totalItems), i+1, 0, 0)
 			continue
 		}
@@ -288,6 +313,38 @@ func extractORTDLLs(whlPath, destDir string) error {
 		return err
 	}
 	defer zr.Close()
+
+	if runtime.GOOS == "darwin" {
+		foundMain := false
+		for _, zf := range zr.File {
+			if zf.Mode()&os.ModeSymlink != 0 || zf.UncompressedSize64 < 1024 {
+				continue
+			}
+			base := filepath.Base(zf.Name)
+			if !strings.HasPrefix(zf.Name, "onnxruntime/capi/") || !strings.HasSuffix(base, ".dylib") {
+				continue
+			}
+			var target string
+			switch {
+			case base == ortDarwinProvFile:
+				target = ortDarwinProvFile
+			case strings.HasPrefix(base, "libonnxruntime.") && !strings.Contains(base, "providers"):
+				target = ortDylibFile
+			default:
+				continue
+			}
+			if err := extractZipEntry(zf, filepath.Join(destDir, target)); err != nil {
+				return err
+			}
+			if target == ortDylibFile {
+				foundMain = true
+			}
+		}
+		if !foundMain {
+			return errors.New("安装包中未找到 libonnxruntime.dylib")
+		}
+		return nil
+	}
 
 	want := map[string]string{
 		"onnxruntime/capi/onnxruntime.dll":                  ortDLLFile,

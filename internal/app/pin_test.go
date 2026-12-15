@@ -141,11 +141,11 @@ func TestPhase3PinLiveTextCopyEscapeAndMemoryRelease(t *testing.T) {
 	}
 	weakOCRImg := weak.Make(pw.ocrImg)
 
-	// Click word "Optical" directly on the Pin surface and press Ctrl+C
+	// Click word "Optical" directly on the Pin surface and press PrimaryMod+C
 	tt.ClickAt(210, 78)
-	tt.Key(ui.Ctrl, ui.KeyC)
+	tt.Key(primaryMod, ui.KeyC)
 	if copied != "Optical" {
-		t.Fatalf("expected Pin Live Text Ctrl+C to copy 'Optical', got %q", copied)
+		t.Fatalf("expected Pin Live Text %sC to copy 'Optical', got %q", primaryModPrefix, copied)
 	}
 
 	// Pressing Esc exits Live Text mode WITHOUT arming Pin window close and frees ocrImg
@@ -241,9 +241,9 @@ func TestPhase3PinFromClipboardColorAndText(t *testing.T) {
 		t.Fatalf("expected 2nd pin to be pinKindText, got %d pins", len(pins))
 	}
 	textTT := newFastUITester(pins[1].view, 320, 140)
-	textTT.Key(ui.Ctrl, ui.KeyC)
+	textTT.Key(primaryMod, ui.KeyC)
 	if copied != "SELECT * FROM frames WHERE clarity = 100;" {
-		t.Fatalf("expected Ctrl+C on text pin to copy full note, got %q", copied)
+		t.Fatalf("expected %sC on text pin to copy full note, got %q", primaryModPrefix, copied)
 	}
 }
 

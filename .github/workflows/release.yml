@@ -61,8 +61,64 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" build/windows-amd64/Koma.exe \
             --repo "$GITHUB_REPOSITORY" --clobber
 
-  publish:
+  build-macos:
+    # Run after Windows upload so mygo merges SHA256SUMS cleanly without a parallel write race.
     needs: [build]
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Import macOS signing certificate (optional)
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MACOS_CERTIFICATE}" ]; then
+            echo "MACOS_CERTIFICATE not set; falling back to ad-hoc signing."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          kc_pass="$(openssl rand -base64 24)"
+          security create-keychain -p "$kc_pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$kc_pass" "$keychain"
+          printf '%s\n' "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain
+
+          ident_line="$(security find-identity -p codesigning "$keychain" | awk '/^[[:space:]]*[0-9]+\)/ { print; exit }')"
+          if [ -z "$ident_line" ]; then
+            echo "No code-signing identity found in imported MACOS_CERTIFICATE" >&2
+            exit 1
+          fi
+          case "$ident_line" in
+            *'"Developer ID Application:'*)
+              identity="$(printf '%s\n' "$ident_line" | sed -E 's/.*"([^"]+)".*/\1/')"
+              ;;
+            *)
+              identity="$(printf '%s\n' "$ident_line" | awk '{ print $2 }')"
+              ;;
+          esac
+          echo "KOMA_MACOS_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          echo "KOMA_MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "Imported macOS signing identity: $ident_line"
+      - name: Build and upload
+        env:
+          CGO_ENABLED: "0"
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: go tool mygo build -platform "darwin/arm64" -upload
+
+  publish:
+    needs: [build, build-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -79,8 +135,10 @@ jobs:
             "SHA256SUMS" \
             "koma-setup-${ver}-amd64.exe" \
             "koma-setup-${ver}-arm64.exe" \
+            "koma-${ver}-arm64.dmg" \
             "update-windows-amd64.json" \
-            "update-windows-arm64.json"; do
+            "update-windows-arm64.json" \
+            "update-darwin-arm64.json"; do
             if ! printf '%s\n' "$assets" | grep -Fxq "$required"; then
               echo "Missing required release asset: $required" >&2
               exit 1
@@ -113,8 +171,9 @@ jobs:
             echo ""
             echo "### 下载说明"
             echo ""
-            echo "- **便携版（免安装）**：直接下载 \`Koma.exe\` 运行（Windows x64）。"
-            echo "- **安装程序**：下载 \`koma-setup-${ver}-amd64.exe\`（x64）或 \`koma-setup-${ver}-arm64.exe\`（ARM64）。"
+            echo "- **Windows 便携版（免安装）**：直接下载 \`Koma.exe\` 运行（Windows x64）。"
+            echo "- **Windows 安装程序**：下载 \`koma-setup-${ver}-amd64.exe\`（x64）或 \`koma-setup-${ver}-arm64.exe\`（ARM64）。"
+            echo "- **macOS 安装镜像（Apple Silicon / M 系列）**：下载 \`koma-${ver}-arm64.dmg\`（未公证构建，若首次打开提示无法验证，可在终端执行 \`xattr -cr /Applications/Koma.app\`）。"
             echo "- **已安装旧版本用户**：可直接通过应用内「检查更新」自动下载差分增量包升级。"
 
             is_pre=0

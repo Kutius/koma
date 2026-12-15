@@ -400,7 +400,7 @@ func renderSharedTooltip(c *ui.Context, bar ui.Element, key string, st *tooltipG
 	maxW := max(float32(72), min(float32(340), viewW-edgeMargin*2))
 	estW := estimateTooltipWidth(st.activeText) + tipPadX*2
 	tipW := min(estW, maxW)
-	tipH := float32(25)
+	tipH := float32(24)
 	if st.measuredText == st.activeText && st.measuredW > 10 && st.measuredH > 10 {
 		tipW = min(st.measuredW, maxW)
 		tipH = st.measuredH
@@ -508,7 +508,7 @@ func renderSharedTooltip(c *ui.Context, bar ui.Element, key string, st *tooltipG
 				lbl.Transition(tr)
 			}
 			lbl.Children(func() {
-				t := ui.Text(c, st.activeText).FontSize(11.5).FontWeight(500).TextColor(fg)
+				t := ui.Text(c, st.activeText).FontSize(11.5).FixedLineHeight(15).FontWeight(500).TextColor(fg)
 				if !needsWrap {
 					t.SingleLine()
 				}

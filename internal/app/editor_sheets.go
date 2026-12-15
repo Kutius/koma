@@ -3,12 +3,14 @@ package app
 import (
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/ocr"
+	"koma/internal/winapi"
 )
 
 type settingsTab string
@@ -65,6 +67,9 @@ type settingsSheetState struct {
 	settingsErr            string
 	hotkeyRecHandles       []ui.Handle
 	localRecHandles        []ui.Handle
+	permScreenGranted      bool
+	permAXGranted          bool
+	permCheckedAt          time.Time
 }
 
 func newSettingsSheetState() settingsSheetState {
@@ -126,6 +131,7 @@ func (e *EditorState) OpenSettingsTab(tab settingsTab) {
 	e.ocrAutoCopyToggle = e.app.OCRAutoCopy()
 	e.redactKeywordsInput = e.app.RedactKeywords()
 	e.settingsHasCrashLog = e.app.HasCrashLog()
+	e.refreshMacOSPermissions(true)
 	e.syncSelectChoices(e.app)
 	e.stopRecordingHotkey()
 	e.closeSettingsSelects()
@@ -447,7 +453,14 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 	// Anchor the sheet's top edge instead of vertically centering it so switching
 	// between tabs of different natural heights never shifts the header or makes
 	// SlidingAccentLens jump diagonally, while each tab hugs its own content cleanly.
-	topPad := clamp32((viewH-560)*0.45, 28, 120)
+	sheetTargetH := float32(560)
+	minTopPad := float32(28)
+	if isMacOS {
+		sheetTargetH = 610
+		minTopPad = 18
+	}
+	topPad := clamp32((viewH-sheetTargetH)*0.45, minTopPad, 120)
+	maxBodyH := max(float32(220), viewH-topPad-132)
 
 	ui.Overlay(c, func() {
 		scrimAnim := glasswork.AnimColorFade
@@ -487,11 +500,13 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 					})
 				})
 
-				if e.settingsTab == settingsTabShortcuts {
-					e.renderSettingsShortcutsTab(c, tk)
-				} else {
-					e.renderSettingsGeneralTab(c, tk)
-				}
+				ui.Scroll(c.Key("settings-body-scroll")).MaxHeight(maxBodyH).Gap(18).Children(func() {
+					if e.settingsTab == settingsTabShortcuts {
+						e.renderSettingsShortcutsTab(c, tk)
+					} else {
+						e.renderSettingsGeneralTab(c, tk)
+					}
+				})
 
 				if e.settingsErr != "" {
 					ui.Row(c.Key("settings-err")).
@@ -515,20 +530,20 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 				settingsSectionTitle(c, tk, "常规")
 				settingsGroupCard(c, tk, func() {
 					e.renderLiquidSwitchRowTip(c, tk, "settings-autostart", "开机自启",
-						"登录 Windows 时自动启动并静默驻留托盘",
+						fmt.Sprintf("登录 %s 时自动启动并静默驻留%s", platformOSName, traySurfaceName),
 						&e.openAtLoginToggle, func(on bool) {
-						if err := e.app.SetOpenAtLogin(on); err != nil {
-							e.openAtLoginToggle = e.app.OpenAtLogin()
-							e.settingsErr = err.Error()
-						} else {
-							e.settingsErr = ""
-							if on {
-								e.SetToast("已开启开机自启（后台静默驻留托盘）")
+							if err := e.app.SetOpenAtLogin(on); err != nil {
+								e.openAtLoginToggle = e.app.OpenAtLogin()
+								e.settingsErr = err.Error()
 							} else {
-								e.SetToast("已关闭开机自启")
+								e.settingsErr = ""
+								if on {
+									e.SetToast("已开启开机自启（后台静默驻留" + traySurfaceName + "）")
+								} else {
+									e.SetToast("已关闭开机自启")
+								}
 							}
-						}
-					})
+						})
 					settingsInsetDivider(c, tk)
 
 					settingsSelectRow(c, tk, "settings-theme-row", "settings-theme-select",
@@ -847,7 +862,7 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 					settingsInsetDivider(c, tk)
 
 					e.renderLiquidSwitchRowTip(c, tk, "settings-ocr-autocopy", "识别后自动复制",
-						"开启后识别完成会自动复制全部文字并关闭截图。按住 Alt 点击「提取文字」可临时留在画面上选字",
+						"开启后识别完成会自动复制全部文字并关闭截图。按住 "+altModLabel+" 点击「提取文字」可临时留在画面上选字",
 						&e.ocrAutoCopyToggle, func(on bool) {
 							e.app.SetOCRAutoCopy(on)
 							if on {
@@ -879,6 +894,68 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 			})
 		})
 	})
+
+	if isMacOS {
+		e.renderMacOSPermissionsBar(c, tk)
+	}
+}
+
+func (e *EditorState) refreshMacOSPermissions(force bool) {
+	if !isMacOS {
+		return
+	}
+	now := time.Now()
+	if !force && !e.permCheckedAt.IsZero() && now.Sub(e.permCheckedAt) < 1500*time.Millisecond {
+		return
+	}
+	e.permScreenGranted = winapi.HasScreenCapturePermission()
+	e.permAXGranted = winapi.HasAccessibilityPermission()
+	e.permCheckedAt = now
+}
+
+func (e *EditorState) renderMacOSPermissionsBar(c *ui.Context, tk appleTokens) {
+	e.refreshMacOSPermissions(false)
+	hasScreen := e.permScreenGranted
+	hasAX := e.permAXGranted
+	okBg := ui.Hex("#34C759").Alpha(0.14)
+	okBorder := ui.Hex("#34C759").Alpha(0.32)
+	okFg := ui.Hex("#248A3D")
+	if tk.dark {
+		okFg = ui.Hex("#30D158")
+	}
+
+	settingsGroupCard(c, tk, func() {
+		ui.Row(c.Key("settings-macos-perms")).
+			Height(40).Padding(0, 12, 0, 14).Gap(12).AlignItems(ui.Center).Children(func() {
+			// Screen Recording permission
+			ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
+				ui.Text(c, "屏幕录制").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).SingleLine()
+				if hasScreen {
+					settingsBadge(c, "已授权", okBg, okBorder, okFg, "已允许 Koma 截取屏幕与窗口")
+				} else {
+					settingsBadge(c, "未授权", tk.inks.DangerFill, tk.inks.Danger.Alpha(0.35), tk.inks.Danger, "截取屏幕前需在系统设置中开启屏幕录制权限")
+				}
+			})
+			if !hasScreen && settingsSurfaceBtn(c, tk, "settings-perm-screen", "去授权", "打开屏幕录制设置", "打开 macOS 系统设置 → 隐私与安全性 → 屏幕录制") {
+				openScreenCaptureSettings()
+			}
+
+			ui.Box(c).Width(1).Height(18).Background(tk.hairline)
+
+			// Accessibility permission
+			ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
+				ui.Text(c, "辅助功能").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).SingleLine()
+				if hasAX {
+					settingsBadge(c, "已授权", okBg, okBorder, okFg, "已开启窗口内部控件吸附与自动滚动长截图")
+				} else {
+					settingsBadge(c, "可选", tk.hoverFill, tk.hairline, tk.textSecondary, "授权后可深入吸附窗口内部控件并支持自动滚动长截图")
+				}
+			})
+			if !hasAX && settingsSurfaceBtn(c, tk, "settings-perm-ax", "去设置", "打开辅助功能设置", "打开 macOS 系统设置 → 隐私与安全性 → 辅助功能") {
+				openAccessibilitySettings()
+			}
+		})
+	})
 }
 
 type shortcutRefRow struct {
@@ -886,8 +963,8 @@ type shortcutRefRow struct {
 }
 
 var shortcutRefLeftRows = []shortcutRefRow{
-	{"双击 / Enter · R", "完成并复制 · 重复上次区域"},
-	{"方向键 / Shift+方向键", "1px 微调 / 调边 · Ctrl+D 克隆"},
+	{"双击 / " + enterKeyLabel + " · R", "完成并复制 · 重复上次区域"},
+	{"方向键 / " + shiftKeyPrefix + "方向键", "1px 微调 / 调边 · " + primaryModPrefix + "D 克隆"},
 	{"滚轮 / Tab", "切换窗口与内部控件"},
 	{"Space / C / Shift", "开关吸附 / 复制色值 / 切换格式"},
 }
@@ -896,7 +973,7 @@ var shortcutRefRightRows = []shortcutRefRow{
 	{"R / O / A / P / H", "矩形 / 椭圆 / 箭头 / 画笔 / 荧光笔"},
 	{"X / B / S / Z / I", "马赛克 / 模糊 / 聚光灯 / 放大镜 / 吸管"},
 	{"T / N / M · [ ]", "文字 / 序号 / 测距 / 调尺寸与倍率"},
-	{"Ctrl+Z / Y · H / 滚轮", "撤销重做 · 贴图收起 / 缩放 / 调透明度"},
+	{primaryModPrefix + "Z / " + redoShortLabel + " · H / 滚轮", "撤销重做 · 贴图收起 / 缩放 / 调透明度"},
 }
 
 func (e *EditorState) renderSettingsShortcutsTab(c *ui.Context, tk appleTokens) {

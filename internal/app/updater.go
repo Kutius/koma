@@ -114,4 +114,3 @@ func (a *App) trayUpdateLabel() string {
 	}
 	return "检查更新…"
 }
-

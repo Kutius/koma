@@ -70,11 +70,11 @@ func TestLiveTextClickDoubleClickDragShiftCtrlSelect(t *testing.T) {
 		t.Fatalf("single-click email = %q, want %q", got, "alice@koma.dev")
 	}
 
-	// 2. Ctrl+Click adds a second disjoint token in reading order
-	st.PointerDown(60, 72, 1, ui.Ctrl)
-	st.PointerUp(60, 72, ui.Ctrl, false)
+	// 2. PrimaryMod+Click adds a second disjoint token in reading order
+	st.PointerDown(60, 72, 1, primaryMod)
+	st.PointerUp(60, 72, primaryMod, false)
 	if got := st.SelectedText(); got != "alice@koma.dev\n一帧清光" {
-		t.Fatalf("Ctrl+Click multi-select = %q, want %q", got, "alice@koma.dev\n一帧清光")
+		t.Fatalf("PrimaryMod+Click multi-select = %q, want %q", got, "alice@koma.dev\n一帧清光")
 	}
 
 	// 3. Double-click selects the entire reading line

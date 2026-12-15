@@ -294,4 +294,3 @@ func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
 		c.Invalidate()
 	}
 }
-

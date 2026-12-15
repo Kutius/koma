@@ -214,3 +214,24 @@ func TestTooltipGroupDismissesOnPress(t *testing.T) {
 		t.Fatalf("expected tooltip 工具乙 after moving to sibling B")
 	}
 }
+
+func TestTooltipPillHeightIsCompact(t *testing.T) {
+	tt := ui.NewTesterWith(buildTestTooltipBarView(nil), 420, 200, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
+	})
+	rA, ok := tt.Find("A")
+	if !ok {
+		t.Fatalf("expected button A")
+	}
+	tt.Move(rA.X+rA.W/2, rA.Y+rA.H/2)
+	tt.Advance(600 * time.Millisecond)
+	tip, ok := tt.Find("工具甲")
+	if !ok {
+		t.Fatalf("expected tooltip 工具甲 to appear")
+	}
+	// Guard against accidentally using ui.Text.LineHeight (a multiplier) instead of FixedLineHeight.
+	// With FixedLineHeight(15), the single-line text rect is ~15px tall (never 170+ px).
+	if tip.H < 11 || tip.H > 28 {
+		t.Fatalf("single-line tooltip text height out of compact range [11, 28]: got %.1f (rect=%+v)", tip.H, tip)
+	}
+}

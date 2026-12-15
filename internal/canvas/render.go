@@ -9,6 +9,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -824,8 +825,8 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 			}
 			fmt.Fprintf(&sb, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="rgba(0,0,0,0.30)"/>`, cx, cy+2, r+0.5)
 			fmt.Fprintf(&sb, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s" stroke="%s" stroke-width="2"/>`, cx, cy, r, col, ringCol)
-			fmt.Fprintf(&sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="Segoe UI, sans-serif" font-size="%.1f" font-weight="700" text-anchor="middle" dominant-baseline="central">%d</text>`,
-				cx, cy, hexColor(ContrastInk(a.Color)), r*1.05, a.CounterNum)
+			fmt.Fprintf(&sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="%s" font-size="%.1f" font-weight="700" text-anchor="middle" dominant-baseline="central">%d</text>`,
+				cx, cy, hexColor(ContrastInk(a.Color)), defaultSVGUIFontFamily(), r*1.05, a.CounterNum)
 
 		case ToolText:
 			writeTextAnnotationSVG(&sb, a, col)
@@ -1020,8 +1021,29 @@ func writeLoupeAnnotationSVG(sb *strings.Builder, a Annotation) {
 	}
 }
 
+func defaultSVGUIFontFamily() string {
+	if runtime.GOOS == "darwin" {
+		return "SF Pro Text, Helvetica Neue, sans-serif"
+	}
+	return "Segoe UI, sans-serif"
+}
+
+func defaultSVGTextFontFallback() string {
+	if runtime.GOOS == "darwin" {
+		return "SF Pro Text, PingFang SC, Helvetica Neue, sans-serif"
+	}
+	return "Segoe UI, Microsoft YaHei UI, sans-serif"
+}
+
+func defaultSVGMonoFontFamily() string {
+	if runtime.GOOS == "darwin" {
+		return "SF Mono, Menlo, monospace"
+	}
+	return "Segoe UI, Consolas, monospace"
+}
+
 func svgTextFontFamily(custom string) string {
-	const fallback = "Segoe UI, Microsoft YaHei UI, sans-serif"
+	fallback := defaultSVGTextFontFallback()
 	f := strings.TrimSpace(custom)
 	f = strings.ReplaceAll(f, `"`, "")
 	f = strings.ReplaceAll(f, `'`, "")
@@ -1036,7 +1058,7 @@ func writeTextAnnotationSVG(sb *strings.Builder, a Annotation, col string) {
 	if strings.TrimSpace(txt) == "" {
 		return
 	}
-	fs := ClampFontSize(a.FontSize)
+	fs := ClampFontSizePx(a.FontSize)
 	fontFam := svgTextFontFamily(a.FontFamily)
 	lines := strings.Split(strings.ReplaceAll(txt, "\r\n", "\n"), "\n")
 	if a.Filled {
@@ -1069,32 +1091,38 @@ func writeTextAnnotationSVG(sb *strings.Builder, a Annotation, col string) {
 }
 
 func writeMeasureAnnotationSVG(sb *strings.Builder, a Annotation, w int, col string, halo ui.Color, hasHalo bool, writeLine func(x1, y1, x2, y2 float32, stroke string, width float32)) {
+	sc := a.StrokeWidth
+	if sc < 1 || sc > 4 {
+		sc = 1
+	}
 	ox, oy := a.Start.X, a.Start.Y
 	lx, rx := float32(a.MeasLeft), float32(a.MeasRight)
 	ty, by := float32(a.MeasTop), float32(a.MeasBottom)
 	if hasHalo {
-		writeLine(lx, oy, rx, oy, rgbaCSS(halo), 3.0)
-		writeLine(ox, ty, ox, by, rgbaCSS(halo), 3.0)
+		writeLine(lx, oy, rx, oy, rgbaCSS(halo), 3.0*sc)
+		writeLine(ox, ty, ox, by, rgbaCSS(halo), 3.0*sc)
 	}
-	writeLine(lx, oy, rx, oy, col, 1.5)
-	writeLine(lx, oy-5, lx, oy+5, col, 1.5)
-	writeLine(rx, oy-5, rx, oy+5, col, 1.5)
-	writeLine(ox, ty, ox, by, col, 1.5)
-	writeLine(ox-5, ty, ox+5, ty, col, 1.5)
-	writeLine(ox-5, by, ox+5, by, col, 1.5)
+	tick := 5 * sc
+	writeLine(lx, oy, rx, oy, col, 1.5*sc)
+	writeLine(lx, oy-tick, lx, oy+tick, col, 1.5*sc)
+	writeLine(rx, oy-tick, rx, oy+tick, col, 1.5*sc)
+	writeLine(ox, ty, ox, by, col, 1.5*sc)
+	writeLine(ox-tick, ty, ox+tick, ty, col, 1.5*sc)
+	writeLine(ox-tick, by, ox+tick, by, col, 1.5*sc)
 
 	label := fmt.Sprintf("%d × %d px", a.MeasRight-a.MeasLeft+1, a.MeasBottom-a.MeasTop+1)
-	bw := float32(len(label))*7.4 + 14
-	bx, pillY := ox+8, oy-26
+	bw := (float32(len(label))*7.4 + 14) * sc
+	bh := 22 * sc
+	bx, pillY := ox+8*sc, oy-bh-4*sc
 	if bx+bw > float32(w) {
-		bx = ox - bw - 8
+		bx = ox - bw - 8*sc
 	}
-	if pillY < 4 {
-		pillY = oy + 8
+	if pillY < 4*sc {
+		pillY = oy + 8*sc
 	}
-	fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="22" rx="6" fill="%s" stroke="%s" stroke-width="1"/>`, bx, pillY, bw, col, rgbaCSS(PillBorderColor(a.Color)))
-	fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="Segoe UI, Consolas, monospace" font-size="11.5" font-weight="700" text-anchor="middle" dominant-baseline="central">%s</text>`,
-		bx+bw/2, pillY+11, hexColor(ContrastInk(a.Color)), label)
+	fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="%.1f"/>`, bx, pillY, bw, bh, 6*sc, col, rgbaCSS(PillBorderColor(a.Color)), sc)
+	fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="%s" font-size="%.1f" font-weight="700" text-anchor="middle" dominant-baseline="central">%s</text>`,
+		bx+bw/2, pillY+bh/2, hexColor(ContrastInk(a.Color)), defaultSVGMonoFontFamily(), 11.5*sc, label)
 }
 
 // taperedArrowPoints builds the 7 vertices of a Shottr-style tapered arrow.

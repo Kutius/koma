@@ -224,17 +224,17 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			Transition(glasswork.PanelTransition(10, 0))
 		rightCap.Clicked()
 		glasswork.WithTooltipGroup(c, rightCap, "studio-top-right", func() {
-			if glassToolBtnSizedDisabled(c, tk.inks, 30, 17, icons.Undo, "撤销", "撤销 (Ctrl+Z)", len(e.undoStack) == 0) {
+			if glassToolBtnSizedDisabled(c, tk.inks, 30, 17, icons.Undo, "撤销", primaryShortcutTip("撤销", "Z"), len(e.undoStack) == 0) {
 				e.undo()
 			}
-			if glassToolBtnSizedDisabled(c, tk.inks, 30, 17, icons.Redo, "重做", "重做 (Ctrl+Y)", len(e.redoStack) == 0) {
+			if glassToolBtnSizedDisabled(c, tk.inks, 30, 17, icons.Redo, "重做", "重做 ("+redoShortcutLabel+")", len(e.redoStack) == 0) {
 				e.redo()
 			}
 			glassSep(c, tk.inks)
 
 			ocrTip := FormatHotkeyTooltip("提取文字", e.app.LocalShortcut(LocalActionOCR))
 			if e.app.OCRAutoCopy() {
-				ocrTip += " · 自动复制（按住 Alt 点击留在画面选字）"
+				ocrTip += " · 自动复制（按住 " + altModLabel + " 点击留在画面选字）"
 			}
 			if topBtn(icons.OCR, "提取文字", ocrTip, e.liveOCR.Active) {
 				e.liveOCRSkipAutoCopy = c.Modifiers()&ui.Alt != 0
@@ -243,11 +243,11 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			if topBtn(icons.Pin, "贴图", FormatHotkeyTooltip("贴图到桌面", e.app.LocalShortcut(LocalActionPin)), false) {
 				e.pinComposite()
 			}
-			if topBtn(icons.Save, "保存", "保存 (Ctrl+S)", false) {
+			if topBtn(icons.Save, "保存", primaryShortcutTip("保存", "S"), false) {
 				e.saveComposite()
 			}
 
-			if glassCTABtn(c, "studio-copy-btn", "复制", "复制", "复制图片到剪贴板 (Ctrl+C)", icons.Copy.Idle, 30, 15.5, 12.5, 14, 11, 5, 2, tk.inks, false) {
+			if glassCTABtn(c, "studio-copy-btn", "复制", "复制", primaryShortcutTip("复制图片到剪贴板", "C"), icons.Copy.Idle, 30, 15.5, 12.5, 14, 11, 5, 2, tk.inks, false) {
 				e.copyComposite()
 			}
 		})
@@ -323,26 +323,26 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 			Material(tk.glass).
 			AlignItems(ui.Center)
 		glasswork.WithTooltipGroup(c, homeBar, "home-action-bar", func() {
-				if appleDockPillBtn(c, tk, icons.LongCapture, "长截图", FormatHotkeyTooltip("滚动长截图", e.app.Hotkey(HotkeyLong))) {
-					e.app.StartLongCapture(true)
-				}
-				if appleDockPillBtn(c, tk, icons.OCR, "文字识别", FormatHotkeyTooltip("文字识别", e.app.Hotkey(HotkeyOCR))) {
-					e.app.StartOCRCapture(true)
-				}
-				if appleDockPillBtn(c, tk, icons.CaptureScreen, "全屏", FormatHotkeyTooltip("全屏截图", e.app.Hotkey(HotkeyFull))) {
-					e.app.CaptureFullscreen(true)
-				}
-				if appleDockPillBtn(c, tk, icons.CaptureDelay, "3 秒延时", FormatHotkeyTooltip("延时 3 秒截图", e.app.Hotkey(HotkeyDelay))) {
-					e.app.StartDelayedCapture(3)
-				}
-				glassSep(c, tk.inks)
-				if appleDockPillBtn(c, tk, icons.ClipboardIn, "粘贴", "粘贴剪贴板图片 (Ctrl+V)") {
-					e.app.PasteFromClipboard()
-				}
-				if appleDockPillBtn(c, tk, icons.FolderOpen, "打开", "打开本地图片 (Ctrl+O)") {
-					e.app.OpenImageFromDisk()
-				}
-			})
+			if appleDockPillBtn(c, tk, icons.LongCapture, "长截图", FormatHotkeyTooltip("滚动长截图", e.app.Hotkey(HotkeyLong))) {
+				e.app.StartLongCapture(true)
+			}
+			if appleDockPillBtn(c, tk, icons.OCR, "文字识别", FormatHotkeyTooltip("文字识别", e.app.Hotkey(HotkeyOCR))) {
+				e.app.StartOCRCapture(true)
+			}
+			if appleDockPillBtn(c, tk, icons.CaptureScreen, "全屏", FormatHotkeyTooltip("全屏截图", e.app.Hotkey(HotkeyFull))) {
+				e.app.CaptureFullscreen(true)
+			}
+			if appleDockPillBtn(c, tk, icons.CaptureDelay, "3 秒延时", FormatHotkeyTooltip("延时 3 秒截图", e.app.Hotkey(HotkeyDelay))) {
+				e.app.StartDelayedCapture(3)
+			}
+			glassSep(c, tk.inks)
+			if appleDockPillBtn(c, tk, icons.ClipboardIn, "粘贴", primaryShortcutTip("粘贴剪贴板图片", "V")) {
+				e.app.PasteFromClipboard()
+			}
+			if appleDockPillBtn(c, tk, icons.FolderOpen, "打开", primaryShortcutTip("打开本地图片", "O")) {
+				e.app.OpenImageFromDisk()
+			}
+		})
 
 		if len(recent) > 0 {
 			limit := min(4, len(recent))
@@ -566,10 +566,10 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 					switch e.tool {
 					case canvas.ToolSelect:
 						if e.selectedAnn() != nil {
-							if glassChipTip(c, tk.inks, "克隆", "创建标注副本 (Ctrl+D)", false) {
+							if glassChipTip(c, tk.inks, "克隆", primaryShortcutTip("创建标注副本", "D"), false) {
 								e.duplicateSelectedAnn(16, 16)
 							}
-							if glassChipTip(c, tk.inks, "删除", "删除选中标注 (Delete)", false) {
+							if glassChipTip(c, tk.inks, "删除", "删除选中标注 ("+deleteKeyLabel+")", false) {
 								e.deleteAnnotationAt(e.selectedIdx)
 							}
 						}
@@ -742,7 +742,7 @@ func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
 		zBtn := ui.Box(c).Padding(2, 6, 2, 6).Radius(8).
 			Role(ui.RoleButton).Label("100%").
 			Cursor(ui.CursorPointer)
-		glasswork.AttachTooltip(c, zBtn, "100% 原始尺寸 (Ctrl+1)")
+		glasswork.AttachTooltip(c, zBtn, primaryShortcutTip("100% 原始尺寸", "1"))
 		if zBtn.Hovered() {
 			zBtn.Background(tk.hoverFill)
 		}
@@ -759,7 +759,7 @@ func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
 		if glassMiniBtn(c, tk.inks, icons.ZoomIn, "放大", false, false) {
 			e.zoomAround(e.lastViewW/2, e.lastViewH/2, 1.25)
 		}
-		if glassMiniBtn(c, tk.inks, icons.FitScreen, "适应窗口 (Ctrl+0)", false, false) {
+		if glassMiniBtn(c, tk.inks, icons.FitScreen, primaryShortcutTip("适应窗口", "0"), false, false) {
 			e.fitPending = true
 		}
 		glassSep(c, tk.inks)
@@ -804,9 +804,9 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 		e.app.ToggleDarkMode()
 	}
 	availUpdate := e.app.AvailableUpdate()
-	settingsTip := "设置 (Ctrl+,)"
+	settingsTip := primaryShortcutTip("设置", ",")
 	if availUpdate != "" {
-		settingsTip = fmt.Sprintf("设置 · 发现新版本 v%s (Ctrl+,)", availUpdate)
+		settingsTip = primaryShortcutTip(fmt.Sprintf("设置 · 发现新版本 v%s", availUpdate), ",")
 	}
 	settingsGeneralActive := e.settingsOpen && e.settingsTab == settingsTabGeneral
 	settingsBtn := ui.Box(c.Key("settings-toggle-btn")).Size(24, 24).Center().Radius(12).
@@ -842,7 +842,7 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 	helpBtn := ui.Box(c.Key("shortcuts-toggle-btn")).Size(24, 24).Center().Radius(12).
 		Role(ui.RoleButton).Label("快捷键").
 		Cursor(ui.CursorPointer)
-	glasswork.AttachTooltip(c, helpBtn, "快捷键 (F1)")
+	glasswork.AttachTooltip(c, helpBtn, "快捷键 ("+shortcutsHelpKey+")")
 	hCol := tk.inks.Primary
 	if shortcutsActive {
 		helpBtn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)

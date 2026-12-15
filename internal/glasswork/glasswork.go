@@ -532,8 +532,10 @@ func (s Surface) BuildMaterial(e ui.Element) ui.Material {
 	}
 }
 
-func (Surface) NativeGlass() (ui.NativeGlassSpec, bool)            { return ui.NativeGlassSpec{}, false }
-func (interactiveSurface) NativeGlass() (ui.NativeGlassSpec, bool) { return ui.NativeGlassSpec{}, false }
+func (Surface) NativeGlass() (ui.NativeGlassSpec, bool) { return ui.NativeGlassSpec{}, false }
+func (interactiveSurface) NativeGlass() (ui.NativeGlassSpec, bool) {
+	return ui.NativeGlassSpec{}, false
+}
 
 func (s Surface) String() string {
 	if s.Kind == KindDark {

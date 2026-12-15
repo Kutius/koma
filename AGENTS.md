@@ -7,7 +7,7 @@ Native Windows screenshot and annotation app (Go + MyGo Direct3D 11, `CGO_ENABLE
 ```powershell
 # Unit, headless UI, and static architecture invariant tests
 $env:CGO_ENABLED="0"; go test -count=1 ./...
-go tool mygo vet ./...
+go tool mygo vet .
 
 # Visual QA PNG previews
 $env:KOMA_PREVIEW_DIR = ".\scratch\previews"; go test -count=1 -run TestKomaGlassworkAndToolbarClicks ./internal/app

@@ -21,10 +21,10 @@ func (p *overlayPane) renderInlineTextEditor(c *ui.Context, viewW, viewH float32
 	scale := (pxToDipX + pxToDipY) * 0.5
 
 	dipX, dipY := p.textEditPt.X*pxToDipX, p.textEditPt.Y*pxToDipY
-	fs := max(float32(12), canvas.ClampFontSize(float32(p.fontSize))*scale)
+	fs := max(float32(8), canvas.ClampFontSizePx(canvas.ClampFontSize(float32(p.fontSize))*p.pxScale())*scale)
 	boxW := clamp32(fs*10.5, 210, 420)
 	const gripW float32 = 16
-	minH := max(float32(34), fs*1.55)
+	minH := max(float32(28), fs*1.35)
 	x0, y0, x1, y1 := p.normSel()
 	if avail := x1 - x0 - gripW - 24; avail > 140 && boxW > avail {
 		boxW = avail
@@ -177,10 +177,10 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 
 		glassSep(c, inks)
 
-		if glassToolBtnDisabled(c, inks, icons.Undo, "撤销", "撤销 (Ctrl+Z)", len(p.undoStack) == 0) {
+		if glassToolBtnDisabled(c, inks, icons.Undo, "撤销", primaryShortcutTip("撤销", "Z"), len(p.undoStack) == 0) {
 			p.undo()
 		}
-		if glassToolBtnDisabled(c, inks, icons.Redo, "重做", "重做 (Ctrl+Y)", len(p.redoStack) == 0) {
+		if glassToolBtnDisabled(c, inks, icons.Redo, "重做", "重做 ("+redoShortcutLabel+")", len(p.redoStack) == 0) {
 			p.redo()
 		}
 
@@ -193,7 +193,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		}
 		ocrTip := FormatHotkeyTooltip("提取文字", appRef.LocalShortcut(LocalActionOCR))
 		if appRef != nil && appRef.OCRAutoCopy() {
-			ocrTip += " · 自动复制（按住 Alt 点击留在画面选字）"
+			ocrTip += " · 自动复制（按住 " + altModLabel + " 点击留在画面选字）"
 		}
 		if glassToolBtn(c, inks, icons.OCR, "提取文字", ocrTip, p.liveOCR.Active, false) {
 			p.liveOCRSkipAutoCopy = c.Modifiers()&ui.Alt != 0
@@ -210,7 +210,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			p.commitEdit(viewW, viewH)
 			return
 		}
-		if glassToolBtn(c, inks, icons.Save, "保存", "保存 (Ctrl+S)", false, false) {
+		if glassToolBtn(c, inks, icons.Save, "保存", primaryShortcutTip("保存", "S"), false, false) {
 			p.commitSave(viewW, viewH)
 			return
 		}

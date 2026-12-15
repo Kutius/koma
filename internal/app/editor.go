@@ -214,7 +214,7 @@ func (e *EditorState) triggerSmartRedact() {
 	e.tool = canvas.ToolPixelate
 	appRef := e.app
 	if msg, ok := e.startSmartRedact(appRef, e.baseImg, e.baseImg.Bounds(), canvas.ToolPixelate, e.mosaicStyle,
-		int(math.Round(e.blockSize)), &e.annotSession,
+		max(6, int(math.Round(e.blockSize*float64(e.pxScale())))), &e.annotSession,
 		"已智能打码 %d 处敏感信息", "未发现新的敏感信息 · 点击文字可单独打码",
 		func() {
 			if appRef != nil {
@@ -248,6 +248,7 @@ func (e *EditorState) loadOwnedImage(img *image.RGBA, pngBytes []byte, title str
 	}
 	e.cancelTextEdit()
 	e.resetDocumentState(true)
+	e.displayScale = 1
 	e.baseImg = img
 	e.basePNG = pngBytes
 	e.fitPending = true
@@ -678,7 +679,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 	if e.settingsOpen && e.anySettingsSelectOpen() {
 		return
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyComma) {
+	if matchPrimaryShortcut(c, ui.KeyComma) {
 		if e.settingsOpen && e.settingsTab == settingsTabGeneral {
 			e.CloseSettings()
 		} else {
@@ -686,7 +687,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		}
 		return
 	}
-	if c.Shortcut(0, ui.KeyF1) {
+	if c.Shortcut(0, ui.KeyF1) || matchPrimaryShortcut(c, ui.KeySlash) {
 		if e.settingsOpen && e.settingsTab == settingsTabShortcuts {
 			e.CloseSettings()
 		} else {
@@ -732,28 +733,28 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		return
 	}
 	if e.liveOCR.Active && !c.FocusTakesText() {
-		if c.Shortcut(ui.Ctrl, ui.KeyA) && !e.liveOCR.Loading {
+		if matchPrimaryShortcut(c, ui.KeyA) && !e.liveOCR.Loading {
 			e.liveOCR.SelectAll()
 			return
 		}
-		if (c.Shortcut(ui.Ctrl, ui.KeyC) || c.Shortcut(0, ui.KeyEnter)) && !e.liveOCR.Loading && e.liveOCR.HasText() {
+		if (matchPrimaryShortcut(c, ui.KeyC) || c.Shortcut(0, ui.KeyEnter)) && !e.liveOCR.Loading && e.liveOCR.HasText() {
 			e.copyLiveOCRText()
 			return
 		}
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyC) && !c.FocusTakesText() {
+	if matchPrimaryShortcut(c, ui.KeyC) && !c.FocusTakesText() {
 		e.copyComposite()
 		return
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyV) && !c.FocusTakesText() {
+	if matchPrimaryShortcut(c, ui.KeyV) && !c.FocusTakesText() {
 		e.app.PasteFromClipboard()
 		return
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyS) {
+	if matchPrimaryShortcut(c, ui.KeyS) {
 		e.saveComposite()
 		return
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyO) {
+	if matchPrimaryShortcut(c, ui.KeyO) {
 		e.app.OpenImageFromDisk()
 		return
 	}
@@ -761,19 +762,19 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		e.pinComposite()
 		return
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyZ) && !c.FocusTakesText() {
+	if matchPrimaryShortcut(c, ui.KeyZ) && !c.FocusTakesText() {
 		e.undo()
 		return
 	}
-	if (c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyZ) || c.Shortcut(ui.Ctrl, ui.KeyY)) && !c.FocusTakesText() {
+	if matchRedoShortcut(c) && !c.FocusTakesText() {
 		e.redo()
 		return
 	}
-	if c.Shortcut(ui.Ctrl, ui.Key0) && e.baseImg != nil {
+	if matchPrimaryShortcut(c, ui.Key0) && e.baseImg != nil {
 		e.fitPending = true
 		return
 	}
-	if c.Shortcut(ui.Ctrl, ui.Key1) && e.baseImg != nil {
+	if matchPrimaryShortcut(c, ui.Key1) && e.baseImg != nil {
 		e.resetZoomActual()
 		return
 	}
@@ -786,7 +787,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		e.applyCrop()
 		return
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyD) && e.selectedAnn() != nil {
+	if matchPrimaryShortcut(c, ui.KeyD) && e.selectedAnn() != nil {
 		e.duplicateSelectedAnn(16, 16)
 		return
 	}

@@ -23,7 +23,7 @@ func SystemFontFamilies() []string {
 		out := make([]string, 0, len(raw))
 		for _, f := range raw {
 			name := strings.TrimSpace(f.Name)
-			if name == "" || strings.HasPrefix(name, "@") {
+			if name == "" || strings.HasPrefix(name, "@") || strings.HasPrefix(name, ".") {
 				continue
 			}
 			low := strings.ToLower(name)
@@ -242,7 +242,7 @@ func FontPicker(c *ui.Context, props FontPickerProps) bool {
 			}
 
 			if len(entries) == 0 {
-				ui.Box(c.Key(props.Key+"-empty")).Height(56).Center().Children(func() {
+				ui.Box(c.Key(props.Key + "-empty")).Height(56).Center().Children(func() {
 					ui.Text(c, "无匹配字体").FontSize(12).TextColor(inks.Secondary).SingleLine()
 				})
 				return
@@ -253,10 +253,10 @@ func FontPicker(c *ui.Context, props FontPickerProps) bool {
 				hoverBg = ui.RGBA(255, 255, 255, 0.12)
 			}
 
-			ui.Scroll(c.Key(props.Key+"-scroll")).MaxHeight(240).Gap(2).Children(func() {
+			ui.Scroll(c.Key(props.Key + "-scroll")).MaxHeight(240).Gap(2).Children(func() {
 				for _, ent := range entries {
 					isSelected := ent.value == strings.TrimSpace(*props.Selected)
-					row := ui.Row(c.Key("font-opt-" + ent.value)).
+					row := ui.Row(c.Key("font-opt-"+ent.value)).
 						Height(30).Padding(0, 10, 0, 10).Gap(8).Radius(10).
 						AlignItems(ui.Center).
 						Role(ui.RoleButton).Label(ent.label).
