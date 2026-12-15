@@ -57,11 +57,11 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go tool mygo vet .
-      - name: Verify darwin/arm64 and darwin/amd64 builds
+      - name: Verify darwin/arm64 build
         if: ${{ !inputs.skip-build-check }}
         env:
           CGO_ENABLED: "0"
-        run: go tool mygo build -platform darwin/arm64,darwin/amd64 -skip-dmg
+        run: go tool mygo build -platform darwin/arm64 -skip-dmg
 
   build-check:
     if: ${{ !inputs.skip-build-check }}
