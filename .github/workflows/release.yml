@@ -1,8 +1,8 @@
 # Pushing a tag such as v0.9.6, or triggering this workflow manually from the
-# Actions tab (`gh workflow run release.yml`), runs the Windows test suite,
-# cross-compiles and signs Windows + macOS (Apple Silicon) builds on a single
-# ubuntu-latest runner (no macOS runner queue), uploads all release assets and
-# signed delta updates, and publishes the release with notes from CHANGELOG.md.
+# Actions tab (`gh workflow run release.yml`), cross-compiles and signs
+# Windows + macOS (Apple Silicon) builds on a single ubuntu-latest runner
+# (no macOS runner queue), uploads all release assets and signed delta updates,
+# and publishes the release with notes from CHANGELOG.md.
 name: Release
 
 on:
@@ -18,13 +18,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    uses: ./.github/workflows/ci.yml
-    with:
-      skip-build-check: true
-
   draft-release:
-    needs: [verify]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

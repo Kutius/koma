@@ -9,11 +9,6 @@ on:
     paths-ignore:
       - "LICENSE"
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      skip-build-check:
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -59,7 +54,6 @@ jobs:
 
   build-check:
     name: Cross-Platform Compile Check
-    if: ${{ !inputs.skip-build-check }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
