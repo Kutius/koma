@@ -12,7 +12,73 @@ import (
 	"koma/resources"
 )
 
-var appIconPNGCache sync.Map // map[int][]byte
+var (
+	appIconPNGCache      sync.Map // map[int][]byte
+	trayTemplatePNGCache sync.Map // map[int][]byte
+)
+
+// TrayTemplatePNG returns a crisp monochrome black-and-alpha optical viewfinder
+// template icon sized for the macOS menu bar (IconIsTemplate: true), cached per size.
+func TrayTemplatePNG(size int) []byte {
+	if size <= 0 {
+		size = 36
+	}
+	if cached, ok := trayTemplatePNGCache.Load(size); ok {
+		return slices.Clone(cached.([]byte))
+	}
+
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	s := float64(size)
+	cx, cy := s*0.5, s*0.5
+	stroke := max(1.8, s*0.095)
+
+	// Rounded viewfinder square frame + centered precision optical aperture ring + lens dot.
+	halfFrame := s * 0.37
+	cornerR := s * 0.13
+	ringR := s * 0.19
+	dotR := s * 0.065
+
+	roundedBoxSDF := func(px, py, hx, hy, r float64) float64 {
+		qx := math.Abs(px) - (hx - r)
+		qy := math.Abs(py) - (hy - r)
+		ox := max(0.0, qx)
+		oy := max(0.0, qy)
+		return math.Hypot(ox, oy) + min(max(qx, qy), 0.0) - r
+	}
+
+	for y := range size {
+		py := (float64(y) + 0.5) - cy
+		for x := range size {
+			px := (float64(x) + 0.5) - cx
+
+			// Outer rounded viewfinder border (with subtle corner-bracket optical breaks at cardinal midpoints).
+			dBox := math.Abs(roundedBoxSDF(px, py, halfFrame, halfFrame, cornerR)) - stroke*0.5
+			// Leave small 20% optical crosshair notches on top/bottom/left/right midpoints for a crisp camera-frame silhouette.
+			gapHalf := s * 0.075
+			if (math.Abs(px) < gapHalf && math.Abs(py) > halfFrame-stroke*1.5) ||
+				(math.Abs(py) < gapHalf && math.Abs(px) > halfFrame-stroke*1.5) {
+				dBox = max(dBox, gapHalf-min(math.Abs(px), math.Abs(py)))
+			}
+
+			// Inner precision lens ring and center dot.
+			dist := math.Hypot(px, py)
+			dRing := math.Abs(dist-ringR) - stroke*0.44
+			dDot := dist - dotR
+
+			d := min(dBox, min(dRing, dDot))
+			cov := min(1.0, max(0.0, 0.5-d))
+			if cov > 0.002 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: clampU8(cov * 255.0)})
+			}
+		}
+	}
+
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	out := buf.Bytes()
+	trayTemplatePNGCache.Store(size, out)
+	return slices.Clone(out)
+}
 
 // AppIconPNG returns Koma's embedded resources/icon.png scaled to size×size as a
 // straight-alpha NRGBA PNG, cached per size for zero-overhead reuse.

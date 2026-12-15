@@ -174,7 +174,7 @@ func drawTextAnnotationLive(p *ui.Painter, a Annotation, sx, sy, zoom float32) {
 	if txt == "" {
 		txt = "Text"
 	}
-	fs := ClampFontSize(a.FontSize)
+	fs := ClampFontSizePx(a.FontSize)
 	lines := strings.Split(txt, "\n")
 
 	if a.Filled {

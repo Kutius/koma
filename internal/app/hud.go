@@ -21,6 +21,7 @@ type hudBase struct {
 
 func (b *hudBase) attach(nw *mygo.Window, rect mygo.Rectangle, onClosed func()) {
 	nw.SetContentProtection(true)
+	configureFloatingWindowBounds(nw, true, rect)
 	nw.OnClosed(func() {
 		b.mu.Lock()
 		if b.win == nw {
@@ -148,6 +149,7 @@ func (h *globalToastHUD) showOnMain(seq uint64) {
 		Frameless:         true,
 		Transparent:       true,
 		AlwaysOnTop:       true,
+		Panel:             isMacOS,
 		SkipTaskbar:       true,
 		DisableShadow:     true,
 		DisableResize:     true,
@@ -235,6 +237,7 @@ func (d *delayCountdownHUD) Show(seconds int, onCancel func()) {
 		Frameless:     true,
 		Transparent:   true,
 		AlwaysOnTop:   true,
+		Panel:         isMacOS,
 		SkipTaskbar:   true,
 		DisableShadow: true,
 		DisableResize: true,

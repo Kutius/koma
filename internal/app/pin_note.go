@@ -118,11 +118,13 @@ func (a *App) registerPinWindow(pw *PinWindow, title string, x, y, w, h int) {
 		Height:       h,
 		Frameless:    true,
 		AlwaysOnTop:  true,
+		Panel:        isMacOS,
 		SkipTaskbar:  true,
 		CornerRadius: 12,
 		Content:      ui.View(pw.view),
 	})
 	pw.setWindow(win)
+	configureFloatingWindow(win, false)
 
 	a.mu.Lock()
 	a.pins = append(a.pins, pw)
@@ -341,8 +343,10 @@ func (p *PinWindow) renderColorPinView(c *ui.Context, hovered bool) {
 				return true
 			}
 		case ui.InputScroll:
-			if ev.Mods&(ui.Alt|ui.Ctrl) != 0 {
-				if ev.DY < 0 {
+			if ev.Mods&ui.Alt != 0 || hasPrimaryMod(ev.Mods) {
+				if ev.Precise {
+					p.applyOpacityDelta(-float64(ev.DY) * 0.0025)
+				} else if ev.DY < 0 {
 					p.applyOpacityDelta(0.08)
 				} else if ev.DY > 0 {
 					p.applyOpacityDelta(-0.08)
@@ -380,7 +384,7 @@ func (p *PinWindow) renderColorPinView(c *ui.Context, hovered bool) {
 			{"rgb", "RGB", rgbStr},
 			{"hsl", "HSL", hslStr},
 		} {
-			row := ui.Row(c.Key("pin-col-" + item.k)).
+			row := ui.Row(c.Key("pin-col-"+item.k)).
 				Height(28).Padding(0, 8, 0, 8).Radius(7).AlignItems(ui.Center).
 				Role(ui.RoleButton).Label("复制 " + item.val).
 				Cursor(ui.CursorPointer).Tooltip("点击复制 " + item.val)
@@ -431,20 +435,39 @@ func (p *PinWindow) renderTextPinView(c *ui.Context, hovered bool) {
 			}
 		case ui.InputScroll:
 			if ev.Mods&ui.Alt != 0 {
-				if ev.DY < 0 {
+				if ev.Precise {
+					p.applyOpacityDelta(-float64(ev.DY) * 0.0025)
+				} else if ev.DY < 0 {
 					p.applyOpacityDelta(0.08)
 				} else if ev.DY > 0 {
 					p.applyOpacityDelta(-0.08)
 				}
 				return true
 			}
-			if ev.Mods&ui.Ctrl != 0 {
-				if ev.DY < 0 {
-					p.noteFontSize = min(float32(28), fs+1.5)
-				} else if ev.DY > 0 {
-					p.noteFontSize = max(float32(10), fs-1.5)
+			if hasPrimaryMod(ev.Mods) {
+				if ev.Precise {
+					if (p.fontWheelAccum > 0 && ev.DY < 0) || (p.fontWheelAccum < 0 && ev.DY > 0) {
+						p.fontWheelAccum = 0
+					}
+					p.fontWheelAccum += ev.DY
+					const stepThreshold float32 = 28
+					if p.fontWheelAccum <= -stepThreshold {
+						p.fontWheelAccum = 0
+						p.noteFontSize = min(float32(28), fs+1.5)
+						p.flashHUD(fmt.Sprintf("字号 %.0f px", p.noteFontSize))
+					} else if p.fontWheelAccum >= stepThreshold {
+						p.fontWheelAccum = 0
+						p.noteFontSize = max(float32(10), fs-1.5)
+						p.flashHUD(fmt.Sprintf("字号 %.0f px", p.noteFontSize))
+					}
+				} else {
+					if ev.DY < 0 {
+						p.noteFontSize = min(float32(28), fs+1.5)
+					} else if ev.DY > 0 {
+						p.noteFontSize = max(float32(10), fs-1.5)
+					}
+					p.flashHUD(fmt.Sprintf("字号 %.0f px", p.noteFontSize))
 				}
-				p.flashHUD(fmt.Sprintf("字号 %.0f px", p.noteFontSize))
 				return true
 			}
 			p.scrollY = max(float32(0), p.scrollY+ev.DY)
@@ -495,7 +518,7 @@ func (p *PinWindow) renderSimplePinHoverBar(c *ui.Context, onCopy func()) {
 	bar.Clicked()
 	glasswork.WithTooltipGroup(c, bar, "pin-simple-bar", func() {
 		inks := glasswork.KindDark.Inks()
-		if glassMiniBtn(c, inks, icons.Copy, "复制 (Ctrl+C)", false, false) && onCopy != nil {
+		if glassMiniBtn(c, inks, icons.Copy, primaryShortcutTip("复制", "C"), false, false) && onCopy != nil {
 			onCopy()
 		}
 		if glassMiniBtn(c, inks, icons.Collapse, "收起为标题条 (H)", false, false) {

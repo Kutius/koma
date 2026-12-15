@@ -103,3 +103,35 @@ func TestAppIconPNGUsesStraightAlphaNRGBA(t *testing.T) {
 		t.Fatalf("AppIconPNG(128) cache was mutated by caller write")
 	}
 }
+
+func TestTrayTemplatePNGValid(t *testing.T) {
+	data := TrayTemplatePNG(36)
+	if len(data) == 0 {
+		t.Fatalf("TrayTemplatePNG(36) returned empty bytes")
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("TrayTemplatePNG(36) invalid PNG: %v", err)
+	}
+	if img.Bounds().Dx() != 36 || img.Bounds().Dy() != 36 {
+		t.Fatalf("TrayTemplatePNG(36) bounds = %v", img.Bounds())
+	}
+	if img.ColorModel() != color.NRGBAModel {
+		t.Fatalf("TrayTemplatePNG(36) must encode straight-alpha NRGBA, got %T", img.ColorModel())
+	}
+	nonZero := 0
+	for y := range 36 {
+		for x := range 36 {
+			r, g, b, a := img.At(x, y).RGBA()
+			if a > 0 {
+				nonZero++
+				if r != 0 || g != 0 || b != 0 {
+					t.Fatalf("template icon pixel (%d,%d) must be monochrome black, got RGB=(%d,%d,%d)", x, y, r, g, b)
+				}
+			}
+		}
+	}
+	if nonZero < 60 {
+		t.Fatalf("template icon silhouette too sparse: %d lit pixels", nonZero)
+	}
+}

@@ -149,15 +149,17 @@ func (e *EditorState) LoadImage(img *image.RGBA, title string) {
 	e.loadOwnedImage(canvas.CloneRGBA(img), nil, title)
 }
 
-func (e *EditorState) ActiveTool() canvas.Tool             { return e.tool }
-func (e *EditorState) MosaicStyle() canvas.MosaicStyle     { return e.mosaicStyle }
-func (e *EditorState) TextEditing() bool                   { return e.textEditing }
-func (e *EditorState) LiveOCRActive() bool                 { return e.liveOCR.Active }
-func (e *EditorState) LiveOCRSelectedText() string         { return e.liveOCR.SelectedText() }
-func (e *EditorState) SettingsOpen() bool                  { return e.settingsOpen }
-func (e *EditorState) SettingsOnShortcutsTab() bool        { return e.settingsOpen && e.settingsTab == settingsTabShortcuts }
-func (e *EditorState) RecordingHotkey() HotkeyAction       { return e.recordingHotkey }
-func (e *EditorState) RecordingLocalAction() LocalAction   { return e.recordingLocalAction }
+func (e *EditorState) ActiveTool() canvas.Tool         { return e.tool }
+func (e *EditorState) MosaicStyle() canvas.MosaicStyle { return e.mosaicStyle }
+func (e *EditorState) TextEditing() bool               { return e.textEditing }
+func (e *EditorState) LiveOCRActive() bool             { return e.liveOCR.Active }
+func (e *EditorState) LiveOCRSelectedText() string     { return e.liveOCR.SelectedText() }
+func (e *EditorState) SettingsOpen() bool              { return e.settingsOpen }
+func (e *EditorState) SettingsOnShortcutsTab() bool {
+	return e.settingsOpen && e.settingsTab == settingsTabShortcuts
+}
+func (e *EditorState) RecordingHotkey() HotkeyAction     { return e.recordingHotkey }
+func (e *EditorState) RecordingLocalAction() LocalAction { return e.recordingLocalAction }
 
 func (e *EditorState) Annotations() []canvas.Annotation {
 	return canvas.CloneAnnotations(e.annotations)

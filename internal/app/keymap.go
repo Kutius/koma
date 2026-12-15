@@ -35,25 +35,8 @@ const (
 	LocalActionWindowStyle LocalAction = "window_style"
 )
 
-// Default global and in-app shortcut accelerators.
-const (
-	DefaultHotkeyArea   = "Ctrl+Shift+A"
-	DefaultHotkeyLong   = "Ctrl+Shift+L"
-	DefaultHotkeyOCR    = "Ctrl+Shift+O"
-	DefaultHotkeyFull   = "Ctrl+Shift+S"
-	DefaultHotkeyDelay  = "Ctrl+Shift+D"
-	DefaultHotkeyPin    = "Ctrl+Shift+P"
-	DefaultHotkeyRepeat = ""
-
-	DefaultLocalOCR         = "Shift+C"
-	DefaultLocalPin         = "Ctrl+T"
-	DefaultLocalLongCapture = "L"
-	DefaultLocalEditStudio  = "E"
-	DefaultLocalSmartRedact = "Shift+X"
-	DefaultLocalWindowStyle = "W"
-
-	legacyPinAlias = "Ctrl+P"
-)
+// Default global and in-app shortcut accelerators are defined per-platform in
+// platform_darwin.go (macOS ⌃⌘ / ⌘ conventions) and platform_other.go (Windows/Linux Ctrl conventions).
 
 type hotkeyMeta struct {
 	Action  HotkeyAction
@@ -182,7 +165,7 @@ func (a *App) LocalShortcutBinding(action LocalAction) (ui.Modifiers, ui.Key, bo
 }
 
 // MatchLocalShortcut reports whether the configured shortcut for action fired on c.
-// When LocalActionPin is at its default (Ctrl+T), the legacy Ctrl+P alias also matches.
+// When LocalActionPin is at its default, the legacy Pin alias (⌘P / Ctrl+P) also matches.
 func (a *App) MatchLocalShortcut(c *ui.Context, action LocalAction) bool {
 	if a == nil {
 		return false
@@ -193,7 +176,7 @@ func (a *App) MatchLocalShortcut(c *ui.Context, action LocalAction) bool {
 	if b.valid && c.Shortcut(b.mods, b.key) {
 		return true
 	}
-	return action == LocalActionPin && b == defaultLocalBindings[LocalActionPin] && c.Shortcut(ui.Ctrl, ui.KeyP)
+	return action == LocalActionPin && b == defaultLocalBindings[LocalActionPin] && matchPrimaryShortcut(c, ui.KeyP)
 }
 
 // SetLocalShortcut updates or clears (acc == "") one in-app action shortcut,
@@ -463,13 +446,57 @@ func (a *App) ResetDefaultHotkeys() error {
 	return nil
 }
 
-// FormatHotkeyDisplay formats a canonical accelerator (e.g. "Ctrl+Shift+A") for UI display.
+// FormatHotkeyDisplay formats a canonical accelerator (e.g. "Ctrl+Shift+A" or "Ctrl+Super+A") for UI display.
 func FormatHotkeyDisplay(acc string) string {
 	acc = strings.TrimSpace(acc)
 	if acc == "" {
 		return "未设置"
 	}
 	parts := strings.Split(acc, "+")
+	if isMacOS {
+		var sb strings.Builder
+		for _, p := range parts {
+			switch p {
+			case "Ctrl":
+				sb.WriteString("⌃")
+			case "Alt":
+				sb.WriteString("⌥")
+			case "Shift":
+				sb.WriteString("⇧")
+			case "Super":
+				sb.WriteString("⌘")
+			case "Enter":
+				sb.WriteString("↩")
+			case "Backspace":
+				sb.WriteString("⌫")
+			case "Delete":
+				sb.WriteString("⌦")
+			case "Escape":
+				sb.WriteString("⎋")
+			case "Up":
+				sb.WriteString("↑")
+			case "Down":
+				sb.WriteString("↓")
+			case "Left":
+				sb.WriteString("←")
+			case "Right":
+				sb.WriteString("→")
+			case "NumDec":
+				sb.WriteString("Num.")
+			case "NumAdd":
+				sb.WriteString("Num+")
+			case "NumSub":
+				sb.WriteString("Num-")
+			case "NumMult":
+				sb.WriteString("Num*")
+			case "NumDiv":
+				sb.WriteString("Num/")
+			default:
+				sb.WriteString(p)
+			}
+		}
+		return sb.String()
+	}
 	for i, p := range parts {
 		switch p {
 		case "Super":
@@ -547,6 +574,9 @@ func parseShortcutInput(ev ui.InputEvent, allowSolo bool) (acc string, clear, ca
 		return "", false, false, true, ""
 	}
 	if !allowSolo && !keyAllowsSolo && ev.Mods&(ui.Ctrl|ui.Alt|ui.Super) == 0 {
+		if isMacOS {
+			return "", false, false, false, "请搭配 ⌃、⌥ 或 ⌘ 组合键"
+		}
 		return "", false, false, false, "请搭配 Ctrl、Alt 或 Win 组合键"
 	}
 	return formatCanonicalAccelerator(ev.Mods, keyName), false, false, false, ""
@@ -586,11 +616,11 @@ func parseAcceleratorParts(acc string) (ui.Modifiers, string, bool) {
 			switch strings.ToLower(tok) {
 			case "ctrl", "control":
 				mods |= ui.Ctrl
-			case "alt":
+			case "alt", "option", "opt":
 				mods |= ui.Alt
 			case "shift":
 				mods |= ui.Shift
-			case "super", "win", "meta":
+			case "super", "win", "meta", "cmd", "command":
 				mods |= ui.Super
 			default:
 				return 0, "", false
@@ -716,7 +746,7 @@ func localShortcutConflict(mods ui.Modifiers, key ui.Key) string {
 		case ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown:
 			return "调整选区边界"
 		}
-	case ui.Ctrl:
+	case primaryMod:
 		switch key {
 		case ui.KeyC:
 			return "复制"
@@ -739,7 +769,7 @@ func localShortcutConflict(mods ui.Modifiers, key ui.Key) string {
 		case ui.Key0, ui.Key1:
 			return "缩放画布"
 		}
-	case ui.Ctrl | ui.Shift:
+	case primaryMod | ui.Shift:
 		if key == ui.KeyZ {
 			return "重做"
 		}

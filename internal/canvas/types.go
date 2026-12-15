@@ -97,19 +97,19 @@ func (s MosaicStyle) Name() string {
 
 // Annotation represents a single vector or raster-region annotation in image coordinates.
 type Annotation struct {
-	ID          int
-	Kind        Tool
-	Start       PointF
-	End         PointF
-	Points      []PointF // used by ToolPen, ToolHighlighter
-	Color       ui.Color
-	StrokeWidth float32
-	Filled      bool        // Rect/Ellipse filled translucent; Text pill background
-	Rounded     bool        // Rect rounded corners
-	Text        string      // ToolText
-	FontFamily  string      // ToolText custom font family ("" = system default)
-	FontSize    float32     // ToolText / ToolCounter radius
-	CounterNum  int         // ToolCounter
+	ID             int
+	Kind           Tool
+	Start          PointF
+	End            PointF
+	Points         []PointF // used by ToolPen, ToolHighlighter
+	Color          ui.Color
+	StrokeWidth    float32
+	Filled         bool        // Rect/Ellipse filled translucent; Text pill background
+	Rounded        bool        // Rect rounded corners
+	Text           string      // ToolText
+	FontFamily     string      // ToolText custom font family ("" = system default)
+	FontSize       float32     // ToolText / ToolCounter radius
+	CounterNum     int         // ToolCounter
 	BlockSize      int         // ToolPixelate intensity (px)
 	MosaicStyle    MosaicStyle // ToolPixelate visual finish
 	LoupeZoom      float32     // ToolLoupe magnification (2.0 / 3.0 / 4.0)
@@ -162,7 +162,7 @@ func (a Annotation) Bounds() (minX, minY, maxX, maxY float32) {
 		r := CounterRadius(a) + 1.5
 		return a.Start.X - r, a.Start.Y - r, a.Start.X + r, a.Start.Y + r
 	case ToolText:
-		fs := ClampFontSize(a.FontSize)
+		fs := ClampFontSizePx(a.FontSize)
 		lines := strings.Split(strings.ReplaceAll(a.Text, "\r\n", "\n"), "\n")
 		maxW := fs * 1.6
 		for _, line := range lines {
@@ -253,8 +253,9 @@ var CounterSizeSteps = []struct {
 }
 
 const (
-	MinFontSize float32 = 12
-	MaxFontSize float32 = 72
+	MinFontSize         float32 = 12
+	MaxFontSize         float32 = 72
+	MaxPhysicalFontSize float32 = 240
 )
 
 func ClampFontSize(fs float32) float32 {
@@ -262,6 +263,14 @@ func ClampFontSize(fs float32) float32 {
 		return 22
 	}
 	return min(MaxFontSize, max(MinFontSize, fs))
+}
+
+// ClampFontSizePx normalizes physical image-pixel font sizes (supporting HiDPI / Retina 2x–3x).
+func ClampFontSizePx(fs float32) float32 {
+	if fs <= 0 {
+		return 22
+	}
+	return min(MaxPhysicalFontSize, max(MinFontSize, fs))
 }
 
 func stepStop[T any](stops []T, val func(T) float32, cur, eps float32, delta int) float32 {
@@ -296,7 +305,7 @@ func CounterRadius(a Annotation) float32 {
 	if a.FontSize <= 0 {
 		return 14
 	}
-	return min(float32(26), max(float32(10), a.FontSize))
+	return min(float32(78), max(float32(10), a.FontSize))
 }
 
 // RelativeLuminance returns WCAG 2.1 relative luminance in [0, 1] for an sRGB color.

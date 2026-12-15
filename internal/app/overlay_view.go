@@ -320,10 +320,10 @@ func (p *overlayPane) handleSelectionShortcuts(c *ui.Context, viewW, viewH float
 		p.liveOCRSkipAutoCopy = false
 		p.toggleLiveOCR(viewW, viewH)
 		return true
-	case p.liveOCR.Active && !c.FocusTakesText() && c.Shortcut(ui.Ctrl, ui.KeyA) && !p.liveOCR.Loading:
+	case p.liveOCR.Active && !c.FocusTakesText() && matchPrimaryShortcut(c, ui.KeyA) && !p.liveOCR.Loading:
 		p.liveOCR.SelectAll()
 		return true
-	case p.liveOCR.Active && !c.FocusTakesText() && (c.Shortcut(0, ui.KeyEnter) || c.Shortcut(ui.Ctrl, ui.KeyC)) && !p.liveOCR.Loading && p.liveOCR.HasText():
+	case p.liveOCR.Active && !c.FocusTakesText() && (c.Shortcut(0, ui.KeyEnter) || matchPrimaryShortcut(c, ui.KeyC)) && !p.liveOCR.Loading && p.liveOCR.HasText():
 		p.armKeyClose(c, ui.KeyEnter, func() {
 			p.copyLiveOCRText(true)
 		})
@@ -333,12 +333,12 @@ func (p *overlayPane) handleSelectionShortcuts(c *ui.Context, viewW, viewH float
 			p.commitCopy(viewW, viewH)
 		})
 		return p.session.isClosed()
-	case c.Shortcut(ui.Ctrl, ui.KeyC) && !c.FocusTakesText():
+	case matchPrimaryShortcut(c, ui.KeyC) && !c.FocusTakesText():
 		p.armKeyClose(c, ui.KeyC, func() {
 			p.commitCopy(viewW, viewH)
 		})
 		return p.session.isClosed()
-	case c.Shortcut(ui.Ctrl, ui.KeyS):
+	case matchPrimaryShortcut(c, ui.KeyS):
 		p.armKeyClose(c, ui.KeyS, func() {
 			p.commitSave(viewW, viewH)
 		})
@@ -368,10 +368,10 @@ func (p *overlayPane) handleSelectionShortcuts(c *ui.Context, viewW, viewH float
 	if c.FocusTakesText() {
 		return false
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyZ) {
+	if matchPrimaryShortcut(c, ui.KeyZ) {
 		p.undo()
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyY) || c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyZ) {
+	if matchRedoShortcut(c) {
 		p.redo()
 	}
 	if app.MatchLocalShortcut(c, LocalActionSmartRedact) {
@@ -380,7 +380,7 @@ func (p *overlayPane) handleSelectionShortcuts(c *ui.Context, viewW, viewH float
 	if app.MatchLocalShortcut(c, LocalActionWindowStyle) {
 		p.cycleCleanWindowMode()
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyD) && p.selectedAnn() != nil {
+	if matchPrimaryShortcut(c, ui.KeyD) && p.selectedAnn() != nil {
 		p.duplicateSelectedAnn(16, 16)
 	}
 	if c.Shortcut(0, ui.KeyI) && p.activeTool != canvas.ToolSelect && !p.liveOCR.Active {
@@ -518,7 +518,20 @@ func (p *overlayPane) handleOverlaySurfaceInput(ev ui.InputEvent, viewW, viewH f
 	switch ev.Kind {
 	case ui.InputScroll:
 		if !p.hasSelection && !otherHasSelection && p.dragMode == dragNone && p.isSnapEnabled() {
-			if ev.DY < 0 {
+			if ev.Precise {
+				if (p.snapWheelAccum > 0 && ev.DY < 0) || (p.snapWheelAccum < 0 && ev.DY > 0) {
+					p.snapWheelAccum = 0
+				}
+				p.snapWheelAccum += ev.DY
+				const stepThreshold float32 = 28
+				if p.snapWheelAccum <= -stepThreshold {
+					p.snapWheelAccum = 0
+					p.stepSnapHierarchy(1, false, viewW, viewH)
+				} else if p.snapWheelAccum >= stepThreshold {
+					p.snapWheelAccum = 0
+					p.stepSnapHierarchy(-1, false, viewW, viewH)
+				}
+			} else if ev.DY < 0 {
 				p.stepSnapHierarchy(1, false, viewW, viewH)
 			} else if ev.DY > 0 {
 				p.stepSnapHierarchy(-1, false, viewW, viewH)

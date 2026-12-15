@@ -165,11 +165,13 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 
 		case ui.InputScroll:
 			dw, dh := e.docSize()
-			tallScroll := ev.Mods&ui.Ctrl == 0 && !ev.Precise && dh > dw*2 && float32(dh)*e.zoom > e.lastViewH-160
+			tallScroll := !hasPrimaryMod(ev.Mods) && !ev.Precise && dh > dw*2 && float32(dh)*e.zoom > e.lastViewH-160
 			if tallScroll {
 				e.panY = clamp32(e.panY-ev.DY, e.lastViewH-140-float32(dh)*e.zoom, 92)
-			} else if ev.Mods&ui.Ctrl != 0 || !ev.Precise {
-				if ev.DY < 0 {
+			} else if hasPrimaryMod(ev.Mods) || !ev.Precise {
+				if ev.Precise {
+					e.zoomAround(ev.X, ev.Y, float32(math.Exp(-float64(ev.DY)*0.006)))
+				} else if ev.DY < 0 {
 					e.zoomAround(ev.X, ev.Y, 1.15)
 				} else if ev.DY > 0 {
 					e.zoomAround(ev.X, ev.Y, 1.0/1.15)
@@ -503,7 +505,7 @@ func (e *EditorState) renderStudioInlineTextEditor(c *ui.Context, tk appleTokens
 	bw, bh := float32(e.baseImg.Bounds().Dx()), float32(e.baseImg.Bounds().Dy())
 	dipX := e.panX + e.textEditPt.X*e.zoom
 	dipY := e.panY + e.textEditPt.Y*e.zoom
-	fs := max(float32(12), canvas.ClampFontSize(float32(e.fontSize))*e.zoom)
+	fs := max(float32(8), canvas.ClampFontSizePx(canvas.ClampFontSize(float32(e.fontSize))*e.pxScale())*e.zoom)
 	boxW := clamp32(fs*10.5, 210, 420)
 	const gripW float32 = 16
 	minH := max(float32(34), fs*1.55)

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -118,6 +119,7 @@ type overlayPane struct {
 	snapPinned     bool
 	snapPinnedRect ui.Rect
 	snapWantInner  bool
+	snapWheelAccum float32
 	lastElemVer    uint64
 
 	// Clean rounded window capture state (configured via Settings or cycled via corner chip / W)
@@ -662,7 +664,9 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 	a.mu.Unlock()
 
 	go func() {
-		if hideEditorFirst && wasEditorVisible {
+		// On macOS with ScreenCaptureKit, SCContentFilter already excludes Koma's
+		// own windows so there is no need to wait for compositor hide animations.
+		if hideEditorFirst && wasEditorVisible && !(isMacOS && winapi.HasScreenCaptureKit()) {
 			sleepMs(180)
 		}
 
@@ -698,6 +702,9 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 		wg.Wait()
 
 		if capErr != nil || len(captures) == 0 {
+			if errors.Is(capErr, winapi.ErrScreenCapturePermissionDenied) {
+				a.handleScreenCapturePermissionDenied()
+			}
 			if hideEditorFirst && wasEditorVisible {
 				a.ShowEditor()
 			}
@@ -752,16 +759,22 @@ func (a *App) startAreaCaptureMode(hideEditorFirst bool, mode overlayCaptureMode
 				Height:        p.display.Bounds.Height,
 				Frameless:     true,
 				AlwaysOnTop:   true,
+				Panel:         isMacOS,
 				SkipTaskbar:   true,
 				DisableShadow: true,
 				DisableResize: true,
 				DisableMove:   true,
-				Hidden:        inactive,
-				Content:       ui.View(p.view),
+				// On macOS, keep hidden until configureOverlayWindow strips styleTitled
+				// and re-applies full display bounds so the window never flashes below the Menu Bar.
+				Hidden:  inactive || isMacOS,
+				Content: ui.View(p.view),
 			})
 			p.win = w
+			configureOverlayWindow(w, p.display.Bounds)
 			if inactive {
 				w.ShowInactive()
+			} else if isMacOS {
+				w.Show()
 			}
 			w.OnBlur(func() {
 				p.flushPendingKeyClose()
@@ -1033,6 +1046,7 @@ func newOverlayPane(session *overlaySession, d mygo.Display, cap winapi.MonitorC
 		activeTool:     canvas.ToolSelect,
 	}
 	p.annotSession = newAnnotSession(32, p.pushUndo, func() { p.effectDirty = true })
+	p.annotSession.displayScale = max(float32(1), (scaleX+scaleY)*0.5)
 	p.annotSession.fontFamily = p.sessionApp().AnnotationFont()
 	return p
 }

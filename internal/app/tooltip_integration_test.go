@@ -96,7 +96,7 @@ func TestOverlayToolbarHorizontalTooltipSweep(t *testing.T) {
 	}
 	undoCenterX := rMeasure.X + rMeasure.W + 13 + 15
 	tt.Move(undoCenterX, rMeasure.Y+rMeasure.H/2)
-	if _, ok := tt.Find("撤销 (Ctrl+Z)"); !ok {
+	if _, ok := tt.Find(primaryShortcutTip("撤销", "Z")); !ok {
 		t.Fatalf("expected disabled 撤销 button to display tooltip continuously, texts=%q", tt.Texts())
 	}
 	tt.Move(rLong.X+rLong.W/2, rLong.Y+rLong.H/2)

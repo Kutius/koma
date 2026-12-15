@@ -23,22 +23,22 @@ type annotSession struct {
 	nextCounter int
 	selectedIdx int
 
-	mosaicStyle     canvas.MosaicStyle
-	colorIdx        int
-	customColor     ui.Color
-	hasCustomColor  bool
+	mosaicStyle      canvas.MosaicStyle
+	colorIdx         int
+	customColor      ui.Color
+	hasCustomColor   bool
 	eyedropperActive bool
-	strokeWidth     float32
-	filled          bool
-	rounded         bool
-	fontFamily      string
-	fontSize        float64
-	counterSize     float32
-	blockSize       float64
-	loupeZoom       float32
-	loupeRect       bool
-	loupePixelated  bool
-	sliderUndoAnnID int
+	strokeWidth      float32
+	filled           bool
+	rounded          bool
+	fontFamily       string
+	fontSize         float64
+	counterSize      float32
+	blockSize        float64
+	loupeZoom        float32
+	loupeRect        bool
+	loupePixelated   bool
+	sliderUndoAnnID  int
 
 	drawing  bool
 	draftAnn canvas.Annotation
@@ -67,8 +67,16 @@ type annotSession struct {
 	textEditDragOrig   canvas.PointF
 
 	maxBlockSize    int
+	displayScale    float32 // physical image pixels per logical DIP (e.g. 2.0 on macOS Retina)
 	onPushUndo      func()
 	onMarkRasterDir func()
+}
+
+func (s *annotSession) pxScale() float32 {
+	if s == nil || s.displayScale <= 0 {
+		return 1
+	}
+	return s.displayScale
 }
 
 func newAnnotSession(maxBlock int, onPushUndo, onMarkDirty func()) annotSession {
@@ -167,18 +175,18 @@ func (s *annotSession) syncPropsFromAnnotation(ann canvas.Annotation) {
 	switch ann.Kind {
 	case canvas.ToolText:
 		s.fontFamily = ann.FontFamily
-		s.fontSize = float64(canvas.ClampFontSize(ann.FontSize))
+		s.fontSize = float64(canvas.ClampFontSize(ann.FontSize / s.pxScale()))
 		s.filled = ann.Filled
 	case canvas.ToolCounter:
-		s.counterSize = canvas.CounterRadius(ann)
+		s.counterSize = canvas.CounterRadius(ann) / s.pxScale()
 	case canvas.ToolPixelate:
 		s.mosaicStyle = ann.MosaicStyle
 		if ann.BlockSize >= 6 {
-			s.blockSize = float64(ann.BlockSize)
+			s.blockSize = math.Max(6, math.Round(float64(ann.BlockSize)/float64(s.pxScale())))
 		}
 	case canvas.ToolRect, canvas.ToolEllipse:
 		if ann.StrokeWidth > 0 {
-			s.strokeWidth = ann.StrokeWidth
+			s.strokeWidth = ann.StrokeWidth / s.pxScale()
 		}
 		s.filled = ann.Filled
 		s.rounded = ann.Rounded
@@ -188,7 +196,7 @@ func (s *annotSession) syncPropsFromAnnotation(ann canvas.Annotation) {
 		s.loupePixelated = ann.LoupePixelated
 	case canvas.ToolArrow, canvas.ToolLine, canvas.ToolPen, canvas.ToolHighlighter:
 		if ann.StrokeWidth > 0 {
-			s.strokeWidth = ann.StrokeWidth
+			s.strokeWidth = ann.StrokeWidth / s.pxScale()
 		}
 	}
 }
@@ -362,9 +370,10 @@ func (s *annotSession) applyFontFamily(family string) {
 func (s *annotSession) applyFontSize(fs float32, fromSlider bool) {
 	fs = canvas.ClampFontSize(float32(math.Round(float64(fs))))
 	s.fontSize = float64(fs)
-	if ann := s.selectedAnn(); !s.textEditing && ann != nil && ann.Kind == canvas.ToolText && ann.FontSize != fs {
+	pxFS := canvas.ClampFontSizePx(fs * s.pxScale())
+	if ann := s.selectedAnn(); !s.textEditing && ann != nil && ann.Kind == canvas.ToolText && ann.FontSize != pxFS {
 		s.pushUndoMaybeSlider(ann.ID, fromSlider)
-		ann.FontSize = fs
+		ann.FontSize = pxFS
 	}
 }
 
@@ -375,9 +384,10 @@ func (s *annotSession) applyBlockSize(bs int, fromSlider bool) {
 	}
 	bs = winapi.ClampInt(bs, 6, maxB)
 	s.blockSize = float64(bs)
-	if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolPixelate && ann.BlockSize != bs {
+	pxBS := max(6, int(math.Round(float64(bs)*float64(s.pxScale()))))
+	if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolPixelate && ann.BlockSize != pxBS {
 		s.pushUndoMaybeSlider(ann.ID, fromSlider)
-		ann.BlockSize = bs
+		ann.BlockSize = pxBS
 		s.markDirty()
 	}
 }
@@ -385,12 +395,13 @@ func (s *annotSession) applyBlockSize(bs int, fromSlider bool) {
 func (s *annotSession) applyStrokeWidth(sw float32) {
 	s.strokeWidth = sw
 	s.sliderUndoAnnID = 0
+	pxSW := sw * s.pxScale()
 	if ann := s.selectedAnn(); ann != nil {
 		switch ann.Kind {
 		case canvas.ToolRect, canvas.ToolEllipse, canvas.ToolArrow, canvas.ToolLine, canvas.ToolPen, canvas.ToolHighlighter:
-			if ann.StrokeWidth != sw {
+			if ann.StrokeWidth != pxSW {
 				s.pushUndo()
-				ann.StrokeWidth = sw
+				ann.StrokeWidth = pxSW
 			}
 		}
 	}
@@ -399,9 +410,10 @@ func (s *annotSession) applyStrokeWidth(sw float32) {
 func (s *annotSession) applyCounterSize(r float32) {
 	s.counterSize = r
 	s.sliderUndoAnnID = 0
-	if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolCounter && canvas.CounterRadius(*ann) != r {
+	pxR := r * s.pxScale()
+	if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolCounter && canvas.CounterRadius(*ann) != pxR {
 		s.pushUndo()
-		ann.FontSize = r
+		ann.FontSize = pxR
 	}
 }
 
@@ -470,7 +482,7 @@ func (s *annotSession) commitTextEdit() {
 	val := strings.TrimRight(s.textEditVal, "\r\n")
 	idx := s.textEditIdx
 	pos := s.textEditPt
-	fs := canvas.ClampFontSize(float32(math.Round(s.fontSize)))
+	fs := canvas.ClampFontSizePx(canvas.ClampFontSize(float32(math.Round(s.fontSize))) * s.pxScale())
 
 	s.textEditing = false
 	s.textEditIdx = -1
@@ -618,7 +630,7 @@ func (s *annotSession) placeCounter(x, y float32) {
 		Kind:       canvas.ToolCounter,
 		Start:      canvas.PointF{X: x, Y: y},
 		Color:      s.activeColor(),
-		FontSize:   s.counterSize,
+		FontSize:   s.counterSize * s.pxScale(),
 		CounterNum: s.nextCounter,
 	})
 	s.nextCounter++
@@ -634,14 +646,15 @@ func (s *annotSession) placeMeasure(img *image.RGBA, px, py int, sens float64, s
 	s.pushUndo()
 	s.nextAnnID++
 	s.annotations = append(s.annotations, canvas.Annotation{
-		ID:         s.nextAnnID,
-		Kind:       canvas.ToolMeasure,
-		Start:      canvas.PointF{X: float32(m.OriginX), Y: float32(m.OriginY)},
-		Color:      s.activeColor(),
-		MeasLeft:   m.Left,
-		MeasRight:  m.Right,
-		MeasTop:    m.Top,
-		MeasBottom: m.Bottom,
+		ID:          s.nextAnnID,
+		Kind:        canvas.ToolMeasure,
+		Start:       canvas.PointF{X: float32(m.OriginX), Y: float32(m.OriginY)},
+		Color:       s.activeColor(),
+		StrokeWidth: s.pxScale(),
+		MeasLeft:    m.Left,
+		MeasRight:   m.Right,
+		MeasTop:     m.Top,
+		MeasBottom:  m.Bottom,
 	})
 	if selectNew {
 		s.selectedIdx = len(s.annotations) - 1
@@ -661,10 +674,10 @@ func (s *annotSession) beginDraft(tool canvas.Tool, x, y float32, clearSelection
 		Start:          pt,
 		End:            pt,
 		Color:          s.activeColor(),
-		StrokeWidth:    s.strokeWidth,
+		StrokeWidth:    s.strokeWidth * s.pxScale(),
 		Filled:         s.filled,
 		Rounded:        s.rounded,
-		BlockSize:      int(math.Round(s.blockSize)),
+		BlockSize:      max(6, int(math.Round(s.blockSize*float64(s.pxScale())))),
 		MosaicStyle:    s.mosaicStyle,
 		LoupeZoom:      canvas.ClampLoupeZoom(s.loupeZoom),
 		LoupeRect:      s.loupeRect,
@@ -792,9 +805,9 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 
 	wrap := ui.Row(c.Key(cfg.keyPrefix+"-wrap")).
 		Absolute().Left(cfg.left).Top(cfg.top).MinWidth(164).MaxWidth(cfg.maxWrapW).
-		Padding(4, 6, 4, 4).Gap(2).
+		Padding(2, 6, 2, 4).Gap(2).
 		Radius(8).Background(bgCol).Border(1.5, cfg.accent).
-		AlignItems(ui.Center).
+		AlignItems(ui.Start).
 		Cursor(ui.CursorMove)
 
 	wrap.HandleInput(func(ev ui.InputEvent) bool {
@@ -825,10 +838,15 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 
 	wrap.Children(func() {
 		dotCol := txtCol.Alpha(0.55)
-		ui.Box(c.Key(cfg.keyPrefix+"-grip")).Size(gripW, 24).Shrink(0).PassThrough().Draw(func(pt *ui.Painter, r ui.Rect) {
+		gripTop := max(float32(0), (cfg.fontSize*1.25-24)*0.5)
+		ui.Box(c.Key(cfg.keyPrefix+"-grip")).Size(gripW, 24).Margin(gripTop, 0, 0, 0).Shrink(0).PassThrough().Draw(func(pt *ui.Painter, r ui.Rect) {
 			drawInlineTextGrip(pt, r, dotCol)
 		})
 
+		placeholder := "输入文字… (Enter 确认，Shift+Enter 换行)"
+		if isMacOS {
+			placeholder = "输入文字… (↩ 确认，⇧↩ 换行)"
+		}
 		ta := ui.TextArea(c.Key(cfg.keyPrefix), &s.textEditVal).
 			Bind(&s.textEditHandle).
 			Width(cfg.boxW).MinHeight(cfg.minH).
@@ -836,7 +854,7 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 			FontSize(cfg.fontSize).FontWeight(700).TextColor(txtCol).
 			Background(ui.Transparent).Border(0, ui.Transparent).
 			Cursor(ui.CursorText).
-			Placeholder("输入文字… (Enter 确认，Shift+Enter 换行)").
+			Placeholder(placeholder).
 			PlaceholderColor(txtCol.Alpha(0.55))
 		if s.fontFamily != "" {
 			ta.Font(s.fontFamily)
@@ -847,11 +865,11 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 				s.cancelTextEdit()
 				return true
 			}
-			if k.Mods&ui.Ctrl != 0 && (k.Key == ui.KeyMinus || k.Key == ui.KeyBracketLeft) {
+			if hasPrimaryMod(k.Mods) && (k.Key == ui.KeyMinus || k.Key == ui.KeyBracketLeft) {
 				s.applyFontSize(canvas.StepFontSize(float32(s.fontSize), -1), false)
 				return true
 			}
-			if k.Mods&ui.Ctrl != 0 && (k.Key == ui.KeyEqual || k.Key == ui.KeyBracketRight) {
+			if hasPrimaryMod(k.Mods) && (k.Key == ui.KeyEqual || k.Key == ui.KeyBracketRight) {
 				s.applyFontSize(canvas.StepFontSize(float32(s.fontSize), 1), false)
 				return true
 			}

@@ -295,9 +295,9 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 		if got := len(ov.Annotations()); got != beforeRemove-1 {
 			t.Fatalf("clicking existing mosaic block should remove it: got %d annotations, want %d", got, beforeRemove-1)
 		}
-		ttOv.Key(ui.Ctrl, ui.KeyZ)
+		ttOv.Key(primaryMod, ui.KeyZ)
 		if got := len(ov.Annotations()); got != beforeRemove {
-			t.Fatalf("Ctrl+Z should restore clicked-off mosaic block: got %d annotations, want %d", got, beforeRemove)
+			t.Fatalf("%sZ should restore clicked-off mosaic block: got %d annotations, want %d", primaryModPrefix, got, beforeRemove)
 		}
 
 		// In-place Live Text OCR previews on QQ overlay (optical scanning aura + borderless highlights)
@@ -463,7 +463,7 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 		if diff := rowWithToast.Y - rowBeforeToast.Y; diff < -1 || diff > 1 {
 			t.Fatalf("toast shifted settings sheet vertically: before=%.1f withToast=%.1f", rowBeforeToast.Y, rowWithToast.Y)
 		}
-		toastRect, ok := ttSettings.Find("已开启开机自启（后台静默驻留托盘）")
+		toastRect, ok := ttSettings.Find("已开启开机自启（后台静默驻留" + traySurfaceName + "）")
 		if !ok || toastRect.Y < 40 || toastRect.Y > 120 {
 			t.Fatalf("expected floating toast near top (Y~64), got ok=%v rect=%+v", ok, toastRect)
 		}

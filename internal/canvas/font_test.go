@@ -18,8 +18,9 @@ func TestTextAnnotationSVGFontFamily(t *testing.T) {
 			Text:     "默认字体",
 		}
 		svg := string(buildAnnotationsSVG(320, 200, []Annotation{ann}))
-		if !strings.Contains(svg, `font-family="Segoe UI, Microsoft YaHei UI, sans-serif"`) {
-			t.Fatalf("expected default font-family fallback in SVG, got:\n%s", svg)
+		want := `font-family="` + defaultSVGTextFontFallback() + `"`
+		if !strings.Contains(svg, want) {
+			t.Fatalf("expected default font-family %s in SVG, got:\n%s", want, svg)
 		}
 	})
 
@@ -36,7 +37,7 @@ func TestTextAnnotationSVGFontFamily(t *testing.T) {
 				Text:       "自定义字体",
 			}
 			svg := string(buildAnnotationsSVG(320, 200, []Annotation{ann}))
-			want := `font-family="Maple Mono, Segoe UI, Microsoft YaHei UI, sans-serif"`
+			want := `font-family="Maple Mono, ` + defaultSVGTextFontFallback() + `"`
 			if !strings.Contains(svg, want) {
 				t.Fatalf("filled=%v: expected %s in SVG, got:\n%s", filled, want, svg)
 			}

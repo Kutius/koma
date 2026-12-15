@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/draw"
@@ -20,7 +21,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
-	"koma/internal/icons"
 	"koma/internal/ocr"
 	"koma/internal/winapi"
 )
@@ -79,18 +79,18 @@ type App struct {
 	thumbSem         chan struct{}
 
 	// Preferences & settings
-	settingsPath   string
-	logDir         string
-	logMu          sync.Mutex
-	diagLogEnabled bool
-	themeMode      ThemeMode
-	systemDark     bool
-	darkMode       bool
-	uiFont         string
-	annotationFont string
-	openAtLogin    bool
-	hotkeysPaused  bool
-	delayCountdown int
+	settingsPath       string
+	logDir             string
+	logMu              sync.Mutex
+	diagLogEnabled     bool
+	themeMode          ThemeMode
+	systemDark         bool
+	darkMode           bool
+	uiFont             string
+	annotationFont     string
+	openAtLogin        bool
+	hotkeysPaused      bool
+	delayCountdown     int
 	saveDir            string
 	saveFormat         string
 	quickSave          bool
@@ -240,6 +240,7 @@ func (a *App) Run() error {
 		a.SyncUpdaterState()
 		a.setupTray()
 		a.setupGlobalShortcuts()
+		a.setupPlatformAppIntegration()
 		a.SyncWindowTheme()
 		mygo.Theme.OnUpdated(func() {
 			a.RefreshSystemTheme()
@@ -329,29 +330,15 @@ func (a *App) refreshTrayMenu() {
 	a.mu.Lock()
 	tray := a.tray
 	a.mu.Unlock()
-	if tray == nil {
-		return
+	if tray != nil {
+		tray.SetMenu(a.buildTrayMenu())
+		tray.SetToolTip(a.trayTooltip())
 	}
-	tray.SetMenu(a.buildTrayMenu())
-	tray.SetToolTip(a.trayTooltip())
+	a.refreshPlatformMenus()
 }
 
 func (a *App) setupTray() {
-	iconPNG := icons.AppIconPNG(32)
-	tray, err := mygo.NewTray(mygo.TrayOptions{
-		ID:      "koma-tray",
-		Icon:    iconPNG,
-		ToolTip: a.trayTooltip(),
-		Menu:    a.buildTrayMenu(),
-	})
-	if err == nil {
-		a.mu.Lock()
-		a.tray = tray
-		a.mu.Unlock()
-		tray.OnClick(func() {
-			a.ShowEditor()
-		})
-	}
+	a.setupPlatformTray()
 }
 
 func (a *App) setupGlobalShortcuts() {
@@ -375,16 +362,17 @@ func (a *App) openEditorWindow(startHidden bool) *mygo.Window {
 	}
 
 	w := mygo.NewWindow(mygo.WindowOptions{
-		Title:          "Koma",
-		Width:          1220,
-		Height:         780,
-		MinWidth:       920,
-		MinHeight:      580,
-		Hidden:         startHidden,
-		TitleBarStyle:  mygo.TitleBarHidden,
-		TitleBarHeight: 44,
-		StateKey:       "koma-studio-v1",
-		Content:        ui.View(a.editor.View),
+		Title:                "Koma",
+		Width:                1220,
+		Height:               780,
+		MinWidth:             920,
+		MinHeight:            580,
+		Hidden:               startHidden,
+		TitleBarStyle:        mygo.TitleBarHidden,
+		TrafficLightPosition: macTrafficLightPosition(),
+		TitleBarHeight:       44,
+		StateKey:             "koma-studio-v1",
+		Content:              ui.View(a.editor.View),
 	})
 	a.mu.Lock()
 	a.editorWin = w
@@ -713,11 +701,16 @@ func (a *App) CaptureFullscreen(hideEditorFirst bool) {
 	a.mu.Unlock()
 
 	go func() {
-		if hideEditorFirst && wasVisible {
+		// On macOS with ScreenCaptureKit, SCContentFilter excludes Koma's own windows
+		// cleanly without waiting for compositor fade-out animations.
+		if hideEditorFirst && wasVisible && !(isMacOS && winapi.HasScreenCaptureKit()) {
 			sleepMs(190)
 		}
 		img, _, err := winapi.CaptureActiveMonitor()
 		if err != nil || img == nil {
+			if errors.Is(err, winapi.ErrScreenCapturePermissionDenied) {
+				a.handleScreenCapturePermissionDenied()
+			}
 			a.ShowEditor()
 			return
 		}

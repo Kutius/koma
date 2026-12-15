@@ -181,6 +181,7 @@ func (a *App) openOCRWindow() *ocrResultWindow {
 		MinHeight:       240,
 		Frameless:       true,
 		AlwaysOnTop:     true,
+		Panel:           isMacOS,
 		SkipTaskbar:     true,
 		DisableMinimize: true,
 		DisableMaximize: true,
@@ -189,6 +190,7 @@ func (a *App) openOCRWindow() *ocrResultWindow {
 		Content:         ui.View(ow.view),
 	})
 	ow.win = w
+	configureFloatingWindow(w, false)
 
 	a.mu.Lock()
 	a.ocrWin = ow
@@ -244,11 +246,11 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 		c.SetTheme(o.app.applyThemeFont(ui.LightTheme().WithAccent(glasswork.KindLight.Inks().Accent)))
 	}
 
-	if c.Shortcut(0, ui.KeyEscape) {
+	if c.Shortcut(0, ui.KeyEscape) || matchPrimaryShortcut(c, ui.KeyW) {
 		o.Close()
 		return
 	}
-	if c.Shortcut(ui.Ctrl, ui.KeyEnter) {
+	if matchPrimaryShortcut(c, ui.KeyEnter) {
 		o.copyText(true)
 		return
 	}
@@ -405,11 +407,10 @@ func (o *ocrResultWindow) view(c *ui.Context) {
 					o.copyText(false)
 				}
 
-				if glassCTABtn(c, "ocr-copy-close", "复制并关闭", "复制并关闭", "复制全部文本并关闭 (Ctrl+Enter)", icons.Check.Active, 34, 15.5, 12.5, 16, 13, 6, 0, inks, false) {
+				if glassCTABtn(c, "ocr-copy-close", "复制并关闭", "复制并关闭", primaryShortcutTip("复制全部文本并关闭", "Enter"), icons.Check.Active, 34, 15.5, 12.5, 16, 13, 6, 0, inks, false) {
 					o.copyText(true)
 				}
 			}
 		})
 	})
 }
-

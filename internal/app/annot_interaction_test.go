@@ -5,9 +5,11 @@ import (
 	"math"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
+	"koma/internal/winapi"
 )
 
 func TestFormatPickedColorFormats(t *testing.T) {
@@ -50,10 +52,10 @@ func TestPhase1OverlayHandleResizeDuplicateEyedropperAndCounter(t *testing.T) {
 		t.Fatalf("expected resized End near (380,250), got (%.1f,%.1f)", ann.End.X, ann.End.Y)
 	}
 
-	// 3. Ctrl+D duplicates selected annotation with +16px offset
-	tt.Key(ui.Ctrl, ui.KeyD)
+	// 3. PrimaryMod+D duplicates selected annotation with +16px offset
+	tt.Key(primaryMod, ui.KeyD)
 	if len(h.pane.annotations) != 2 {
-		t.Fatalf("expected Ctrl+D to duplicate annotation, got %d", len(h.pane.annotations))
+		t.Fatalf("expected %sD to duplicate annotation, got %d", primaryModPrefix, len(h.pane.annotations))
 	}
 	if h.pane.selectedIdx != 1 {
 		t.Fatalf("expected duplicated annotation to be selected, got %d", h.pane.selectedIdx)
@@ -132,10 +134,10 @@ func TestPhase1StudioArrowEndpointHandleAndDuplicate(t *testing.T) {
 		t.Fatalf("expected redirected arrow End near (340,220), got (%.1f,%.1f)", arr.End.X, arr.End.Y)
 	}
 
-	// Ctrl+D duplicate in Studio
-	tt.Key(ui.Ctrl, ui.KeyD)
+	// PrimaryMod+D duplicate in Studio
+	tt.Key(primaryMod, ui.KeyD)
 	if len(a.editor.annotations) != 2 {
-		t.Fatalf("expected Ctrl+D in Studio to duplicate arrow, got %d", len(a.editor.annotations))
+		t.Fatalf("expected %sD in Studio to duplicate arrow, got %d", primaryModPrefix, len(a.editor.annotations))
 	}
 }
 
@@ -379,5 +381,79 @@ func TestStudioTextAnnotationDragMove(t *testing.T) {
 	}
 	if anns[0].FontSize <= baseFS {
 		t.Fatalf("expected ] key to enlarge Studio text font size: before=%.1f after=%.1f", baseFS, anns[0].FontSize)
+	}
+}
+
+func TestOverlayRetina2xTextAnnotationSizeParity(t *testing.T) {
+	a := New()
+	// Simulate a macOS Retina 2x display: 860x520 logical DIPs backed by 1720x1040 physical pixels.
+	retinaImg := makeTwoToneTestImage(1720, 1040)
+	disp := mygo.Display{
+		ID:          1,
+		Bounds:      mygo.Rectangle{X: 0, Y: 0, Width: 860, Height: 520},
+		WorkArea:    mygo.Rectangle{X: 0, Y: 0, Width: 860, Height: 520},
+		ScaleFactor: 2.0,
+		Primary:     true,
+	}
+	cap := winapi.MonitorCapture{
+		Monitor: winapi.Monitor{
+			Handle:  1,
+			Bounds:  image.Rect(0, 0, 1720, 1040),
+			Work:    image.Rect(0, 0, 1720, 1040),
+			Scale:   2.0,
+			DPI:     192,
+			Primary: true,
+		},
+		Image: retinaImg,
+	}
+	sess := &overlaySession{app: a}
+	pane := newOverlayPane(sess, disp, cap, nil)
+	sess.panes = []*overlayPane{pane}
+	pane.hasSelection = true
+	pane.selX0, pane.selY0, pane.selX1, pane.selY1 = 120, 60, 740, 440
+	pane.activeTool = canvas.ToolText
+	pane.fontSize = 22
+
+	if math.Abs(float64(pane.pxScale()-2.0)) > 0.01 {
+		t.Fatalf("expected Retina 2x displayScale=2.0, got %.2f", pane.pxScale())
+	}
+
+	tt := newFastUITester(pane.view, 860, 520)
+
+	// Click inside the selection to open the inline WYSIWYG text editor, type, and commit with Enter.
+	tt.ClickAt(300, 200)
+	if !pane.textEditing {
+		t.Fatalf("expected inline text editor to open on click in ToolText mode")
+	}
+	tt.Type("Retina 测试")
+	tt.Key(0, ui.KeyEnter)
+	if pane.textEditing {
+		t.Fatalf("expected Enter to commit inline text editor")
+	}
+
+	if len(pane.annotations) != 1 || pane.annotations[0].Kind != canvas.ToolText {
+		t.Fatalf("expected 1 committed ToolText annotation, got %+v", pane.annotations)
+	}
+	ann := pane.annotations[0]
+	// Physical pixel font size must be 22 * 2.0 = 44 so rendered DIP size is 44 * 0.5 = 22pt (no 2x shrink!).
+	if math.Abs(float64(ann.FontSize-44)) > 0.01 {
+		t.Fatalf("expected physical FontSize=44 on Retina 2x (22pt logical), got %.1f", ann.FontSize)
+	}
+	if math.Abs(pane.fontSize-22) > 0.01 {
+		t.Fatalf("expected UI logical fontSize slider to stay 22, got %.1f", pane.fontSize)
+	}
+
+	// Selecting the committed annotation must sync logical DIP size (22), not raw physical pixels (44).
+	pane.fontSize = 14
+	pane.syncPropsFromAnnotation(ann)
+	if math.Abs(pane.fontSize-22) > 0.01 {
+		t.Fatalf("syncPropsFromAnnotation should restore logical fontSize=22, got %.1f", pane.fontSize)
+	}
+
+	// Stepping font size up with ] must advance logical size +4 and physical size +8.
+	tt.Key(0, ui.KeyBracketRight)
+	if math.Abs(pane.fontSize-26) > 0.01 || math.Abs(float64(pane.annotations[0].FontSize-52)) > 0.01 {
+		t.Fatalf("expected ] to step logical=26 / physical=52, got logical=%.1f physical=%.1f",
+			pane.fontSize, pane.annotations[0].FontSize)
 	}
 }

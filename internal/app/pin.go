@@ -22,36 +22,36 @@ import (
 // pinned on the desktop. Image pins retain only compressed PNG bytes on the CPU and release
 // decoded CPU pixels after the GPU uploads its texture (and whenever in-place Live Text exits).
 type PinWindow struct {
-	app            *App
-	win            *mygo.Window
-	kind           pinKind
-	pngBytes       []byte
-	bmp            *ui.Bitmap
-	imgW           int
-	imgH           int
-	drawnFrames    int
-	pixelsReleased bool
-	baseW          float64
-	baseH          float64
-	imgAspect      float64
-	tallScroll     bool
-	scrollY        float32
-	scale          float64
-	opacity        float64
-	clickThrough   bool
-	hidden         bool
-	collapsed      bool
-	savedBounds    mygo.Rectangle
-	viewW          float32
-	viewH          float32
-	mouseX         float32
-	mouseY         float32
-	mouseInside    bool
-	colorFmt       int
-	hudText        string
-	hudUntil       time.Time
-	onContextMenu  func()
-	rootHandle     ui.Handle
+	app             *App
+	win             *mygo.Window
+	kind            pinKind
+	pngBytes        []byte
+	bmp             *ui.Bitmap
+	imgW            int
+	imgH            int
+	drawnFrames     int
+	pixelsReleased  bool
+	baseW           float64
+	baseH           float64
+	imgAspect       float64
+	tallScroll      bool
+	scrollY         float32
+	scale           float64
+	opacity         float64
+	clickThrough    bool
+	hidden          bool
+	collapsed       bool
+	savedBounds     mygo.Rectangle
+	viewW           float32
+	viewH           float32
+	mouseX          float32
+	mouseY          float32
+	mouseInside     bool
+	colorFmt        int
+	hudText         string
+	hudUntil        time.Time
+	onContextMenu   func()
+	rootHandle      ui.Handle
 	pendingEscClose bool
 
 	// In-place Live Text OCR state (image pins only; ocrImg is lazily decoded & released on exit)
@@ -65,9 +65,10 @@ type PinWindow struct {
 	qrResult qr.Result
 
 	// Text / Color pin payload
-	noteText     string
-	noteFontSize float32
-	swatchColor  ui.Color
+	noteText       string
+	noteFontSize   float32
+	fontWheelAccum float32
+	swatchColor    ui.Color
 }
 
 // OpenPin spawns a frameless, always-on-top floating screenshot card at (x, y) in DIPs.
@@ -390,7 +391,7 @@ func (p *PinWindow) setClickThrough(on bool) {
 	if p.app != nil {
 		p.app.refreshTrayMenu()
 		if on {
-			p.app.NotifyToast("已开启鼠标穿透，可在托盘菜单关闭")
+			p.app.NotifyToast("已开启鼠标穿透，可在" + traySurfaceName + "菜单关闭")
 		} else {
 			p.flashHUD("已恢复贴图交互")
 		}
@@ -491,13 +492,13 @@ func (p *PinWindow) popupContextMenu() {
 	case pinKindColor:
 		hexStr := FormatPickedColor(p.swatchColor.R, p.swatchColor.G, p.swatchColor.B, ColorFormatHEX)
 		items = append(items,
-			trayItem("复制 HEX ("+hexStr+")", "Ctrl+C", func() { p.copyTextValue(hexStr) }),
+			trayItem("复制 HEX ("+hexStr+")", primaryModAcc+"+C", func() { p.copyTextValue(hexStr) }),
 			trayItem(collapseLabel, "H", p.toggleCollapse),
 			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.isClickThrough()) }),
 		)
 	case pinKindText:
 		items = append(items,
-			trayItem("复制全部文本", "Ctrl+C", func() { p.copyTextValue(p.noteText) }),
+			trayItem("复制全部文本", primaryModAcc+"+C", func() { p.copyTextValue(p.noteText) }),
 			trayItem(collapseLabel, "H", p.toggleCollapse),
 			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.isClickThrough()) }),
 			trayItem("重置字号与透明度", "0", p.resetTransform),
@@ -515,8 +516,8 @@ func (p *PinWindow) popupContextMenu() {
 			ocrLabel = "退出选字"
 		}
 		items = append(items,
-			trayItem("复制图片", "Ctrl+C", p.copyImage),
-			trayItem("保存图片", "Ctrl+S", p.saveImage),
+			trayItem("复制图片", primaryModAcc+"+C", p.copyImage),
+			trayItem("保存图片", primaryModAcc+"+S", p.saveImage),
 			trayItem(ocrLabel, p.app.LocalShortcut(LocalActionOCR), p.toggleLiveOCR),
 			trayItem("复制光标处色值", "C", func() { p.pickColorAtHover() }),
 			trayItem("在工作台编辑", "", func() { p.withDecodedImage(func(img *image.RGBA) { p.app.OpenImageInEditor(img, "贴图编辑") }) }),
@@ -716,6 +717,12 @@ func (p *PinWindow) view(c *ui.Context) {
 	}
 
 	if !p.pendingEscClose {
+		if matchPrimaryShortcut(c, ui.KeyW) {
+			if p.win != nil {
+				p.win.Close()
+			}
+			return
+		}
 		if c.Shortcut(0, ui.KeyEscape) {
 			if p.liveOCR.Active {
 				p.exitLiveOCR()
@@ -733,14 +740,14 @@ func (p *PinWindow) view(c *ui.Context) {
 			p.toggleLiveOCR()
 		}
 		if p.liveOCR.Active && !p.liveOCR.Loading {
-			if c.Shortcut(ui.Ctrl, ui.KeyA) {
+			if matchPrimaryShortcut(c, ui.KeyA) {
 				p.liveOCR.SelectAll()
 			}
-			if (c.Shortcut(ui.Ctrl, ui.KeyC) || c.Shortcut(0, ui.KeyEnter)) && p.liveOCR.HasText() {
+			if (matchPrimaryShortcut(c, ui.KeyC) || c.Shortcut(0, ui.KeyEnter)) && p.liveOCR.HasText() {
 				p.copyLiveOCRText()
 			}
 		} else {
-			if c.Shortcut(ui.Ctrl, ui.KeyC) {
+			if matchPrimaryShortcut(c, ui.KeyC) {
 				switch p.kind {
 				case pinKindColor:
 					p.copyTextValue(FormatPickedColor(p.swatchColor.R, p.swatchColor.G, p.swatchColor.B, ColorFormatHEX))
@@ -750,10 +757,10 @@ func (p *PinWindow) view(c *ui.Context) {
 					p.copyImage()
 				}
 			}
-			if p.kind == pinKindImage && c.Shortcut(ui.Ctrl, ui.KeyS) {
+			if p.kind == pinKindImage && matchPrimaryShortcut(c, ui.KeyS) {
 				p.saveImage()
 			}
-			if c.Shortcut(0, ui.Key0) || c.Shortcut(ui.Ctrl, ui.Key0) {
+			if c.Shortcut(0, ui.Key0) || matchPrimaryShortcut(c, ui.Key0) {
 				p.resetTransform()
 			}
 			if c.Shortcut(0, ui.KeyH) {
@@ -830,23 +837,29 @@ func (p *PinWindow) view(c *ui.Context) {
 				return false
 			case ui.InputScroll:
 				if ev.Mods&ui.Alt != 0 {
-					if ev.DY < 0 {
+					if ev.Precise {
+						p.applyOpacityDelta(-float64(ev.DY) * 0.0025)
+					} else if ev.DY < 0 {
 						p.applyOpacityDelta(0.08)
 					} else if ev.DY > 0 {
 						p.applyOpacityDelta(-0.08)
 					}
-				} else if p.tallScroll && ev.Mods&ui.Ctrl == 0 {
+				} else if p.tallScroll && !hasPrimaryMod(ev.Mods) {
 					contentH := p.viewW * float32(p.imgAspect)
 					maxScroll := max(float32(0), contentH-p.viewH)
 					p.scrollY = clamp32(p.scrollY+ev.DY, 0, maxScroll)
-				} else if ev.Mods&ui.Ctrl != 0 && !p.tallScroll {
-					if ev.DY < 0 {
+				} else if hasPrimaryMod(ev.Mods) && !p.tallScroll {
+					if ev.Precise {
+						p.applyOpacityDelta(-float64(ev.DY) * 0.0025)
+					} else if ev.DY < 0 {
 						p.applyOpacityDelta(0.08)
 					} else if ev.DY > 0 {
 						p.applyOpacityDelta(-0.08)
 					}
 				} else {
-					if ev.DY < 0 {
+					if ev.Precise {
+						p.applyZoom(math.Exp(-float64(ev.DY) * 0.006))
+					} else if ev.DY < 0 {
 						p.applyZoom(1.1)
 					} else if ev.DY > 0 {
 						p.applyZoom(1.0 / 1.1)
@@ -981,7 +994,7 @@ func (p *PinWindow) view(c *ui.Context) {
 								ui.Textf(c, "已选 %d 字", p.liveOCR.SelectedRuneCount()).
 									FontSize(11).FontWeight(700).TextColor(inks.Accent).SingleLine().Shrink(0).
 									ContentTransition(glasswork.ContentNumeric)
-							} else if glassCTABtn(c, "pin-ocr-copy-btn", "复制全部", "复制全部", "复制全部 (Ctrl+C)", icons.Copy.Idle, 22, 12, 11, 8, 7, 4, 0, inks, true) {
+							} else if glassCTABtn(c, "pin-ocr-copy-btn", "复制全部", "复制全部", primaryShortcutTip("复制全部", "C"), icons.Copy.Idle, 22, 12, 11, 8, 7, 4, 0, inks, true) {
 								p.copyLiveOCRText()
 							}
 							if glassMiniBtn(c, inks, icons.EditStudio, "在文本窗口编辑", false, false) {
@@ -1019,10 +1032,10 @@ func (p *PinWindow) view(c *ui.Context) {
 						p.activateQR()
 					}
 				}
-				if glassMiniBtn(c, inks, icons.Copy, "复制 (Ctrl+C)", false, false) {
+				if glassMiniBtn(c, inks, icons.Copy, primaryShortcutTip("复制", "C"), false, false) {
 					p.copyImage()
 				}
-				if glassMiniBtn(c, inks, icons.Save, "保存 (Ctrl+S)", false, false) {
+				if glassMiniBtn(c, inks, icons.Save, primaryShortcutTip("保存", "S"), false, false) {
 					p.saveImage()
 				}
 				if glassMiniBtn(c, inks, icons.OCR, "提取文字", p.liveOCR.Active, false) {
