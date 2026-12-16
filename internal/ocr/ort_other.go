@@ -8,7 +8,7 @@ type ortRuntime struct{}
 type ortSession struct{}
 
 func loadORTRuntime(dllPath string) (*ortRuntime, error) {
-	return nil, errors.New("PP-OCRv6 is only supported on Windows")
+	return nil, errors.New("PP-OCRv6 is only supported on Windows and macOS")
 }
 
 func (rt *ortRuntime) Close() {}

@@ -11,16 +11,16 @@
 
 <p align="center">
   <a href="https://github.com/Kutius/koma/releases"><img src="https://img.shields.io/github/v/release/Kutius/koma?style=flat-square&color=1E62F0" alt="Release" /></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-18181B?style=flat-square" alt="Platform" />
-  <img src="https://img.shields.io/badge/Go-1.27%2B%20%7C%20Direct3D%2011-2667F5?style=flat-square" alt="Go" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS%2012%2B-18181B?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Go-1.27%2B%20%7C%20D3D11%20%2F%20Metal-2667F5?style=flat-square" alt="Go" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3F3F46?style=flat-square" alt="License" /></a>
 </p>
 
 ---
 
-市面上优秀的截图工具已经很多了。做 **Koma**（源自影像中的「コマ」，意为一帧、一格）的初衷其实很简单：只是想在 Windows 上复刻一个像 **QQ 截图** 那样顺手、不用切来切去的原位截图工具，同时尽量把它做得**轻量、好看**。
+市面上优秀的截图工具已经很多了。做 **Koma**（源自影像中的「コマ」，意为一帧、一格）的初衷其实很简单：想在 Windows 与 macOS 上做一个像 **QQ 截图** 那样顺手、不用切来切去的原位截图工具，同时尽量把它做得**轻量、好看**。
 
-基于纯 Go 与 **MyGo**（Direct3D 11 原生渲染，零 CGO、零 WebView/Electron），安装包约 6 MB（便携版单文件约 19 MB），常驻托盘低内存占用。
+基于纯 Go 与 **MyGo**（Windows Direct3D 11 / macOS Metal 原生渲染，零 CGO、零 WebView/Electron），体积小巧，常驻托盘或菜单栏低内存占用。
 
 <p align="center">
   <img src="docs/images/cover.png" alt="Koma Cover" width="100%" />
@@ -49,18 +49,24 @@
 ### 原生体验
 
 - **HDR 屏幕保真**：自动适配 HDR 显示器色调映射，开启 HDR 截图不再泛白过曝，支持直接导出无损 16-bit HDR PNG。
-- **光学竖纹与 Liquid Glass 界面**：GPU 着色器实时呈现竖纹折射光影、磨砂液态玻璃工具栏、背景自适应对比度与弹簧微动效，支持浅色、深色与跟随系统主题，统一高对比度钴蓝强调色。
+- **Liquid Glass 光学界面**：GPU 着色器实时呈现液态玻璃边缘折射、通透层次、背景自适应可读性与弹簧微动效，支持浅色、深色与跟随系统主题，统一高对比度钴蓝强调色。
 - **低内存常驻**：历史截图采用压缩存储，关闭截图遮罩或贴图后立即释放内存与显存，闲置 OCR 模型 60 秒自动卸载。
 
 ## 下载与安装
 
 前往 [Releases](https://github.com/Kutius/koma/releases) 下载：
-- `Koma.exe`：单文件便携版，双击即用
-- `koma-setup-<version>-amd64.exe`：Windows 安装程序（支持应用内自动更新）
+
+- **Windows 便携版**：`Koma.exe`（x64 单文件，双击即用）
+- **Windows 安装程序**：`koma-setup-<version>-amd64.exe`（x64）或 `koma-setup-<version>-arm64.exe`（ARM64），支持应用内差分自动更新
+- **macOS 一键安装（Apple Silicon / M 系列，推荐）**：
+  ```sh
+  curl -fsSL https://github.com/Kutius/koma/releases/latest/download/install.sh | sh
+  ```
+- **macOS 手动安装（Apple Silicon / M 系列）**：下载 `koma-<version>-arm64.zip` 解压后拖入「应用程序」（未公证构建，若首次打开提示无法验证，可在终端执行 `xattr -cr /Applications/Koma.app`）
 
 ## 快捷键
 
-全局快捷键、默认保存目录、导出格式（PNG / JPEG）与快速保存均可在设置中自定义。
+全局快捷键、默认保存目录、导出格式（PNG / JPEG）与快速保存均可在设置中自定义。下表以 Windows 默认键位为例；macOS 全局默认使用 `⌃⌘` 组合（如 `⌃⌘A` / `⌃⌘L` / `⌃⌘O` / `⌃⌘S` / `⌃⌘D` / `⌃⌘P`），贴图与编辑分别使用 `⌘T` 与 `⌘`。
 
 | 快捷键 | 功能 |
 | :--- | :--- |
@@ -83,20 +89,18 @@
 
 ## 开发与构建
 
-环境要求：Go 1.27+（Windows amd64）。
+环境要求：Go 1.27+（Windows x64/ARM64 或 macOS Apple Silicon）。
 
 ```powershell
 # 运行单元测试与界面回归测试
-go test -v ./...
+$env:CGO_ENABLED="0"; go test -count=1 ./...
 
-# 停止托盘常驻进程并构建 Koma.exe 与安装包
+# Windows：停止托盘常驻进程并构建 Koma.exe 与安装包
 Get-Process -Name Koma -ErrorAction SilentlyContinue | Stop-Process -Force
 go tool mygo build
 ```
 
-构建产物位于 `build/windows-amd64/`：
-- `Koma.exe`：独立便携版
-- `koma-setup-<version>-amd64.exe`：Windows 安装程序
+构建产物位于 `build/windows-amd64/`（`Koma.exe` 与 `koma-setup-<version>-amd64.exe`）或 `build/darwin-arm64/`（`Koma.app`）。
 
 ## 致谢
 
