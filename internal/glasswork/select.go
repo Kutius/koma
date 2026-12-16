@@ -73,40 +73,69 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	depth := max(0.0, -dist)
 	minSide := max(min(PanelRect.z, PanelRect.w), 1.0)
-	bevel := clamp(min(14.0, minSide*0.30), 4.0, 18.0)
+	bevel := clamp(min(18.0, minSide*0.30), 6.0, 20.0)
 	x := clamp(depth/bevel, 0.0, 1.0)
-	pull := 0.55 * bevel * (1.0 - sqrt(max(0.0, (2.0-x)*x)))
+	rimProfile := 1.0 - sqrt(max(0.0, (2.0-x)*x))
+	pull := 0.62 * bevel * rimProfile
 	bendDip := -ndir * pull
 
 	dPanel := roundRect(pos-pCenter, pHalf, pRad)
 	inNeck := 0.0
 	if NeckK > 0.05 && dPanel > -2.0 {
 		inNeck = smoothstep(-2.0, 4.0, dPanel)
-		bendDip += -ndir * (6.0 * inNeck * smoothstep(0.0, 10.0, depth+4.0))
+		bendDip += -ndir * (5.0 * inNeck * smoothstep(0.0, 10.0, depth+4.0))
 	}
 
-	glass := backdropSample(pos + bendDip).rgb
+	// Smooth spectral chromatic dispersion along the curved bevel & meniscus neck.
+	bendLen := length(bendDip)
+	var glass vec3
+	if bendLen > 0.35 {
+		sp := bendDip * 0.11
+		s0 := backdropSample(pos + bendDip + sp).rgb
+		s1 := backdropSample(pos + bendDip + sp*0.5).rgb
+		s2 := backdropSample(pos + bendDip).rgb
+		s3 := backdropSample(pos + bendDip - sp*0.5).rgb
+		s4 := backdropSample(pos + bendDip - sp).rgb
+		glass = vec3(
+			s0.r*0.52+s1.r*0.33+s2.r*0.15,
+			s1.g*0.18+s2.g*0.64+s3.g*0.18,
+			s2.b*0.15+s3.b*0.33+s4.b*0.52,
+		)
+	} else {
+		glass = backdropSample(pos + bendDip).rgb
+	}
 	luma := dot(glass, vec3(0.2126, 0.7152, 0.0722))
-	sat := 1.38
+	sat := 1.50
 	if IsDark > 0.5 {
-		sat = 1.24
+		sat = 1.44
 	}
 	glass = max(mix(vec3(luma), glass, sat), vec3(0.0))
 
-	localFrost := mix(Frost, Frost*0.58, inNeck*0.65)
+	// Uniform optical tint across the popup body (slight thinning only inside the meniscus neck).
+	localFrost := mix(Frost, Frost*0.72, inNeck*0.55)
 	glass = mix(glass, TintColor.rgb, localFrost)
 	if IsDark > 0.5 {
-		glass += vec3(glassGrain(pos) * (0.75 / 255.0))
+		glass += vec3(glassGrain(pos) * (0.60 / 255.0))
 	}
 
 	seamFade := 1.0
 	if NeckK > 0.05 {
 		seamFade = smoothstep(0.0, 4.0, roundRect(pos-aCenter, aHalf, aRad))
 	}
-	rimShine := 0.30
+	h := bevelHeight(dist, bevel)
+	hx := bevelHeight(evalPopupDist(pos+vec2(eps, 0.0), pCenter, pHalf, pRad, aCenter, aHalf, aRad), bevel) - h
+	hy := bevelHeight(evalPopupDist(pos+vec2(0.0, eps), pCenter, pHalf, pRad, aCenter, aHalf, aRad), bevel) - h
+	selUnit := clamp(bevel/46.0, 0.28, 0.72)
+	nVec := normalize(vec3(-(hx/eps)*40.0*selUnit, -(hy/eps)*40.0*selUnit, 1.0))
+
+	sTopRefl, sInner, sRim, sFresnel, sCaustic, rimShine := 0.03, 0.018, 0.04, 0.02, 0.015, 0.40
 	if IsDark > 0.5 {
-		rimShine = 0.14
+		sTopRefl, sInner, sRim, sFresnel, sCaustic, rimShine = 0.015, 0.012, 0.04, 0.025, 0.012, 0.28
 	}
+	glass = applyLiquidBevelLighting(
+		glass, pos-pCenter, pHalf, dist, ndir, bevel, selUnit, pxDip, h, nVec.z,
+		vec2(0.0, 0.0), 0.0, sTopRefl, 0.0, sInner, sRim, sFresnel, sCaustic, seamFade,
+	)
 	glass = applyGlisseRim(glass, ndir, depth, pxDip, rimShine, BorderAlpha, IsDark, seamFade)
 	glass = clamp(glass, vec3(0.0), vec3(1.0))
 	return vec4(glass*mask, mask)
@@ -474,9 +503,9 @@ func drawSelectPopupGlass(pt *ui.Painter, r ui.Rect, trigW, trigH, gap, cornerR,
 	neckK := float32(22.0) * bridge * smoothstep32(0.02, 0.25, t)
 	neckW := max(trigW*lerp32(0.24, 0.56, bridge), trigH*0.75)
 
-	isDark, tint, frost, borderAlpha := float32(0), ui.RGB(252, 252, 254), float32(0.72), float32(0.08)
+	isDark, tint, frost, borderAlpha := float32(0), ui.RGB(251, 252, 254), float32(0.62), float32(0.06)
 	if kind == KindDark {
-		isDark, tint, frost, borderAlpha = 1, ui.RGB(34, 34, 38), 0.76, 0.09
+		isDark, tint, frost, borderAlpha = 1, ui.RGB(24, 25, 30), 0.64, 0.08
 	}
 
 	vals := liquidSelectValuesPool.Get().(*shader.Values)
@@ -492,7 +521,7 @@ func drawSelectPopupGlass(pt *ui.Painter, r ui.Rect, trigW, trigH, gap, cornerR,
 	vals.Float(uSelBorderAlpha, borderAlpha)
 	vals.Color(uSelTintColor, tint)
 
-	liquidSelectPopupShader.Draw(pt, shaderBox, shader.Options{BackdropBlur: 18.0, Values: vals})
+	liquidSelectPopupShader.Draw(pt, shaderBox, shader.Options{BackdropBlur: 6.0, Values: vals})
 }
 
 func lerp32(a, b, t float32) float32 { return a + (b-a)*t }

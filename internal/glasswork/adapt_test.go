@@ -82,3 +82,37 @@ func TestAccentInksNeverWhiteAndHighContrast(t *testing.T) {
 		t.Errorf("dark accent contrast on dark glass = %.2f, want >= 4.5", cr)
 	}
 }
+
+func TestSampleRegionDetectsDenseTextStrokes(t *testing.T) {
+	// Simulate a dark docs page with dense thin bright text strokes directly under the toolbar.
+	docs := image.NewRGBA(image.Rect(0, 0, 480, 60))
+	for y := 0; y < 60; y++ {
+		for x := 0; x < 480; x++ {
+			docs.SetRGBA(x, y, color.RGBA{13, 15, 18, 255})
+		}
+	}
+	for _, row := range []int{12, 26, 40} {
+		for x := 24; x < 456; x += 6 {
+			for dy := 0; dy < 9; dy++ {
+				docs.SetRGBA(x, row+dy, color.RGBA{222, 226, 232, 255})
+				docs.SetRGBA(x+1, row+dy, color.RGBA{222, 226, 232, 255})
+			}
+		}
+	}
+
+	s, ok := SampleRegion(docs, image.Rect(10, 6, 470, 52))
+	if !ok {
+		t.Fatal("expected valid dense text sample")
+	}
+	if s.Texture < 0.50 {
+		t.Fatalf("expected dense text Texture >= 0.50, got %.3f", s.Texture)
+	}
+	ad := Adapt(s, KindDark)
+	if ad.Density < 0.40 {
+		t.Fatalf("expected dense text Adaptation Density >= 0.40, got %.3f", ad.Density)
+	}
+	surf := FromAdaptation(ad)
+	if surf.Blur < 4.5 {
+		t.Fatalf("expected dense text toolbar blur >= 4.5 to dissolve strokes, got %.2f", surf.Blur)
+	}
+}

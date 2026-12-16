@@ -52,35 +52,35 @@ type InkColors struct {
 
 var (
 	darkInks = InkColors{
-		Primary:      ui.RGBA(244, 243, 239, 0.96),
-		Secondary:    ui.RGBA(228, 226, 220, 0.62),
-		Hover:        ui.RGBA(255, 255, 255, 0.09),
-		Active:       ui.RGBA(255, 255, 255, 0.15),
-		Hairline:     ui.RGBA(255, 255, 255, 0.11),
+		Primary:      ui.RGBA(252, 252, 255, 0.98),
+		Secondary:    ui.RGBA(236, 238, 244, 0.74),
+		Hover:        ui.RGBA(255, 255, 255, 0.11),
+		Active:       ui.RGBA(255, 255, 255, 0.18),
+		Hairline:     ui.RGBA(255, 255, 255, 0.16),
 		Accent:       ui.Hex("#5B95FF"),
-		AccentFill:   ui.Hex("#2667F5").Alpha(0.24),
-		AccentBorder: ui.Hex("#5B95FF").Alpha(0.46),
+		AccentFill:   ui.Hex("#2667F5").Alpha(0.28),
+		AccentBorder: ui.Hex("#5B95FF").Alpha(0.56),
 		CTABg:        ui.Hex("#2667F5"),
 		CTAFg:        ui.Hex("#FFFFFF"),
 		Danger:       ui.Hex("#FF6961"),
-		DangerFill:   ui.Hex("#FF453A").Alpha(0.18),
+		DangerFill:   ui.Hex("#FF453A").Alpha(0.20),
 	}
 	lightInks = InkColors{
-		Primary:      ui.RGBA(20, 20, 19, 0.94),
-		Secondary:    ui.RGBA(68, 66, 61, 0.70),
-		Hover:        ui.RGBA(20, 19, 16, 0.055),
-		Active:       ui.RGBA(20, 19, 16, 0.095),
-		Hairline:     ui.RGBA(20, 19, 16, 0.095),
+		Primary:      ui.RGBA(14, 15, 18, 0.96),
+		Secondary:    ui.RGBA(56, 58, 64, 0.78),
+		Hover:        ui.RGBA(18, 20, 26, 0.065),
+		Active:       ui.RGBA(18, 20, 26, 0.115),
+		Hairline:     ui.RGBA(18, 20, 26, 0.14),
 		Accent:       ui.Hex("#1A56DB"),
-		AccentFill:   ui.Hex("#1E62F0").Alpha(0.12),
-		AccentBorder: ui.Hex("#1A56DB").Alpha(0.32),
+		AccentFill:   ui.Hex("#1E62F0").Alpha(0.14),
+		AccentBorder: ui.Hex("#1A56DB").Alpha(0.38),
 		CTABg:        ui.Hex("#1E62F0"),
 		CTAFg:        ui.Hex("#FFFFFF"),
 		Danger:       ui.Hex("#D70015"),
-		DangerFill:   ui.Hex("#FF3B30").Alpha(0.12),
+		DangerFill:   ui.Hex("#FF3B30").Alpha(0.14),
 	}
-	gridXS = [5]float64{0.18, 0.34, 0.50, 0.66, 0.82}
-	gridYS = [3]float64{0.24, 0.50, 0.76}
+	gridXS = [11]float64{0.08, 0.16, 0.25, 0.33, 0.42, 0.50, 0.58, 0.67, 0.75, 0.84, 0.92}
+	gridYS = [5]float64{0.18, 0.34, 0.50, 0.66, 0.82}
 )
 
 // Inks returns Koma's unified Optical Monolith ink palette for k.
@@ -91,12 +91,14 @@ func (k Kind) Inks() InkColors {
 	return lightInks
 }
 
-// SampleRegion samples a 5x3 grid under box on img, dropping the 2 darkest and 2 brightest points.
+// SampleRegion samples an 11x5 grid under box on img, trimming outliers for mean tone
+// while measuring both global luminance spread and local high-frequency stroke contrast
+// so dense thin text under a toolbar is reliably detected.
 func SampleRegion(img *image.RGBA, box image.Rectangle) (Sample, bool) {
 	return SampleRegionWithVeil(img, box, image.Rectangle{}, 0)
 }
 
-// SampleRegionWithVeil samples a 5x3 grid under box while accounting for a dark overlay veil
+// SampleRegionWithVeil samples an 11x5 grid under box while accounting for a dark overlay veil
 // of opacity veilAlpha painted outside clearRect.
 func SampleRegionWithVeil(img *image.RGBA, box, clearRect image.Rectangle, veilAlpha float64) (Sample, bool) {
 	if img == nil {
@@ -109,30 +111,57 @@ func SampleRegionWithVeil(img *image.RGBA, box, clearRect image.Rectangle, veilA
 
 	dimFactor := 1.0 - min(1.0, max(0.0, veilAlpha))
 	hasClear := !clearRect.Empty()
+	sampleAt := func(px, py int) ([3]float64, float64) {
+		px = min(w-1, max(0, px))
+		py = min(h-1, max(0, py))
+		off := py*img.Stride + px*4
+		rgb := [3]float64{float64(img.Pix[off]), float64(img.Pix[off+1]), float64(img.Pix[off+2])}
+		if veilAlpha > 0 && (!hasClear || !image.Pt(px, py).In(clearRect)) {
+			rgb[0] *= dimFactor
+			rgb[1] *= dimFactor
+			rgb[2] *= dimFactor
+		}
+		return rgb, luma(rgb)
+	}
+
 	type pt struct {
 		rgb [3]float64
 		lum float64
 	}
-	pts := make([]pt, 0, 15)
+	pts := make([]pt, 0, len(gridXS)*len(gridYS))
+	var localContrastSum float64
+	var localContrastPeak float64
 	for _, fy := range gridYS {
 		for _, fx := range gridXS {
 			px := min(w-1, max(0, int(math.Round(float64(box.Min.X)+float64(box.Dx())*fx))))
 			py := min(h-1, max(0, int(math.Round(float64(box.Min.Y)+float64(box.Dy())*fy))))
-			off := py*img.Stride + px*4
-			rgb := [3]float64{float64(img.Pix[off]), float64(img.Pix[off+1]), float64(img.Pix[off+2])}
-			if veilAlpha > 0 && (!hasClear || !image.Pt(px, py).In(clearRect)) {
-				rgb[0] *= dimFactor
-				rgb[1] *= dimFactor
-				rgb[2] *= dimFactor
+			rgb, lum := sampleAt(px, py)
+			pts = append(pts, pt{rgb: rgb, lum: lum})
+
+			// Probe immediate 2px cross-neighborhood to catch 1-2px text strokes and crisp UI hairlines.
+			_, lL := sampleAt(px-2, py)
+			_, lR := sampleAt(px+2, py)
+			_, lU := sampleAt(px, py-2)
+			_, lD := sampleAt(px, py+2)
+			lo := min(lum, min(min(lL, lR), min(lU, lD)))
+			hi := max(lum, max(max(lL, lR), max(lU, lD)))
+			diff := hi - lo
+			localContrastSum += diff
+			if diff > localContrastPeak {
+				localContrastPeak = diff
 			}
-			pts = append(pts, pt{rgb: rgb, lum: luma(rgb)})
 		}
 	}
 
 	slices.SortFunc(pts, func(a, b pt) int { return cmp.Compare(a.lum, b.lum) })
-	texture := pts[len(pts)-1].lum - pts[0].lum
-	kept := pts[2 : len(pts)-2]
+	globalSpread := pts[len(pts)-1].lum - pts[0].lum
+	meanLocal := localContrastSum / float64(len(pts))
+	// Combine global range with high-frequency stroke contrast so dense text on dark/light
+	// pages raises Texture without skewing flat solid patches.
+	texture := min(1.0, max(globalSpread, localContrastPeak*0.85+meanLocal*1.8))
 
+	trim := len(pts) / 7
+	kept := pts[trim : len(pts)-trim]
 	var meanLum float64
 	var meanRGB [3]float64
 	for _, p := range kept {
