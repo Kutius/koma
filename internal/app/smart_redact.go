@@ -149,15 +149,16 @@ func drawWordRedactHint(pt *ui.Painter, r ui.Rect, wholeLine bool) {
 }
 
 type pendingRedactJob struct {
-	gen       int
-	selRect   image.Rectangle
-	res       winapi.OCRResult
-	eng       ocr.Engine
-	words     []winapi.OCRWord
-	kind      canvas.Tool
-	style     canvas.MosaicStyle
-	blockSize int
-	errMsg    string
+	gen         int
+	selRect     image.Rectangle
+	coordOffset image.Point
+	res         winapi.OCRResult
+	eng         ocr.Engine
+	words       []winapi.OCRWord
+	kind        canvas.Tool
+	style       canvas.MosaicStyle
+	blockSize   int
+	errMsg      string
 }
 
 // smartRedactState coordinates offline OCR token caching and async sensitive-info
@@ -171,6 +172,7 @@ type smartRedactState struct {
 	ocrWords      []winapi.OCRWord
 	ocrLines      []winapi.OCRWord
 	ocrSelRect    image.Rectangle
+	ocrOffset     image.Point
 }
 
 func (s *smartRedactState) clearSmartRedact() {
@@ -183,6 +185,7 @@ func (s *smartRedactState) clearSmartRedact() {
 	s.ocrWords = nil
 	s.ocrLines = nil
 	s.ocrSelRect = image.Rectangle{}
+	s.ocrOffset = image.Point{}
 }
 
 func (s *smartRedactState) isRedactBusy() bool {
@@ -192,6 +195,10 @@ func (s *smartRedactState) isRedactBusy() bool {
 }
 
 func (s *smartRedactState) cacheSmartRedactWords(srcImg *image.RGBA, words []winapi.OCRWord, selRect image.Rectangle) {
+	s.cacheSmartRedactWordsWithOffset(srcImg, words, selRect, image.Point{})
+}
+
+func (s *smartRedactState) cacheSmartRedactWordsWithOffset(srcImg *image.RGBA, words []winapi.OCRWord, selRect image.Rectangle, coordOffset image.Point) {
 	if srcImg == nil || len(words) == 0 {
 		return
 	}
@@ -203,16 +210,23 @@ func (s *smartRedactState) cacheSmartRedactWords(srcImg *image.RGBA, words []win
 			shifted[i] = winapi.OCRWord{Text: w.Text, Rect: w.Rect.Add(selRect.Min)}
 		}
 	}
-	s.ocrWords, s.ocrLines = redact.BuildInteractiveTokens(shifted, srcImg)
+	wOut, lOut := redact.BuildInteractiveTokens(shifted, srcImg)
+	if coordOffset != (image.Point{}) {
+		wOut = shiftOCRWords(wOut, coordOffset)
+		lOut = shiftOCRWords(lOut, coordOffset)
+	}
+	s.ocrWords, s.ocrLines = wOut, lOut
 	s.ocrSelRect = selRect
+	s.ocrOffset = coordOffset
 }
 
-func (s *smartRedactState) applyWords(
+func (s *smartRedactState) applyWordsWithOffset(
 	appRef *App,
 	srcImg *image.RGBA,
 	words []winapi.OCRWord,
 	bounds image.Rectangle,
 	offX, offY int,
+	coordOffset image.Point,
 	kind canvas.Tool,
 	style canvas.MosaicStyle,
 	blockSize int,
@@ -226,6 +240,12 @@ func (s *smartRedactState) applyWords(
 		customKWs = redact.ParseKeywords(appRef.RedactKeywords())
 	}
 	candidates := buildRedactionAnnotations(words, bounds, srcImg, offX, offY, customKWs, kind, style, blockSize, &annot.nextAnnID)
+	if coordOffset != (image.Point{}) {
+		dx, dy := float32(coordOffset.X), float32(coordOffset.Y)
+		for i := range candidates {
+			candidates[i].Translate(dx, dy)
+		}
+	}
 	added := filterNonOverlappingRedactions(annot.annotations, candidates)
 	if len(added) == 0 {
 		return 0
@@ -235,6 +255,20 @@ func (s *smartRedactState) applyWords(
 	annot.selectedIdx = -1
 	annot.markDirty()
 	return len(added)
+}
+
+func (s *smartRedactState) applyWords(
+	appRef *App,
+	srcImg *image.RGBA,
+	words []winapi.OCRWord,
+	bounds image.Rectangle,
+	offX, offY int,
+	kind canvas.Tool,
+	style canvas.MosaicStyle,
+	blockSize int,
+	annot *annotSession,
+) int {
+	return s.applyWordsWithOffset(appRef, srcImg, words, bounds, offX, offY, image.Point{}, kind, style, blockSize, annot)
 }
 
 func (s *smartRedactState) applyAndCache(
@@ -247,12 +281,26 @@ func (s *smartRedactState) applyAndCache(
 	blockSize int,
 	annot *annotSession,
 ) int {
+	return s.applyAndCacheWithOffset(appRef, srcImg, words, selRect, image.Point{}, kind, style, blockSize, annot)
+}
+
+func (s *smartRedactState) applyAndCacheWithOffset(
+	appRef *App,
+	srcImg *image.RGBA,
+	words []winapi.OCRWord,
+	selRect image.Rectangle,
+	coordOffset image.Point,
+	kind canvas.Tool,
+	style canvas.MosaicStyle,
+	blockSize int,
+	annot *annotSession,
+) int {
 	if srcImg == nil {
 		return 0
 	}
-	s.cacheSmartRedactWords(srcImg, words, selRect)
+	s.cacheSmartRedactWordsWithOffset(srcImg, words, selRect, coordOffset)
 	localBounds := image.Rect(0, 0, selRect.Dx(), selRect.Dy())
-	return s.applyWords(appRef, srcImg, words, localBounds, selRect.Min.X, selRect.Min.Y, kind, style, blockSize, annot)
+	return s.applyWordsWithOffset(appRef, srcImg, words, localBounds, selRect.Min.X, selRect.Min.Y, coordOffset, kind, style, blockSize, annot)
 }
 
 func (s *smartRedactState) drainSmartRedact(
@@ -275,9 +323,9 @@ func (s *smartRedactState) drainSmartRedact(
 		return out.errMsg, true
 	}
 	if srcImg != nil {
-		live.CacheResult(out.res, out.eng, out.selRect)
+		live.CacheResultWithOffset(out.res, out.eng, out.selRect, out.coordOffset)
 	}
-	if n := s.applyAndCache(appRef, srcImg, out.words, out.selRect, out.kind, out.style, out.blockSize, annot); n > 0 {
+	if n := s.applyAndCacheWithOffset(appRef, srcImg, out.words, out.selRect, out.coordOffset, out.kind, out.style, out.blockSize, annot); n > 0 {
 		return fmt.Sprintf(foundFmt, n), true
 	}
 	return emptyNotice, true
@@ -294,17 +342,33 @@ func (s *smartRedactState) startSmartRedact(
 	foundFmt, emptyCachedNotice string,
 	notify func(),
 ) (string, bool) {
+	return s.startSmartRedactWithOffset(appRef, srcImg, selRect, image.Point{}, kind, style, blockSize, annot, foundFmt, emptyCachedNotice, notify)
+}
+
+func (s *smartRedactState) startSmartRedactWithOffset(
+	appRef *App,
+	srcImg *image.RGBA,
+	selRect image.Rectangle,
+	coordOffset image.Point,
+	kind canvas.Tool,
+	style canvas.MosaicStyle,
+	blockSize int,
+	annot *annotSession,
+	foundFmt, emptyCachedNotice string,
+	notify func(),
+) (string, bool) {
 	if srcImg == nil || selRect.Dx() < 8 || selRect.Dy() < 8 {
 		return "", false
 	}
-	if (len(s.rawOCRWords) > 0 || len(s.ocrWords) > 0) && s.ocrSelRect == selRect {
+	if (len(s.rawOCRWords) > 0 || len(s.ocrWords) > 0) && s.ocrSelRect == selRect && s.ocrOffset == coordOffset {
 		words := s.rawOCRWords
 		bounds := image.Rect(0, 0, selRect.Dx(), selRect.Dy())
 		offX, offY := selRect.Min.X, selRect.Min.Y
+		extraOff := coordOffset
 		if len(words) == 0 {
-			words, bounds, offX, offY = s.ocrWords, srcImg.Bounds(), 0, 0
+			words, bounds, offX, offY, extraOff = s.ocrWords, srcImg.Bounds(), 0, 0, image.Point{}
 		}
-		if n := s.applyWords(appRef, srcImg, words, bounds, offX, offY, kind, style, blockSize, annot); n > 0 {
+		if n := s.applyWordsWithOffset(appRef, srcImg, words, bounds, offX, offY, extraOff, kind, style, blockSize, annot); n > 0 {
 			return fmt.Sprintf(foundFmt, n), true
 		}
 		return emptyCachedNotice, true
@@ -325,7 +389,7 @@ func (s *smartRedactState) startSmartRedact(
 		target = winapi.CropRGBA(srcImg, selRect)
 	}
 	go func() {
-		out := pendingRedactJob{gen: gen, selRect: selRect, kind: kind, style: style, blockSize: blockSize}
+		out := pendingRedactJob{gen: gen, selRect: selRect, coordOffset: coordOffset, kind: kind, style: style, blockSize: blockSize}
 		if appRef == nil {
 			out.errMsg = "离线识别不可用"
 		} else if res, usedEng, err := appRef.RecognizeOCR(target); err != nil {

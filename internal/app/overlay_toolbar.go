@@ -128,7 +128,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 
 	mainW := p.measuredMainW
 	if mainW < 520 {
-		mainW = 706
+		mainW = 746
 	}
 	subW := p.measuredSubW
 	if subW < 180 {
@@ -187,9 +187,11 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		glassSep(c, inks)
 
 		appRef := p.sessionApp()
-		if glassToolBtn(c, inks, icons.LongCapture, "长截图", FormatHotkeyTooltip("滚动长截图", appRef.LocalShortcut(LocalActionLongCapture)), false, false) {
-			p.commitLongCapture(viewW, viewH)
-			return
+		if p.splicedImg == nil {
+			if glassToolBtn(c, inks, icons.LongCapture, "长截图", FormatHotkeyTooltip("滚动长截图", appRef.LocalShortcut(LocalActionLongCapture)), false, false) {
+				p.commitLongCapture(viewW, viewH)
+				return
+			}
 		}
 		ocrTip := FormatHotkeyTooltip("提取文字", appRef.LocalShortcut(LocalActionOCR))
 		if appRef != nil && appRef.OCRAutoCopy() {
@@ -214,7 +216,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			p.commitSave(viewW, viewH)
 			return
 		}
-		if p.capture.HDR != nil {
+		if p.capture.HDR != nil && p.splicedImg == nil {
 			hdrBtn := ui.Row(c.Key("qq-save-hdr-btn")).
 				Height(28).Padding(0, 8, 0, 8).Margin(0, 2, 0, 2).
 				Radius(14).AlignItems(ui.Center).Shrink(0).
@@ -321,6 +323,10 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 				if glassChip(c, inks, "马赛克", false) {
 					p.activeTool = canvas.ToolPixelate
 				}
+				glassSep(c, inks)
+				p.renderMagneticSnapChip(c, subTheme)
+			case canvas.ToolCutout:
+				p.renderCutoutControls(c, subTheme)
 			case canvas.ToolLoupe:
 				p.renderLoupeControls(c, subTheme)
 			case canvas.ToolText:
@@ -352,6 +358,7 @@ var overlayToolbarTools = []struct {
 	{canvas.ToolLoupe, icons.Loupe},
 	{canvas.ToolText, icons.Text},
 	{canvas.ToolCounter, icons.Counter},
+	{canvas.ToolCutout, icons.Cutout},
 	{canvas.ToolMeasure, icons.Measure},
 }
 
@@ -366,7 +373,7 @@ func (p *overlayPane) renderLiveOCRSelectionPill(c *ui.Context, viewW, viewH flo
 	x0, y0, x1, y1 := p.normSel()
 	mainW := p.measuredMainW
 	if mainW < 520 {
-		mainW = 706
+		mainW = 746
 	}
 	subW := p.measuredSubW
 	if subW < 180 {
@@ -480,14 +487,22 @@ func (p *overlayPane) drawGlassworkLoupe(pt *ui.Painter, r ui.Rect) {
 		p.loupeRGBA = image.NewRGBA(image.Rect(0, 0, gridCells, gridCells))
 	}
 	if p.loupeBmp == nil || sx != p.lastLoupeSX || sy != p.lastLoupeSY {
-		srcImg := p.capture.Image
+		var selPx image.Rectangle
+		if p.splicedImg != nil && p.hasSelection {
+			selPx = p.selectionPxRect(r.W, r.H)
+		}
 		for row := 0; row < gridCells; row++ {
 			srcY := winapi.ClampInt(sy+row, 0, ih-1)
 			dOff := row * p.loupeRGBA.Stride
 			for col := 0; col < gridCells; col++ {
 				srcX := winapi.ClampInt(sx+col, 0, iw-1)
-				sOff := srcY*srcImg.Stride + srcX*4
-				copy(p.loupeRGBA.Pix[dOff+col*4:dOff+col*4+4], srcImg.Pix[sOff:sOff+4])
+				if p.splicedImg != nil && p.hasSelection && image.Pt(srcX, srcY).In(selPx) {
+					sOff := (srcY-selPx.Min.Y)*p.splicedImg.Stride + (srcX-selPx.Min.X)*4
+					copy(p.loupeRGBA.Pix[dOff+col*4:dOff+col*4+4], p.splicedImg.Pix[sOff:sOff+4])
+				} else {
+					sOff := srcY*p.capture.Image.Stride + srcX*4
+					copy(p.loupeRGBA.Pix[dOff+col*4:dOff+col*4+4], p.capture.Image.Pix[sOff:sOff+4])
+				}
 			}
 		}
 		if p.loupeBmp == nil {
@@ -524,7 +539,7 @@ func (p *overlayPane) drawGlassworkLoupe(pt *ui.Painter, r ui.Rect) {
 	})
 	pt.Stroke(dstGrid, borderCol, gridR, 1)
 
-	cr, cg, cb, _ := winapi.ColorAt(p.capture.Image, px, py)
+	cr, cg, cb, _ := p.sampleOverlayColorAt(px, py, r.W, r.H)
 	colStr := FormatPickedColor(cr, cg, cb, p.currentColorFmt())
 
 	// Row 1: Rounded-square swatch + pure color value (zero coordinates, zero format label)

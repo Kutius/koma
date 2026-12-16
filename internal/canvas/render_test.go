@@ -347,6 +347,53 @@ func TestStepStrokeWidthMatchesSteps(t *testing.T) {
 	}
 }
 
+func TestCornerRadiusLiveAndExportParity(t *testing.T) {
+	// 1. ToolRect: sharp vs default rounded (8) vs custom pill CornerRadius (clamped to min(w,h)*0.5)
+	rectSharp := Annotation{Kind: ToolRect, Start: PointF{10, 10}, End: PointF{110, 50}, Color: ui.Hex("#007AFF"), StrokeWidth: 2, Rounded: false, CornerRadius: 18}
+	rectDefault := Annotation{Kind: ToolRect, Start: PointF{10, 10}, End: PointF{110, 50}, Color: ui.Hex("#007AFF"), StrokeWidth: 2, Rounded: true}
+	rectPill := Annotation{Kind: ToolRect, Start: PointF{10, 10}, End: PointF{110, 50}, Color: ui.Hex("#007AFF"), StrokeWidth: 2, Rounded: true, CornerRadius: 28}
+	if got := EffectiveCornerRadius(rectSharp, 100, 40); got != 0 {
+		t.Fatalf("unrounded rect radius = %v, want 0", got)
+	}
+	if got := EffectiveCornerRadius(rectDefault, 100, 40); got != 8 {
+		t.Fatalf("default rounded rect radius = %v, want 8", got)
+	}
+	if got := EffectiveCornerRadius(rectPill, 100, 40); got != 20 {
+		t.Fatalf("pill rect radius clamped to min(100,40)*0.5 = %v, want 20", got)
+	}
+
+	svgPill := string(buildAnnotationsSVG(200, 100, []Annotation{rectPill}))
+	if !strings.Contains(svgPill, `rx="20.0"`) {
+		t.Fatalf("expected SVG rect pill radius rx=\"20.0\", got %s", svgPill)
+	}
+	svgSharp := string(buildAnnotationsSVG(200, 100, []Annotation{rectSharp}))
+	if !strings.Contains(svgSharp, `rx="0.0"`) {
+		t.Fatalf("expected SVG unrounded rect rx=\"0.0\", got %s", svgSharp)
+	}
+
+	// 2. ToolSpotlight: custom pill CornerRadius dims corner exterior pixels while keeping interior lit
+	spot := Annotation{Kind: ToolSpotlight, Start: PointF{20, 20}, End: PointF{140, 60}, CornerRadius: 20}
+	if got := EffectiveCornerRadius(spot, 120, 40); got != 20 {
+		t.Fatalf("spotlight CornerRadius = %v, want 20", got)
+	}
+	svgSpot := string(buildAnnotationsSVG(200, 100, []Annotation{spot}))
+	if !strings.Contains(svgSpot, `rx="20.0"`) {
+		t.Fatalf("expected SVG spotlight rx=\"20.0\", got %s", svgSpot)
+	}
+	base := image.NewRGBA(image.Rect(0, 0, 200, 100))
+	for i := 0; i < len(base.Pix); i += 4 {
+		base.Pix[i], base.Pix[i+1], base.Pix[i+2], base.Pix[i+3] = 240, 240, 240, 255
+	}
+	out := RenderRasterEffects(base, []Annotation{spot})
+	if px := out.RGBAAt(80, 40); px.R != 240 {
+		t.Fatalf("spotlight center pixel should stay undimmed (240), got %+v", px)
+	}
+	// Outer corner (21, 21) is inside bounding rect [20,140]x[20,60] but outside r=20 pill arc -> must be dimmed!
+	if px := out.RGBAAt(21, 21); px.R >= 120 {
+		t.Fatalf("pixel outside rounded spotlight pill corner (21,21) must be dimmed, got %+v", px)
+	}
+}
+
 func absDiffU8(a, b uint8) uint8 {
 	if a >= b {
 		return a - b

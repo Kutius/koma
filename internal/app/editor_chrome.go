@@ -515,8 +515,8 @@ func (e *EditorState) hasContextualControls() bool {
 	switch e.tool {
 	case canvas.ToolSelect:
 		return len(e.annotations) > 0
-	case canvas.ToolSpotlight:
-		return false
+	case canvas.ToolSpotlight, canvas.ToolCutout:
+		return true
 	case canvas.ToolCrop:
 		return e.hasCrop
 	default:
@@ -612,6 +612,17 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 							e.hasCrop = false
 						}
 
+					case canvas.ToolCutout:
+						e.renderCutoutControls(c, subTheme)
+
+					case canvas.ToolSpotlight:
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, icons.Spotlight.Active).Size(14, 14).TextColor(tk.inks.Accent).Shrink(0)
+							ui.Text(c, "聚光灯").FontSize(11.5).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0)
+						})
+						glassSep(c, tk.inks)
+						e.renderMagneticSnapChip(c, subTheme)
+
 					case canvas.ToolLoupe:
 						e.renderLoupeControls(c, subTheme)
 
@@ -676,6 +687,7 @@ var studioDockTools = []struct {
 	{canvas.ToolLoupe, icons.Loupe},
 	{canvas.ToolMeasure, icons.Measure},
 	{canvas.ToolCrop, icons.Crop},
+	{canvas.ToolCutout, icons.Cutout},
 }
 
 func (e *EditorState) renderStudioLiveOCRSelectionPill(c *ui.Context, tk appleTokens) {

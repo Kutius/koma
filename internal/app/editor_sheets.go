@@ -972,7 +972,7 @@ var shortcutRefLeftRows = []shortcutRefRow{
 var shortcutRefRightRows = []shortcutRefRow{
 	{"R / O / A / P / H", "矩形 / 椭圆 / 箭头 / 画笔 / 荧光笔"},
 	{"X / B / S / Z / I", "马赛克 / 模糊 / 聚光灯 / 放大镜 / 吸管"},
-	{"T / N / M · [ ]", "文字 / 序号 / 测距 / 调尺寸与倍率"},
+	{"T / N / M / K · [ ]", "文字 / 序号 / 测距 / 抽帧 / 调尺寸"},
 	{primaryModPrefix + "Z / " + redoShortLabel + " · H / 滚轮", "撤销重做 · 贴图收起 / 缩放 / 调透明度"},
 }
 

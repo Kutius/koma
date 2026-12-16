@@ -27,6 +27,7 @@ const (
 	ToolLoupe
 	ToolMeasure
 	ToolCrop
+	ToolCutout
 )
 
 var toolMeta = [...]struct {
@@ -47,6 +48,7 @@ var toolMeta = [...]struct {
 	ToolLoupe:       {"放大镜", "Z"},
 	ToolMeasure:     {"测距", "M"},
 	ToolCrop:        {"裁剪", "C"},
+	ToolCutout:      {"抽帧", "K"},
 }
 
 func (t Tool) Name() string {
@@ -106,6 +108,7 @@ type Annotation struct {
 	StrokeWidth    float32
 	Filled         bool        // Rect/Ellipse filled translucent; Text pill background
 	Rounded        bool        // Rect rounded corners
+	CornerRadius   float32     // Custom image-pixel corner radius for ToolRect/ToolSpotlight (0 = default)
 	Text           string      // ToolText
 	FontFamily     string      // ToolText custom font family ("" = system default)
 	FontSize       float32     // ToolText / ToolCounter radius
@@ -205,6 +208,34 @@ func (a Annotation) Clone() Annotation {
 	out := a
 	out.Points = slices.Clone(a.Points)
 	return out
+}
+
+// EffectiveCornerRadius returns the clamped image-pixel corner radius for box
+// annotations (ToolRect and ToolSpotlight), matching live and export rendering 1:1.
+func EffectiveCornerRadius(a Annotation, w, h float32) float32 {
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	maxR := min(w, h) * 0.5
+	switch a.Kind {
+	case ToolRect:
+		if !a.Rounded {
+			return 0
+		}
+		rad := a.CornerRadius
+		if rad <= 0 {
+			rad = 8
+		}
+		return min(rad, maxR)
+	case ToolSpotlight:
+		rad := a.CornerRadius
+		if rad <= 0 {
+			rad = 6
+		}
+		return min(rad, maxR)
+	default:
+		return 0
+	}
 }
 
 // computeTextPillMetrics returns unified layout metrics in image-pixel space

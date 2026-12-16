@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
+	"koma/internal/cutout"
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/ocr"
@@ -103,6 +104,8 @@ func (e *EditorState) selectTool(t canvas.Tool) {
 	e.exitLiveOCR()
 	e.cancelEyedropper()
 	e.resetResizeState()
+	e.cutoutDragging = false
+	e.invalidateSnapHover()
 	e.tool = t
 	if t != canvas.ToolSelect {
 		e.setSelectedAnnotation(-1)
@@ -142,6 +145,7 @@ func (e *EditorState) liveOCRHost() liveOCRHost {
 		},
 		OnOCRResult: func(srcImg *image.RGBA, res winapi.OCRResult, region image.Rectangle) {
 			e.cacheSmartRedactWords(srcImg, res.Words, region)
+			e.invalidateSnapHover()
 		},
 		Notify:         e.SetToast,
 		CopyNotice:     "已复制 %d 字到剪贴板",
@@ -202,6 +206,7 @@ func (e *EditorState) openLiveOCRTextWindow() {
 func (e *EditorState) drainPendingRedact() {
 	if msg, ok := e.drainSmartRedact(e.app, e.baseImg, &e.annotSession, &e.liveOCR,
 		"未发现敏感信息 · 点击文字可单独打码", "已智能打码 %d 处敏感信息"); ok {
+		e.invalidateSnapHover()
 		e.SetToast(msg)
 	}
 }
@@ -227,6 +232,7 @@ func (e *EditorState) triggerSmartRedact() {
 
 func (e *EditorState) resetDocumentState(clearAnnotations bool) {
 	e.clearRedactCache()
+	e.invalidateSnapHover()
 	e.rasterImg = nil
 	e.rasterBmpOnBase = false
 	e.rasterDirty = true
@@ -234,6 +240,7 @@ func (e *EditorState) resetDocumentState(clearAnnotations bool) {
 	e.redoStack = nil
 	e.selectedIdx = -1
 	e.drawing = false
+	e.cutoutDragging = false
 	e.hasCrop = false
 	if clearAnnotations {
 		e.annotations = nil
@@ -332,15 +339,28 @@ func (e *EditorState) applyHistoryStep(from, to *[]canvas.Snapshot) {
 	})
 	snap := (*from)[len(*from)-1]
 	*from = (*from)[:len(*from)-1]
+	prevImg := e.baseImg
 	if snap.Image != e.baseImg {
 		e.basePNG = nil
 		e.rasterBmpOnBase = false
+		e.hasCrop = false
+		e.clearRedactCache()
+		e.invalidateSnapHover()
 	}
 	e.baseImg = snap.Image
 	e.annotations = snap.Annotations
 	e.nextCounter = snap.NextCounter
 	e.selectedIdx = -1
+	e.cutoutDragging = false
 	e.rasterDirty = true
+	if prevImg != nil && e.baseImg != nil && !e.fitPending {
+		oldW, oldH := prevImg.Bounds().Dx(), prevImg.Bounds().Dy()
+		newW, newH := e.baseImg.Bounds().Dx(), e.baseImg.Bounds().Dy()
+		if oldW != newW || oldH != newH {
+			e.panX += float32(oldW-newW) * 0.5 * e.zoom
+			e.panY += float32(oldH-newH) * 0.5 * e.zoom
+		}
+	}
 }
 
 func (e *EditorState) undo() { e.applyHistoryStep(&e.undoStack, &e.redoStack) }
@@ -459,6 +479,7 @@ func (e *EditorState) applyCrop() {
 	}
 	e.pushUndo()
 	e.clearRedactCache()
+	e.invalidateSnapHover()
 	e.baseImg = winapi.CropRGBA(e.baseImg, r)
 	e.basePNG = nil
 	e.rasterBmpOnBase = false
@@ -471,6 +492,35 @@ func (e *EditorState) applyCrop() {
 	e.rasterDirty = true
 	e.fitPending = true
 	e.SetToast(fmt.Sprintf("已裁剪为 %d × %d", r.Dx(), r.Dy()))
+}
+
+func (e *EditorState) applyCutout(band cutout.Band) {
+	if e.baseImg == nil || !band.Valid {
+		return
+	}
+	oldW, oldH := e.baseImg.Bounds().Dx(), e.baseImg.Bounds().Dy()
+	e.pushUndo()
+	spliced := cutout.Apply(e.baseImg, band, e.cutoutSeam, e.pxScale())
+	if spliced == nil {
+		if len(e.undoStack) > 0 {
+			e.undoStack = e.undoStack[:len(e.undoStack)-1]
+		}
+		return
+	}
+	e.clearRedactCache()
+	e.invalidateSnapHover()
+	e.annotations = cutout.RemapAnnotations(e.annotations, 0, 0, band)
+	e.baseImg = spliced
+	e.basePNG = nil
+	e.rasterBmpOnBase = false
+	e.selectedIdx = -1
+	e.rasterDirty = true
+	newW, newH := spliced.Bounds().Dx(), spliced.Bounds().Dy()
+	if !e.fitPending {
+		e.panX += float32(oldW-newW) * 0.5 * e.zoom
+		e.panY += float32(oldH-newH) * 0.5 * e.zoom
+	}
+	e.SetToast(fmt.Sprintf("已抽帧折叠为 %d × %d", newW, newH))
 }
 
 func (e *EditorState) docSize() (int, int) {
@@ -716,6 +766,10 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 			e.historyOpen = false
 			return
 		}
+		if e.cutoutDragging {
+			e.cutoutDragging = false
+			return
+		}
 		if e.hasCrop {
 			e.hasCrop = false
 			return
@@ -791,7 +845,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		e.duplicateSelectedAnn(16, 16)
 		return
 	}
-	if c.Shortcut(0, ui.KeyI) && !e.liveOCR.Active && e.tool != canvas.ToolSelect && e.tool != canvas.ToolCrop {
+	if c.Shortcut(0, ui.KeyI) && !e.liveOCR.Active && e.tool != canvas.ToolSelect && e.tool != canvas.ToolCrop && e.tool != canvas.ToolCutout {
 		e.toggleEyedropper()
 		return
 	}
@@ -878,4 +932,5 @@ var editorToolKeys = []struct {
 	{ui.KeyZ, canvas.ToolLoupe},
 	{ui.KeyM, canvas.ToolMeasure},
 	{ui.KeyC, canvas.ToolCrop},
+	{ui.KeyK, canvas.ToolCutout},
 }

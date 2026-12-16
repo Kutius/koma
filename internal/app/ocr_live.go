@@ -64,11 +64,12 @@ type liveTextRange struct {
 }
 
 type pendingLiveOCRJob struct {
-	gen    int
-	region image.Rectangle
-	res    winapi.OCRResult
-	eng    ocr.Engine
-	errMsg string
+	gen         int
+	region      image.Rectangle
+	coordOffset image.Point
+	res         winapi.OCRResult
+	eng         ocr.Engine
+	errMsg      string
 }
 
 // liveTextState manages Apple Live Text–style in-place OCR lifecycle, async job
@@ -109,9 +110,10 @@ type liveTextState struct {
 	mu         sync.Mutex
 	gen        int
 	pending    *pendingLiveOCRJob
-	cachedRes  winapi.OCRResult
-	cachedEng  ocr.Engine
-	cachedRect image.Rectangle
+	cachedRes    winapi.OCRResult
+	cachedEng    ocr.Engine
+	cachedRect   image.Rectangle
+	cachedOffset image.Point
 }
 
 // Reset clears both UI state and cached OCR results, cancelling any in-flight job.
@@ -137,6 +139,7 @@ func (s *liveTextState) Reset() {
 	s.cachedRes = winapi.OCRResult{}
 	s.cachedEng = ""
 	s.cachedRect = image.Rectangle{}
+	s.cachedOffset = image.Point{}
 }
 
 // Exit leaves Live Text OCR mode while retaining the cached OCR result so
@@ -159,12 +162,17 @@ func (s *liveTextState) Exit() {
 // CacheResult stores a raw OCR result (e.g. produced by Smart Redact) so
 // entering Live Text OCR on the same region reuses it immediately.
 func (s *liveTextState) CacheResult(res winapi.OCRResult, eng ocr.Engine, region image.Rectangle) {
+	s.CacheResultWithOffset(res, eng, region, image.Point{})
+}
+
+func (s *liveTextState) CacheResultWithOffset(res winapi.OCRResult, eng ocr.Engine, region image.Rectangle, coordOffset image.Point) {
 	if len(res.Words) == 0 && strings.TrimSpace(res.Text) == "" {
 		return
 	}
 	s.cachedRes = res
 	s.cachedEng = eng
 	s.cachedRect = region
+	s.cachedOffset = coordOffset
 }
 
 // StartAsync enters Live Text OCR mode for region inside srcImg. It serves
@@ -179,6 +187,18 @@ func (s *liveTextState) StartAsync(
 	force bool,
 	notify func(),
 ) (cacheHit bool) {
+	return s.StartAsyncWithOffset(appRef, srcImg, region, image.Point{}, eng, force, notify)
+}
+
+func (s *liveTextState) StartAsyncWithOffset(
+	appRef *App,
+	srcImg *image.RGBA,
+	region image.Rectangle,
+	coordOffset image.Point,
+	eng ocr.Engine,
+	force bool,
+	notify func(),
+) (cacheHit bool) {
 	if srcImg == nil || region.Dx() < 6 || region.Dy() < 6 {
 		return false
 	}
@@ -189,9 +209,9 @@ func (s *liveTextState) StartAsync(
 		eng = ocr.EngineSystem
 	}
 
-	if !force && s.cachedRect == region && s.cachedEng == eng &&
+	if !force && s.cachedRect == region && s.cachedOffset == coordOffset && s.cachedEng == eng &&
 		(len(s.cachedRes.Words) > 0 || strings.TrimSpace(s.cachedRes.Text) != "") {
-		s.SetResult(s.cachedRes, eng, region.Min, srcImg, region)
+		s.SetResultWithOffset(s.cachedRes, eng, region.Min, coordOffset, srcImg, region)
 		return true
 	}
 
@@ -215,7 +235,7 @@ func (s *liveTextState) StartAsync(
 	}
 
 	go func() {
-		out := pendingLiveOCRJob{gen: gen, region: region, eng: eng}
+		out := pendingLiveOCRJob{gen: gen, region: region, coordOffset: coordOffset, eng: eng}
 		if appRef == nil {
 			out.errMsg = "离线识别不可用"
 		} else {
@@ -244,6 +264,14 @@ func (s *liveTextState) StartAsync(
 // non-nil) receives the raw OCRResult & region so the caller can warm Smart
 // Redact's interactive token cache at the same time.
 func (s *liveTextState) Drain(srcImg *image.RGBA, onResult func(res winapi.OCRResult, region image.Rectangle)) bool {
+	return s.DrainWithOffset(srcImg, func(res winapi.OCRResult, region image.Rectangle, _ image.Point) {
+		if onResult != nil {
+			onResult(res, region)
+		}
+	})
+}
+
+func (s *liveTextState) DrainWithOffset(srcImg *image.RGBA, onResult func(res winapi.OCRResult, region image.Rectangle, coordOffset image.Point)) bool {
 	if !s.Active {
 		return false
 	}
@@ -259,11 +287,11 @@ func (s *liveTextState) Drain(srcImg *image.RGBA, onResult func(res winapi.OCRRe
 		s.SetError(out.eng, out.errMsg)
 		return true
 	}
-	s.CacheResult(out.res, out.eng, out.region)
+	s.CacheResultWithOffset(out.res, out.eng, out.region, out.coordOffset)
 	if onResult != nil {
-		onResult(out.res, out.region)
+		onResult(out.res, out.region, out.coordOffset)
 	}
-	s.SetResult(out.res, out.eng, out.region.Min, srcImg, out.region)
+	s.SetResultWithOffset(out.res, out.eng, out.region.Min, out.coordOffset, srcImg, out.region)
 	return true
 }
 
@@ -296,6 +324,10 @@ func (s *liveTextState) SetError(eng ocr.Engine, msg string) {
 // SetResult populates reading lines from raw OCRResult, shifted by offset into
 // target image coordinates (monitor pixels for overlay, document pixels for Studio).
 func (s *liveTextState) SetResult(res winapi.OCRResult, eng ocr.Engine, offset image.Point, srcImg *image.RGBA, region image.Rectangle) {
+	s.SetResultWithOffset(res, eng, offset, image.Point{}, srcImg, region)
+}
+
+func (s *liveTextState) SetResultWithOffset(res winapi.OCRResult, eng ocr.Engine, srcOffset, coordOffset image.Point, srcImg *image.RGBA, region image.Rectangle) {
 	s.Active = true
 	s.Loading = false
 	s.Engine = eng
@@ -310,7 +342,7 @@ func (s *liveTextState) SetResult(res winapi.OCRResult, eng ocr.Engine, offset i
 		}
 	}
 
-	s.Lines = buildLiveTextLines(res.Words, offset, srcImg)
+	s.Lines = buildLiveTextLinesWithOffset(res.Words, srcOffset, coordOffset, srcImg)
 	total := 0
 	for _, ln := range s.Lines {
 		total += len(ln.Runes)
@@ -1021,14 +1053,18 @@ func (s *liveTextState) drawScanningAura(pt *ui.Painter, regionDip ui.Rect, redu
 // buildLiveTextLines builds punctuation-preserving reading lines from raw OCR
 // words using the shared ocr.GroupWordsIntoLines layout engine.
 func buildLiveTextLines(words []winapi.OCRWord, offset image.Point, srcImg *image.RGBA) []liveTextLine {
+	return buildLiveTextLinesWithOffset(words, offset, image.Point{}, srcImg)
+}
+
+func buildLiveTextLinesWithOffset(words []winapi.OCRWord, srcOffset, coordOffset image.Point, srcImg *image.RGBA) []liveTextLine {
 	if len(words) == 0 {
 		return nil
 	}
 	shifted := words
-	if offset != (image.Point{}) {
+	if srcOffset != (image.Point{}) {
 		shifted = make([]winapi.OCRWord, len(words))
 		for i, w := range words {
-			shifted[i] = winapi.OCRWord{Text: w.Text, Rect: w.Rect.Add(offset)}
+			shifted[i] = winapi.OCRWord{Text: w.Text, Rect: w.Rect.Add(srcOffset)}
 		}
 	}
 
@@ -1046,13 +1082,31 @@ func buildLiveTextLines(words []winapi.OCRWord, offset image.Point, srcImg *imag
 				bounds.Max.Y = tight.Max.Y
 			}
 		}
+		vis := buildVisualSegments(ln.Runes, ln.Boxes, bounds)
+		boxes := ln.Boxes
+		if coordOffset != (image.Point{}) {
+			dx := float64(coordOffset.X)
+			shiftedBoxes := make([]ocr.RuneBox, len(boxes))
+			for i, b := range boxes {
+				b.X0 += dx
+				b.X1 += dx
+				b.Y0 += coordOffset.Y
+				b.Y1 += coordOffset.Y
+				shiftedBoxes[i] = b
+			}
+			boxes = shiftedBoxes
+			bounds = bounds.Add(coordOffset)
+			for i := range vis {
+				vis[i] = vis[i].Add(coordOffset)
+			}
+		}
 		out = append(out, liveTextLine{
 			Text:        ln.Text,
 			Runes:       ln.Runes,
-			RuneBoxes:   ln.Boxes,
+			RuneBoxes:   boxes,
 			Bounds:      bounds,
-			VisualRects: buildVisualSegments(ln.Runes, ln.Boxes, bounds),
-			WordSpans:   segmentLiveWordSpans(ln.Text, ln.Runes, ln.Boxes, bounds.Dy()),
+			VisualRects: vis,
+			WordSpans:   segmentLiveWordSpans(ln.Text, ln.Runes, boxes, bounds.Dy()),
 		})
 	}
 	return out
@@ -1488,12 +1542,14 @@ type liveOCRHost struct {
 	State        *liveTextState
 	SkipAutoCopy *bool // nil disables OCRAutoCopy (e.g. Floating Pin)
 
-	PrepareImage func() (*image.RGBA, image.Rectangle)
-	Invalidate   func()
+	PrepareImage       func() (*image.RGBA, image.Rectangle)
+	CoordOffset        func() image.Point
+	Invalidate         func()
 
-	OnBeforeEnter func()
-	OnAfterExit   func()
-	OnOCRResult   func(srcImg *image.RGBA, res winapi.OCRResult, region image.Rectangle)
+	OnBeforeEnter         func()
+	OnAfterExit           func()
+	OnOCRResult           func(srcImg *image.RGBA, res winapi.OCRResult, region image.Rectangle)
+	OnOCRResultWithOffset func(srcImg *image.RGBA, res winapi.OCRResult, region image.Rectangle, coordOffset image.Point)
 	OnClose       func()
 	IsClosed      func() bool
 
@@ -1546,7 +1602,11 @@ func (h liveOCRHost) Start(eng ocr.Engine, force bool) {
 	if img == nil {
 		return
 	}
-	if h.State.StartAsync(h.App, img, region, eng, force, h.Invalidate) {
+	var off image.Point
+	if h.CoordOffset != nil {
+		off = h.CoordOffset()
+	}
+	if h.State.StartAsyncWithOffset(h.App, img, region, off, eng, force, h.Invalidate) {
 		h.MaybeAutoCopy()
 	}
 }
@@ -1555,13 +1615,17 @@ func (h liveOCRHost) Drain(srcImg *image.RGBA) (closed bool) {
 	if !h.State.Active {
 		return false
 	}
-	var onResult func(res winapi.OCRResult, region image.Rectangle)
-	if h.OnOCRResult != nil {
-		onResult = func(res winapi.OCRResult, region image.Rectangle) {
-			h.OnOCRResult(srcImg, res, region)
+	var onResult func(res winapi.OCRResult, region image.Rectangle, coordOffset image.Point)
+	if h.OnOCRResultWithOffset != nil || h.OnOCRResult != nil {
+		onResult = func(res winapi.OCRResult, region image.Rectangle, coordOffset image.Point) {
+			if h.OnOCRResultWithOffset != nil {
+				h.OnOCRResultWithOffset(srcImg, res, region, coordOffset)
+			} else if h.OnOCRResult != nil {
+				h.OnOCRResult(srcImg, res, region)
+			}
 		}
 	}
-	if !h.State.Drain(srcImg, onResult) {
+	if !h.State.DrainWithOffset(srcImg, onResult) {
 		return false
 	}
 	return h.MaybeAutoCopy()

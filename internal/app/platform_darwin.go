@@ -16,6 +16,7 @@ const (
 
 	primaryMod        = ui.Super
 	primaryModAcc     = "Super"
+	primaryModLabel   = "⌘"
 	primaryModPrefix  = "⌘"
 	redoShortcutLabel = "⇧⌘Z"
 	redoShortLabel    = "⇧⌘Z"

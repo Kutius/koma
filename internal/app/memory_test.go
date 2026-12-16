@@ -2,6 +2,7 @@ package app
 
 import (
 	"image"
+	"image/color"
 	"runtime"
 	"testing"
 	"weak"
@@ -9,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
+	"koma/internal/cutout"
 	"koma/internal/winapi"
 )
 
@@ -252,4 +254,39 @@ func TestRedactCacheReleasedOnClearAndPark(t *testing.T) {
 	if ov.pane.rawOCRWords != nil || ov.pane.ocrWords != nil || ov.pane.ocrLines != nil {
 		t.Fatalf("expected overlay releaseBuffers to release OCR caches")
 	}
+}
+
+func TestOverlaySplicedImgCollectedOnClose(t *testing.T) {
+	a := New()
+	img := makeSolidTestImage(600, 400, color.RGBA{R: 30, G: 41, B: 59, A: 255})
+	ov := NewTestOverlayView(a, img, canvas.ToolCutout)
+	ov.SetSelectionBounds(100, 60, 500, 340)
+	tt := newFastUITester(ov.View, 600, 400)
+	tt.Frame()
+
+	ov.pane.applyCutout(600, 400, cutout.Band{
+		Valid: true,
+		Axis:  cutout.AxisHorizontal,
+		Start: 100,
+		End:   160,
+	})
+	if ov.pane.splicedImg == nil || ov.pane.splicedBmp == nil {
+		t.Fatalf("expected applyCutout to allocate splicedImg and splicedBmp")
+	}
+	if gotH := ov.pane.splicedImg.Bounds().Dy(); gotH != 220 {
+		t.Fatalf("expected splicedImg height=220 (280-60), got %d", gotH)
+	}
+
+	weakSpliced := weak.Make(ov.pane.splicedImg)
+	weakBmp := weak.Make(ov.pane.splicedBmp)
+
+	ov.pane.session.closeAll()
+	tt = nil
+
+	runtime.GC()
+	runtime.GC()
+	if weakSpliced.Value() != nil || weakBmp.Value() != nil {
+		t.Fatalf("expected splicedImg and splicedBmp to be garbage-collected after closeAll()")
+	}
+	runtime.KeepAlive(ov)
 }

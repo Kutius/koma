@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 
 	"koma/internal/canvas"
+	"koma/internal/cutout"
 	"koma/internal/redact"
 	"koma/internal/winapi"
 )
@@ -82,9 +83,23 @@ func drawInlineTextGrip(pt *ui.Painter, r ui.Rect, dotCol ui.Color) {
 	}
 }
 
+func (e *EditorState) canvasSnapInput(tool canvas.Tool, ix, iy float32, mods ui.Modifiers, suppress bool) snapDetectInput {
+	return snapDetectInput{
+		img:      e.baseImg,
+		px:       ix,
+		py:       iy,
+		tool:     tool,
+		mods:     mods,
+		ocrWords: e.ocrWords,
+		ocrLines: e.ocrLines,
+		suppress: suppress,
+	}
+}
+
 func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 	vp := ui.Box(c).Absolute().Fill().Background(tk.canvasBg)
-	altLineMode := c.Modifiers()&ui.Alt != 0
+	mods := c.Modifiers()
+	altLineMode := mods&ui.Alt != 0
 	hoverRemoveIdx := -1
 	var hoverWord winapi.OCRWord
 	hasHoverWord := false
@@ -107,7 +122,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 	case e.movingAnn:
 		cur = ui.CursorMove
 	default:
-		if e.hoverValid && !e.drawing && e.selectedAnn() != nil {
+		if e.hoverValid && !e.drawing && !e.cutoutDragging && e.selectedAnn() != nil && e.tool != canvas.ToolCutout {
 			if hk := e.selectedHandleAt(float32(e.hoverImgX), float32(e.hoverImgY), 10/max(float32(0.15), e.zoom), e.zoom); hk != canvas.HandleNone {
 				cur = canvas.HandleCursor(hk)
 				break
@@ -143,7 +158,11 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			} else if w, ok, isLine := findRedactWordAt(e.ocrWords, e.ocrLines, altLineMode, hx, hy); ok {
 				hoverWord, hasHoverWord, hoverWordIsLine = w, true, isLine
 				cur = ui.CursorPointer
+			} else if e.updateSnapHover(e.canvasSnapInput(e.tool, hx, hy, mods, false)).Valid {
+				cur = ui.CursorPointer
 			}
+		case toolSupportsSnapHover(e.tool) && !e.drawing && e.hoverValid:
+			e.updateSnapHover(e.canvasSnapInput(e.tool, float32(e.hoverImgX), float32(e.hoverImgY), mods, false))
 		}
 	}
 	vp.Cursor(cur)
@@ -183,6 +202,10 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			return true
 
 		case ui.InputPointerDown:
+			if ev.Button == 1 && e.cutoutDragging {
+				e.cutoutDragging = false
+				return true
+			}
 			if ev.Button == 1 && e.eyedropperActive {
 				e.cancelEyedropper()
 				return true
@@ -232,7 +255,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				}
 			}
 
-			if e.tool != canvas.ToolCrop && e.selectedAnn() != nil {
+			if e.tool != canvas.ToolCrop && e.tool != canvas.ToolCutout && e.selectedAnn() != nil {
 				if e.tryStartSelectedHandleDrag(ix, iy, 10/max(float32(0.15), e.zoom), e.zoom) {
 					return true
 				}
@@ -306,8 +329,17 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				e.cropX1, e.cropY1 = cx, cy
 				return true
 
+			case canvas.ToolCutout:
+				cx, cy := clamp32(ix, 0, bw), clamp32(iy, 0, bh)
+				e.cutoutDragging = true
+				e.cutoutStartX, e.cutoutStartY = cx, cy
+				e.cutoutCurX, e.cutoutCurY = cx, cy
+				e.setSelectedAnnotation(-1)
+				return true
+
 			default:
-				e.beginDraft(e.tool, clamp32(ix, 0, bw), clamp32(iy, 0, bh), false)
+				cx, cy := clamp32(ix, 0, bw), clamp32(iy, 0, bh)
+				e.beginDraftWithSnap(e.tool, cx, cy, ev.X, ev.Y, ev.Mods, false, e.canvasSnapInput(e.tool, cx, cy, ev.Mods, false))
 				return true
 			}
 
@@ -358,9 +390,31 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				return true
 			}
 
-			if e.drawing {
-				e.updateDraft(clamp32(ix, 0, bw), clamp32(iy, 0, bh), ev.Mods&ui.Shift != 0)
+			if e.cutoutDragging {
+				e.cutoutCurX, e.cutoutCurY = clamp32(ix, 0, bw), clamp32(iy, 0, bh)
 				return true
+			}
+
+			if e.drawing {
+				cx, cy := clamp32(ix, 0, bw), clamp32(iy, 0, bh)
+				e.updateDraftWithSnap(cx, cy, ev.X, ev.Y, ev.Mods&ui.Shift != 0, ev.Mods, e.canvasSnapInput(e.draftAnn.Kind, ix, iy, ev.Mods, false))
+				return true
+			}
+			if e.hoverValid && !e.liveOCR.Active && !e.eyedropperActive && toolSupportsSnapHover(e.tool) {
+				suppress := false
+				if e.tool == canvas.ToolPixelate {
+					hx, hy := float32(e.hoverImgX), float32(e.hoverImgY)
+					if hitRedactionAnnotation(e.annotations, hx, hy) >= 0 {
+						suppress = true
+					} else if _, ok, _ := findRedactWordAt(e.ocrWords, e.ocrLines, ev.Mods&ui.Alt != 0, hx, hy); ok {
+						suppress = true
+					}
+				}
+				prev := e.snapHoverTarget
+				next := e.updateSnapHover(e.canvasSnapInput(e.tool, ix, iy, ev.Mods, suppress))
+				if next != prev {
+					return true
+				}
 			}
 			return false
 
@@ -393,8 +447,18 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				}
 				return true
 			}
+			if e.cutoutDragging {
+				e.cutoutDragging = false
+				if !ev.Canceled && e.baseImg != nil {
+					band := cutout.ResolveBand(int(bw), int(bh), e.cutoutStartX, e.cutoutStartY, e.cutoutCurX, e.cutoutCurY, e.cutoutAxisMode, ev.Mods&ui.Alt != 0)
+					if band.Valid {
+						e.applyCutout(band)
+					}
+				}
+				return true
+			}
 			if e.drawing {
-				e.finishDraftOrClickRedact(ev.Canceled, ev.Mods&ui.Alt != 0, e.baseImg.Bounds(), e.ocrWords, e.ocrLines, true)
+				e.finishDraftOrClickWithSnap(ev.Canceled, ev.Mods&ui.Alt != 0, ev.Mods, e.baseImg.Bounds(), e.ocrWords, e.ocrLines, true)
 				return true
 			}
 		}
@@ -454,6 +518,11 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 					MeasTop:    m.Top,
 					MeasBottom: m.Bottom,
 				}, ox, oy, e.zoom, false, true)
+			}
+
+			if !e.liveOCR.Active && e.tool == canvas.ToolCutout && e.cutoutDragging && dw > 0 && dh > 0 {
+				band := cutout.ResolveBand(dw, dh, e.cutoutStartX, e.cutoutStartY, e.cutoutCurX, e.cutoutCurY, e.cutoutAxisMode, mods&ui.Alt != 0)
+				cutout.DrawPreview(pt, docRect, dw, dh, band, tk.accent)
 			}
 
 			if !e.liveOCR.Active && e.tool == canvas.ToolCrop && e.hasCrop {

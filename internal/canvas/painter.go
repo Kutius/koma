@@ -44,7 +44,9 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 		}
 
 	case ToolSpotlight:
-		p.Stroke(boundsRect(), ui.RGBA(255, 255, 255, 0.85), 6*zoom, max(1.5, 2*zoom))
+		minX, minY, maxX, maxY := a.Bounds()
+		rad := EffectiveCornerRadius(a, maxX-minX, maxY-minY) * zoom
+		p.Stroke(boundsRect(), ui.RGBA(255, 255, 255, 0.85), rad, max(1.5, 2*zoom))
 
 	case ToolLoupe:
 		drawLoupeAnnotationLive(p, a, ox, oy, zoom, selected, isPreview)
@@ -63,11 +65,9 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 		}
 
 	case ToolRect:
-		r := boundsRect()
-		var rad float32
-		if a.Rounded {
-			rad = 8 * zoom
-		}
+		minX, minY, maxX, maxY := a.Bounds()
+		r := ui.Rect{X: tx(minX), Y: ty(minY), W: (maxX - minX) * zoom, H: (maxY - minY) * zoom}
+		rad := EffectiveCornerRadius(a, maxX-minX, maxY-minY) * zoom
 		if a.Filled {
 			p.Fill(r, a.Color.Alpha(0.20), rad)
 		}

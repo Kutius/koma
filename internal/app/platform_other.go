@@ -14,6 +14,7 @@ const (
 
 	primaryMod        = ui.Ctrl
 	primaryModAcc     = "Ctrl"
+	primaryModLabel   = "Ctrl"
 	primaryModPrefix  = "Ctrl+"
 	redoShortcutLabel = "Ctrl+Y"
 	redoShortLabel    = "Y"

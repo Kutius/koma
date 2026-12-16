@@ -66,8 +66,9 @@ func (p *overlayPane) syncQRScan(viewW, viewH float32) {
 		return
 	}
 
+	srcImg, selRegion, _ := p.activeContentImageAndOffset(viewW, viewH)
 	selPx := p.selectionPxRect(viewW, viewH)
-	if selPx.Dx() < 24 || selPx.Dy() < 24 {
+	if srcImg == nil || selPx.Dx() < 24 || selPx.Dy() < 24 {
 		if p.qrFound || !p.qrScannedRect.Empty() {
 			p.resetQRState()
 		}
@@ -77,7 +78,7 @@ func (p *overlayPane) syncQRScan(viewW, viewH float32) {
 		return
 	}
 
-	crop := winapi.CropRGBA(p.capture.Image, selPx)
+	crop := winapi.CropRGBA(srcImg, selRegion)
 	if crop == nil {
 		return
 	}
@@ -213,7 +214,7 @@ func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
 	// Compute main toolbar bounds so the QR pill never overlaps it.
 	mainW := p.measuredMainW
 	if mainW < 520 {
-		mainW = 740
+		mainW = 746
 	}
 	subW := p.measuredSubW
 	if subW < 160 {

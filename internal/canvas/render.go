@@ -102,7 +102,7 @@ func RenderRasterEffects(base *image.RGBA, anns []Annotation) *image.RGBA {
 	}
 	out := CloneRGBA(base)
 	bounds := image.Rect(0, 0, out.Bounds().Dx(), out.Bounds().Dy())
-	var spotlights []image.Rectangle
+	var spotlights []spotlightRegion
 	var loupes []Annotation
 
 	for _, a := range anns {
@@ -128,11 +128,18 @@ func RenderRasterEffects(base *image.RGBA, anns []Annotation) *image.RGBA {
 			}
 			applyMosaic(out, r, bs, a.MosaicStyle)
 		case ToolSpotlight:
-			spotlights = append(spotlights, r)
+			spotlights = append(spotlights, spotlightRegion{
+				x0:    float64(minX),
+				y0:    float64(minY),
+				x1:    float64(maxX),
+				y1:    float64(maxY),
+				rad:   float64(EffectiveCornerRadius(a, maxX-minX, maxY-minY)),
+				iRect: r,
+			})
 		}
 	}
 	if len(spotlights) > 0 {
-		applySpotlights(out, spotlights)
+		applySpotlightRegions(out, spotlights)
 	}
 	for _, lp := range loupes {
 		applyLoupe(out, base, lp)
@@ -654,33 +661,82 @@ func applyBlur(img *image.RGBA, r image.Rectangle, radius int) {
 	}
 }
 
+type spotlightRegion struct {
+	x0, y0, x1, y1 float64
+	rad            float64
+	iRect          image.Rectangle
+}
+
 func applySpotlights(img *image.RGBA, rects []image.Rectangle) {
+	spots := make([]spotlightRegion, len(rects))
+	for i, r := range rects {
+		spots[i] = spotlightRegion{
+			x0:    float64(r.Min.X),
+			y0:    float64(r.Min.Y),
+			x1:    float64(r.Max.X),
+			y1:    float64(r.Max.Y),
+			iRect: r,
+		}
+	}
+	applySpotlightRegions(img, spots)
+}
+
+func applySpotlightRegions(img *image.RGBA, spots []spotlightRegion) {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	pix, stride := img.Pix, img.Stride
 	const dimNum uint32 = 97 // 97/256 ≈ 0.379
+	const dimFrac = float64(dimNum) / 256.0
 
-	var activeBuf [16][2]int
+	var activeBuf [16]spotlightRegion
 	for y := range h {
 		row := y * stride
+		py := float64(y) + 0.5
 		active := activeBuf[:0]
-		for _, r := range rects {
-			if y >= r.Min.Y && y < r.Max.Y {
-				active = append(active, [2]int{r.Min.X, r.Max.X})
+		for _, sp := range spots {
+			if y >= sp.iRect.Min.Y && y < sp.iRect.Max.Y {
+				active = append(active, sp)
 			}
 		}
 		for x := range w {
-			inSpot := false
-			for _, iv := range active {
-				if x >= iv[0] && x < iv[1] {
-					inSpot = true
+			px := float64(x) + 0.5
+			maxCov := 0.0
+			for _, sp := range active {
+				if x < sp.iRect.Min.X || x >= sp.iRect.Max.X {
+					continue
+				}
+				if sp.rad <= 0.5 {
+					if px >= sp.x0 && px <= sp.x1 && py >= sp.y0 && py <= sp.y1 {
+						maxCov = 1.0
+						break
+					}
+					continue
+				}
+				if (px >= sp.x0+sp.rad && px <= sp.x1-sp.rad && py >= sp.y0+0.75 && py <= sp.y1-0.75) ||
+					(py >= sp.y0+sp.rad && py <= sp.y1-sp.rad && px >= sp.x0+0.75 && px <= sp.x1-0.75) {
+					maxCov = 1.0
 					break
 				}
+				cov := sdfCoverage(roundedRectSDF(px, py, sp.x0, sp.y0, sp.x1, sp.y1, sp.rad))
+				if cov > maxCov {
+					maxCov = cov
+					if maxCov >= 0.999 {
+						break
+					}
+				}
 			}
-			if !inSpot {
-				off := row + x*4
+			if maxCov >= 0.999 {
+				continue
+			}
+			off := row + x*4
+			if maxCov <= 0.001 {
 				pix[off] = uint8((uint32(pix[off]) * dimNum) >> 8)
 				pix[off+1] = uint8((uint32(pix[off+1]) * dimNum) >> 8)
 				pix[off+2] = uint8((uint32(pix[off+2]) * dimNum) >> 8)
+			} else {
+				sc := dimFrac + (1.0-dimFrac)*maxCov
+				pix[off] = clampByteF(float64(pix[off]) * sc)
+				pix[off+1] = clampByteF(float64(pix[off+1]) * sc)
+				pix[off+2] = clampByteF(float64(pix[off+2]) * sc)
 			}
 		}
 	}
@@ -758,8 +814,10 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 		switch a.Kind {
 		case ToolSpotlight:
 			minX, minY, maxX, maxY := a.Bounds()
-			fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="6" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="2"/>`,
-				minX, minY, maxX-minX, maxY-minY)
+			rw, rh := maxX-minX, maxY-minY
+			rx := EffectiveCornerRadius(a, rw, rh)
+			fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="2"/>`,
+				minX, minY, rw, rh, rx)
 
 		case ToolLine:
 			if hasHalo {
@@ -779,16 +837,14 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 
 		case ToolRect:
 			minX, minY, maxX, maxY := a.Bounds()
-			var rx float32
-			if a.Rounded {
-				rx = 8
-			}
+			rw, rh := maxX-minX, maxY-minY
+			rx := EffectiveCornerRadius(a, rw, rh)
 			if hasHalo {
 				fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="%s" stroke-width="%.1f"/>`,
-					minX, minY, maxX-minX, maxY-minY, rx, rgbaCSS(halo), sw+2)
+					minX, minY, rw, rh, rx, rgbaCSS(halo), sw+2)
 			}
 			fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="%.1f"/>`,
-				minX, minY, maxX-minX, maxY-minY, rx, fill, col, sw)
+				minX, minY, rw, rh, rx, fill, col, sw)
 
 		case ToolEllipse:
 			minX, minY, maxX, maxY := a.Bounds()

@@ -9,8 +9,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
+	"koma/internal/cutout"
 	"koma/internal/glasswork"
 	"koma/internal/icons"
+	"koma/internal/smartsnap"
 	"koma/internal/winapi"
 )
 
@@ -39,6 +41,29 @@ type annotSession struct {
 	loupeRect        bool
 	loupePixelated   bool
 	sliderUndoAnnID  int
+
+	cutoutSeam     cutout.SeamStyle
+	cutoutAxisMode cutout.AxisMode
+	cutoutDragging bool
+	cutoutStartX   float32
+	cutoutStartY   float32
+	cutoutCurX     float32
+	cutoutCurY     float32
+
+	magneticSnap      bool
+	snapHoverTarget   smartsnap.Target
+	snapHoverPxX      int
+	snapHoverPxY      int
+	snapHoverAlt      bool
+	snapHoverTool     canvas.Tool
+	snapHoverCached   bool
+	snapHoverOffset   image.Point
+	arrowSnapTarget   smartsnap.Target
+	pendingClickSnap  smartsnap.Target
+	draftStartDipX    float32
+	draftStartDipY    float32
+	draftMovedDip     bool
+	draftSuppressSnap bool
 
 	drawing  bool
 	draftAnn canvas.Annotation
@@ -87,6 +112,7 @@ func newAnnotSession(maxBlock int, onPushUndo, onMarkDirty func()) annotSession 
 		counterSize:     14,
 		blockSize:       14,
 		loupeZoom:       2.0,
+		magneticSnap:    true,
 		nextCounter:     1,
 		selectedIdx:     -1,
 		textEditIdx:     -1,
@@ -171,7 +197,9 @@ func (s *annotSession) selectedAnn() *canvas.Annotation {
 }
 
 func (s *annotSession) syncPropsFromAnnotation(ann canvas.Annotation) {
-	s.colorIdx = s.findPaletteIndex(ann.Color)
+	if ann.Kind != canvas.ToolPixelate && ann.Kind != canvas.ToolSpotlight {
+		s.colorIdx = s.findPaletteIndex(ann.Color)
+	}
 	switch ann.Kind {
 	case canvas.ToolText:
 		s.fontFamily = ann.FontFamily
@@ -639,7 +667,11 @@ func (s *annotSession) placeCounter(x, y float32) {
 }
 
 func (s *annotSession) placeMeasure(img *image.RGBA, px, py int, sens float64, selectNew bool) {
-	m := winapi.MeasureEdges(img, px, py, sens)
+	s.placeMeasureAt(img, px, py, image.Point{}, sens, selectNew)
+}
+
+func (s *annotSession) placeMeasureAt(img *image.RGBA, px, py int, offset image.Point, sens float64, selectNew bool) {
+	m := winapi.MeasureEdges(img, px-offset.X, py-offset.Y, sens)
 	if !m.Valid {
 		return
 	}
@@ -648,17 +680,321 @@ func (s *annotSession) placeMeasure(img *image.RGBA, px, py int, sens float64, s
 	s.annotations = append(s.annotations, canvas.Annotation{
 		ID:          s.nextAnnID,
 		Kind:        canvas.ToolMeasure,
-		Start:       canvas.PointF{X: float32(m.OriginX), Y: float32(m.OriginY)},
+		Start:       canvas.PointF{X: float32(m.OriginX + offset.X), Y: float32(m.OriginY + offset.Y)},
 		Color:       s.activeColor(),
 		StrokeWidth: s.pxScale(),
-		MeasLeft:    m.Left,
-		MeasRight:   m.Right,
-		MeasTop:     m.Top,
-		MeasBottom:  m.Bottom,
+		MeasLeft:    m.Left + offset.X,
+		MeasRight:   m.Right + offset.X,
+		MeasTop:     m.Top + offset.Y,
+		MeasBottom:  m.Bottom + offset.Y,
 	})
 	if selectNew {
 		s.selectedIdx = len(s.annotations) - 1
 	}
+}
+
+type snapDetectInput struct {
+	img      *image.RGBA
+	region   image.Rectangle
+	offset   image.Point
+	px, py   float32
+	tool     canvas.Tool
+	mods     ui.Modifiers
+	ocrWords []winapi.OCRWord
+	ocrLines []winapi.OCRWord
+	uiaRects []image.Rectangle
+	suppress bool
+}
+
+func toolSupportsSnapHover(t canvas.Tool) bool {
+	switch t {
+	case canvas.ToolRect, canvas.ToolSpotlight, canvas.ToolHighlighter, canvas.ToolPixelate:
+		return true
+	default:
+		return false
+	}
+}
+
+func offsetSnapTarget(t smartsnap.Target, off image.Point) smartsnap.Target {
+	if !t.Valid || off == (image.Point{}) {
+		return t
+	}
+	t.TightRect = t.TightRect.Add(off)
+	t.Rect = t.Rect.Add(off)
+	return t
+}
+
+func shiftOCRWords(words []winapi.OCRWord, delta image.Point) []winapi.OCRWord {
+	if len(words) == 0 || delta == (image.Point{}) {
+		return words
+	}
+	out := make([]winapi.OCRWord, len(words))
+	for i, w := range words {
+		out[i] = winapi.OCRWord{Text: w.Text, Rect: w.Rect.Add(delta)}
+	}
+	return out
+}
+
+func shiftRects(rects []image.Rectangle, delta image.Point) []image.Rectangle {
+	if len(rects) == 0 || delta == (image.Point{}) {
+		return rects
+	}
+	out := make([]image.Rectangle, len(rects))
+	for i, r := range rects {
+		out[i] = r.Add(delta)
+	}
+	return out
+}
+
+func (s *annotSession) invalidateSnapHover() {
+	s.snapHoverTarget = smartsnap.Target{}
+	s.snapHoverCached = false
+	s.arrowSnapTarget = smartsnap.Target{}
+}
+
+func (s *annotSession) buildSnapDetectOpts(in snapDetectInput) smartsnap.DetectOptions {
+	negOff := image.Pt(-in.offset.X, -in.offset.Y)
+	return smartsnap.DetectOptions{
+		Region:       in.region,
+		ExpandParent: in.mods&ui.Alt != 0,
+		OCRWords:     shiftOCRWords(in.ocrWords, negOff),
+		OCRLines:     shiftOCRWords(in.ocrLines, negOff),
+		UIARects:     shiftRects(in.uiaRects, negOff),
+		Scale:        s.pxScale(),
+	}
+}
+
+func (s *annotSession) updateSnapHover(in snapDetectInput) smartsnap.Target {
+	alt := in.mods&ui.Alt != 0
+	if in.suppress || !s.magneticSnap || hasPrimaryMod(in.mods) || !toolSupportsSnapHover(in.tool) || in.img == nil {
+		s.snapHoverTarget = smartsnap.Target{}
+		s.snapHoverCached = false
+		return smartsnap.Target{}
+	}
+	region := in.region
+	if region.Empty() {
+		region = in.img.Bounds()
+	} else {
+		region = region.Intersect(in.img.Bounds())
+	}
+	if region.Empty() {
+		s.snapHoverTarget = smartsnap.Target{}
+		s.snapHoverCached = false
+		return smartsnap.Target{}
+	}
+	lx := int(math.Round(float64(in.px))) - in.offset.X
+	ly := int(math.Round(float64(in.py))) - in.offset.Y
+	if !image.Pt(lx, ly).In(region) {
+		s.snapHoverTarget = smartsnap.Target{}
+		s.snapHoverCached = false
+		return smartsnap.Target{}
+	}
+	if s.snapHoverCached &&
+		s.snapHoverTool == in.tool &&
+		s.snapHoverAlt == alt &&
+		s.snapHoverOffset == in.offset &&
+		lx-s.snapHoverPxX > -2 && lx-s.snapHoverPxX < 2 &&
+		ly-s.snapHoverPxY > -2 && ly-s.snapHoverPxY < 2 {
+		return s.snapHoverTarget
+	}
+
+	opts := s.buildSnapDetectOpts(in)
+	opts.Region = region
+	t := smartsnap.Detect(in.img, lx, ly, opts)
+	if t.Valid {
+		switch in.tool {
+		case canvas.ToolHighlighter:
+			if !alt && t.Kind != smartsnap.TargetTextPhrase && t.Kind != smartsnap.TargetTextLine {
+				t = smartsnap.Target{}
+			}
+		case canvas.ToolPixelate:
+			if t.Kind != smartsnap.TargetTextPhrase && t.Kind != smartsnap.TargetTextLine && t.Kind != smartsnap.TargetControl {
+				t = smartsnap.Target{}
+			}
+		}
+	}
+	t = offsetSnapTarget(t, in.offset)
+	s.snapHoverTarget = t
+	s.snapHoverPxX = lx
+	s.snapHoverPxY = ly
+	s.snapHoverAlt = alt
+	s.snapHoverTool = in.tool
+	s.snapHoverOffset = in.offset
+	s.snapHoverCached = true
+	return t
+}
+
+func (s *annotSession) beginDraftWithSnap(tool canvas.Tool, x, y, dipX, dipY float32, mods ui.Modifiers, clearSelection bool, snapIn snapDetectInput) {
+	s.draftStartDipX = dipX
+	s.draftStartDipY = dipY
+	s.draftMovedDip = false
+	s.draftSuppressSnap = hasPrimaryMod(mods)
+	s.arrowSnapTarget = smartsnap.Target{}
+	s.pendingClickSnap = smartsnap.Target{}
+	if s.magneticSnap && !s.draftSuppressSnap && toolSupportsSnapHover(tool) && snapIn.img != nil {
+		snapIn.tool = tool
+		snapIn.mods = mods
+		snapIn.px = x
+		snapIn.py = y
+		s.pendingClickSnap = s.updateSnapHover(snapIn)
+	}
+	s.beginDraft(tool, x, y, clearSelection)
+}
+
+func (s *annotSession) updateDraftWithSnap(x, y, dipX, dipY float32, shift bool, mods ui.Modifiers, snapIn snapDetectInput) {
+	if !s.drawing {
+		return
+	}
+	if !s.draftMovedDip && float32(math.Hypot(float64(dipX-s.draftStartDipX), float64(dipY-s.draftStartDipY))) >= 4.0 {
+		s.draftMovedDip = true
+		s.pendingClickSnap = smartsnap.Target{}
+	}
+	if s.draftAnn.Kind == canvas.ToolArrow && s.magneticSnap && !shift && !hasPrimaryMod(mods) && snapIn.img != nil {
+		opts := s.buildSnapDetectOpts(snapIn)
+		opts.ExpandParent = false
+		sx := s.draftAnn.Start.X - float32(snapIn.offset.X)
+		sy := s.draftAnn.Start.Y - float32(snapIn.offset.Y)
+		ex := x - float32(snapIn.offset.X)
+		ey := y - float32(snapIn.offset.Y)
+		if ax, ay, target, snapped := smartsnap.AnchorArrowTip(snapIn.img, sx, sy, ex, ey, opts); snapped {
+			x = ax + float32(snapIn.offset.X)
+			y = ay + float32(snapIn.offset.Y)
+			s.arrowSnapTarget = offsetSnapTarget(target, snapIn.offset)
+		} else {
+			s.arrowSnapTarget = smartsnap.Target{}
+		}
+	} else {
+		s.arrowSnapTarget = smartsnap.Target{}
+	}
+	s.updateDraft(x, y, shift)
+}
+
+func (s *annotSession) makeSnappedAnnotation(kind canvas.Tool, target smartsnap.Target) (canvas.Annotation, bool) {
+	if !target.Valid {
+		return canvas.Annotation{}, false
+	}
+	pxSc := s.pxScale()
+	r := target.Rect
+	if r.Dx() < 2 || r.Dy() < 2 {
+		return canvas.Annotation{}, false
+	}
+	switch kind {
+	case canvas.ToolRect:
+		s.nextAnnID++
+		return canvas.Annotation{
+			ID:           s.nextAnnID,
+			Kind:         canvas.ToolRect,
+			Start:        canvas.PointF{X: float32(r.Min.X), Y: float32(r.Min.Y)},
+			End:          canvas.PointF{X: float32(r.Max.X), Y: float32(r.Max.Y)},
+			Color:        s.activeColor(),
+			StrokeWidth:  s.strokeWidth * pxSc,
+			Filled:       s.filled,
+			Rounded:      target.CornerRadius >= 2*pxSc,
+			CornerRadius: target.CornerRadius,
+		}, true
+	case canvas.ToolSpotlight:
+		s.nextAnnID++
+		return canvas.Annotation{
+			ID:           s.nextAnnID,
+			Kind:         canvas.ToolSpotlight,
+			Start:        canvas.PointF{X: float32(r.Min.X), Y: float32(r.Min.Y)},
+			End:          canvas.PointF{X: float32(r.Max.X), Y: float32(r.Max.Y)},
+			CornerRadius: max(6*pxSc, target.CornerRadius),
+		}, true
+	case canvas.ToolHighlighter:
+		tr := target.TightRect
+		if tr.Dx() < 2 || tr.Dy() < 2 {
+			tr = r
+		}
+		midY := float32(tr.Min.Y+tr.Max.Y) * 0.5
+		p0 := canvas.PointF{X: float32(tr.Min.X) - 2*pxSc, Y: midY}
+		p1 := canvas.PointF{X: float32(tr.Max.X) + 2*pxSc, Y: midY}
+		bandH := max(float32(14)*pxSc, float32(tr.Dy())+4*pxSc)
+		s.nextAnnID++
+		return canvas.Annotation{
+			ID:          s.nextAnnID,
+			Kind:        canvas.ToolHighlighter,
+			Start:       p0,
+			End:         p1,
+			Points:      []canvas.PointF{p0, p1},
+			Color:       s.activeColor(),
+			StrokeWidth: bandH / 4.5,
+		}, true
+	default:
+		return canvas.Annotation{}, false
+	}
+}
+
+func (s *annotSession) finishDraftOrClickWithSnap(canceled, altLine bool, mods ui.Modifiers, clipBounds image.Rectangle, words, lines []winapi.OCRWord, selectNew bool) {
+	snapTarget := s.pendingClickSnap
+	movedDip := s.draftMovedDip
+	suppressSnap := s.draftSuppressSnap || hasPrimaryMod(mods)
+	s.pendingClickSnap = smartsnap.Target{}
+	s.arrowSnapTarget = smartsnap.Target{}
+	s.draftMovedDip = false
+	s.draftSuppressSnap = false
+
+	if canceled {
+		s.drawing = false
+		return
+	}
+
+	kind := s.draftAnn.Kind
+	if !movedDip && s.magneticSnap && !suppressSnap && snapTarget.Valid && toolSupportsSnapHover(kind) {
+		if kind == canvas.ToolPixelate {
+			s.drawing = false
+			sx, sy := s.draftAnn.Start.X, s.draftAnn.Start.Y
+			if hit := hitRedactionAnnotation(s.annotations, sx, sy); hit >= 0 {
+				s.deleteAnnotationAt(hit)
+				return
+			}
+			if word, ok, _ := findRedactWordAt(words, lines, altLine, sx, sy); ok {
+				s.nextAnnID++
+				if ann, valid := makeWordRedactionAnnotation(word, clipBounds, kind, s.mosaicStyle, int(math.Round(s.blockSize)), s.nextAnnID); valid {
+					s.pushUndo()
+					s.annotations = append(s.annotations, ann)
+					if selectNew {
+						s.selectedIdx = len(s.annotations) - 1
+					}
+					s.markDirty()
+				}
+				return
+			}
+			padX, padY := 2, 2
+			if snapTarget.Kind == smartsnap.TargetTextPhrase || snapTarget.Kind == smartsnap.TargetTextLine {
+				h := max(1, snapTarget.TightRect.Dy())
+				padX, padY = max(3, h/6), max(2, h/8)
+			}
+			s.nextAnnID++
+			bs := max(6, int(math.Round(s.blockSize*float64(s.pxScale()))))
+			if ann, valid := makeRedactAnnotation(snapTarget.TightRect, clipBounds, padX, padY, kind, s.mosaicStyle, bs, s.nextAnnID); valid {
+				s.pushUndo()
+				s.annotations = append(s.annotations, ann)
+				if selectNew {
+					s.selectedIdx = len(s.annotations) - 1
+				}
+				s.markDirty()
+			}
+			return
+		}
+		if ann, ok := s.makeSnappedAnnotation(kind, snapTarget); ok {
+			s.drawing = false
+			s.pushUndo()
+			s.annotations = append(s.annotations, ann)
+			if selectNew {
+				s.selectedIdx = len(s.annotations) - 1
+				if ann.Kind == canvas.ToolRect {
+					s.rounded = ann.Rounded
+				}
+			}
+			if isRasterTool(kind) {
+				s.markDirty()
+			}
+			return
+		}
+	}
+
+	s.finishDraftOrClickRedact(canceled, altLine, clipBounds, words, lines, selectNew)
 }
 
 func (s *annotSession) beginDraft(tool canvas.Tool, x, y float32, clearSelection bool) {
@@ -763,23 +1099,114 @@ func (s *annotSession) drawAnnotationsAndRedactHints(
 		canvas.DrawAnnotationLive(pt, a, ox, oy, scale, i == s.selectedIdx, isResizingPreview)
 	}
 	if s.drawing {
-		canvas.DrawAnnotationLive(pt, s.draftAnn, ox, oy, scale, false, true)
-	}
-	if !liveOCRActive && !s.drawing && activeTool == canvas.ToolPixelate && hoverValid {
-		if hoverRemoveIdx >= 0 && hoverRemoveIdx < len(s.annotations) {
-			minX, minY, maxX, maxY := s.annotations[hoverRemoveIdx].Bounds()
-			drawRedactionRemoveHint(pt, ui.Rect{
-				X: ox + minX*scaleX, Y: oy + minY*scaleY,
-				W: (maxX - minX) * scaleX, H: (maxY - minY) * scaleY,
-			})
-		} else if hasHoverWord {
-			drawWordRedactHint(pt, ui.Rect{
-				X: ox + float32(hoverWord.Rect.Min.X-3)*scaleX,
-				Y: oy + float32(hoverWord.Rect.Min.Y-2)*scaleY,
-				W: float32(hoverWord.Rect.Dx()+6) * scaleX,
-				H: float32(hoverWord.Rect.Dy()+4) * scaleY,
-			}, hoverWordIsLine)
+		if !s.draftMovedDip && !s.draftSuppressSnap && s.pendingClickSnap.Valid && toolSupportsSnapHover(s.draftAnn.Kind) {
+			drawMagneticPreview(pt, s.pendingClickSnap, s.draftAnn.Kind, ox, oy, scaleX, scaleY, s.activeColor(), s.pxScale())
+		} else {
+			canvas.DrawAnnotationLive(pt, s.draftAnn, ox, oy, scale, false, true)
+			if s.draftAnn.Kind == canvas.ToolArrow && s.arrowSnapTarget.Valid {
+				tr := s.arrowSnapTarget.TightRect
+				ar := ui.Rect{
+					X: ox + float32(tr.Min.X)*scaleX,
+					Y: oy + float32(tr.Min.Y)*scaleY,
+					W: float32(tr.Dx()) * scaleX,
+					H: float32(tr.Dy()) * scaleY,
+				}
+				rad := min(s.arrowSnapTarget.CornerRadius*scale, min(ar.W, ar.H)*0.5)
+				pt.Stroke(ar, s.activeColor().Alpha(0.75), rad, 1.0)
+			}
 		}
+	}
+	if !liveOCRActive && !s.drawing && !s.movingAnn && !s.isResizingAnn() && hoverValid {
+		if activeTool == canvas.ToolPixelate {
+			if hoverRemoveIdx >= 0 && hoverRemoveIdx < len(s.annotations) {
+				minX, minY, maxX, maxY := s.annotations[hoverRemoveIdx].Bounds()
+				drawRedactionRemoveHint(pt, ui.Rect{
+					X: ox + minX*scaleX, Y: oy + minY*scaleY,
+					W: (maxX - minX) * scaleX, H: (maxY - minY) * scaleY,
+				})
+			} else if hasHoverWord {
+				drawWordRedactHint(pt, ui.Rect{
+					X: ox + float32(hoverWord.Rect.Min.X-3)*scaleX,
+					Y: oy + float32(hoverWord.Rect.Min.Y-2)*scaleY,
+					W: float32(hoverWord.Rect.Dx()+6) * scaleX,
+					H: float32(hoverWord.Rect.Dy()+4) * scaleY,
+				}, hoverWordIsLine)
+			} else if s.magneticSnap && s.snapHoverTarget.Valid && s.snapHoverTool == canvas.ToolPixelate {
+				drawMagneticPreview(pt, s.snapHoverTarget, canvas.ToolPixelate, ox, oy, scaleX, scaleY, s.activeColor(), s.pxScale())
+			}
+		} else if s.magneticSnap && toolSupportsSnapHover(activeTool) && s.snapHoverTarget.Valid && s.snapHoverTool == activeTool {
+			drawMagneticPreview(pt, s.snapHoverTarget, activeTool, ox, oy, scaleX, scaleY, s.activeColor(), s.pxScale())
+		}
+	}
+}
+
+func drawMagneticPreview(pt *ui.Painter, target smartsnap.Target, tool canvas.Tool, ox, oy, scaleX, scaleY float32, activeColor ui.Color, pxScale float32) {
+	if !target.Valid {
+		return
+	}
+	viewScale := (scaleX + scaleY) * 0.5
+	switch tool {
+	case canvas.ToolRect:
+		r := ui.Rect{
+			X: ox + float32(target.Rect.Min.X)*scaleX,
+			Y: oy + float32(target.Rect.Min.Y)*scaleY,
+			W: float32(target.Rect.Dx()) * scaleX,
+			H: float32(target.Rect.Dy()) * scaleY,
+		}
+		rad := min(target.CornerRadius*viewScale, min(r.W, r.H)*0.5)
+		pt.Fill(r, activeColor.Alpha(0.08), rad)
+		pt.StrokeDashed(r, activeColor.Alpha(0.85), rad, 1.25)
+		arm := min(float32(6), min(r.W, r.H)*0.35)
+		if arm >= 2 {
+			drawCornerBrackets(pt, r.X, r.Y, r.X+r.W, r.Y+r.H, arm, min(rad, arm), 1.75, activeColor)
+		}
+	case canvas.ToolSpotlight:
+		r := ui.Rect{
+			X: ox + float32(target.Rect.Min.X)*scaleX,
+			Y: oy + float32(target.Rect.Min.Y)*scaleY,
+			W: float32(target.Rect.Dx()) * scaleX,
+			H: float32(target.Rect.Dy()) * scaleY,
+		}
+		radPx := max(6*pxScale, target.CornerRadius)
+		rad := min(radPx*viewScale, min(r.W, r.H)*0.5)
+		pt.Fill(r, ui.RGBA(255, 255, 255, 0.08), rad)
+		pt.StrokeDashed(r, ui.RGBA(255, 255, 255, 0.65), rad, 1.25)
+		arm := min(float32(6), min(r.W, r.H)*0.35)
+		if arm >= 2 {
+			drawCornerBrackets(pt, r.X, r.Y, r.X+r.W, r.Y+r.H, arm, min(rad, arm), 1.6, activeColor.Alpha(0.9))
+		}
+	case canvas.ToolHighlighter:
+		tr := target.TightRect
+		if tr.Dx() < 2 || tr.Dy() < 2 {
+			tr = target.Rect
+		}
+		padX := 2 * pxScale
+		padY := 2 * pxScale
+		bandH := max(float32(14)*pxScale, float32(tr.Dy())+2*padY) * scaleY
+		midY := oy + float32(tr.Min.Y+tr.Max.Y)*0.5*scaleY
+		r := ui.Rect{
+			X: ox + (float32(tr.Min.X)-padX)*scaleX,
+			Y: midY - bandH*0.5,
+			W: (float32(tr.Dx()) + 2*padX) * scaleX,
+			H: bandH,
+		}
+		pt.Fill(r, activeColor.Alpha(0.24), min(r.H*0.35, 6))
+	case canvas.ToolPixelate:
+		tr := target.TightRect
+		if tr.Dx() < 2 || tr.Dy() < 2 {
+			tr = target.Rect
+		}
+		padX, padY := float32(0), float32(0)
+		isLine := target.Kind == smartsnap.TargetTextLine
+		if target.Kind == smartsnap.TargetTextPhrase || isLine {
+			padX, padY = 3, 2
+		}
+		drawWordRedactHint(pt, ui.Rect{
+			X: ox + (float32(tr.Min.X)-padX)*scaleX,
+			Y: oy + (float32(tr.Min.Y)-padY)*scaleY,
+			W: (float32(tr.Dx()) + padX*2) * scaleX,
+			H: (float32(tr.Dy()) + padY*2) * scaleY,
+		}, isLine)
 	}
 }
 
@@ -1050,6 +1477,7 @@ func (s *annotSession) renderMosaicControls(c *ui.Context, th subBarTheme, slide
 			ContentTransition(glasswork.ContentNumeric)
 	}
 	glassSep(c, th.inks)
+	s.renderMagneticSnapChip(c, th)
 	smartLabel := "智能打码"
 	if busy {
 		smartLabel = "扫描中…"
@@ -1180,25 +1608,82 @@ func (s *annotSession) renderCounterControls(c *ui.Context, th subBarTheme) {
 	s.renderColorDots(c, th)
 }
 
+func (s *annotSession) renderMagneticSnapChip(c *ui.Context, th subBarTheme) {
+	if glassChipTip(c, th.inks, "磁吸", "智能吸附按钮、卡片与文字行（按住 Alt 扩大层级，按住 "+primaryModLabel+" 临时关闭）", s.magneticSnap) {
+		s.magneticSnap = !s.magneticSnap
+		if !s.magneticSnap {
+			s.invalidateSnapHover()
+		}
+	}
+}
+
+var cutoutSeamOrder = []struct {
+	style cutout.SeamStyle
+	tip   string
+}{
+	{cutout.SeamCrease, "沿折叠处保留折痕线"},
+	{cutout.SeamTear, "沿折叠处渲染微锯齿撕线"},
+	{cutout.SeamNone, "无缝拼接，不绘制接缝"},
+}
+
+var cutoutAxisOrder = []struct {
+	mode  cutout.AxisMode
+	label string
+	tip   string
+}{
+	{cutout.AxisAuto, "自动", "根据拖拽方向自动判断横折或竖折（按住 Alt 翻转）"},
+	{cutout.AxisForceHoriz, "横折", "强制移除横向行带并上下折叠"},
+	{cutout.AxisForceVert, "竖折", "强制移除纵向列带并左右折叠"},
+}
+
+func (s *annotSession) renderCutoutControls(c *ui.Context, th subBarTheme) {
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+		for _, item := range cutoutSeamOrder {
+			if glassChipScopedTip(c, th.inks, item.style.Name(), item.tip, s.cutoutSeam == item.style, th.scopePrefix+"-cutout-seam") {
+				s.cutoutSeam = item.style
+			}
+		}
+	})
+	glassSep(c, th.inks)
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+		for _, item := range cutoutAxisOrder {
+			if glassChipScopedTip(c, th.inks, item.label, item.tip, s.cutoutAxisMode == item.mode, th.scopePrefix+"-cutout-axis") {
+				s.cutoutAxisMode = item.mode
+			}
+		}
+	})
+}
+
 func (s *annotSession) renderShapeOptionChips(c *ui.Context, th subBarTheme, activeTool canvas.Tool) {
-	if (activeTool == canvas.ToolArrow || activeTool == canvas.ToolLine) && th.onSwitchTool != nil {
+	if activeTool == canvas.ToolArrow || activeTool == canvas.ToolLine {
+		if th.onSwitchTool != nil {
+			glassSep(c, th.inks)
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				if glassChipScoped(c, th.inks, "箭头", activeTool == canvas.ToolArrow, th.scopePrefix+"-arrow-kind") {
+					th.onSwitchTool(canvas.ToolArrow)
+					if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLine {
+						s.pushUndo()
+						ann.Kind = canvas.ToolArrow
+					}
+				}
+				if glassChipScoped(c, th.inks, "直线", activeTool == canvas.ToolLine, th.scopePrefix+"-arrow-kind") {
+					th.onSwitchTool(canvas.ToolLine)
+					if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolArrow {
+						s.pushUndo()
+						ann.Kind = canvas.ToolLine
+					}
+				}
+			})
+		}
+		if activeTool == canvas.ToolArrow {
+			glassSep(c, th.inks)
+			s.renderMagneticSnapChip(c, th)
+		}
+		return
+	}
+	if activeTool == canvas.ToolHighlighter {
 		glassSep(c, th.inks)
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			if glassChipScoped(c, th.inks, "箭头", activeTool == canvas.ToolArrow, th.scopePrefix+"-arrow-kind") {
-				th.onSwitchTool(canvas.ToolArrow)
-				if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolLine {
-					s.pushUndo()
-					ann.Kind = canvas.ToolArrow
-				}
-			}
-			if glassChipScoped(c, th.inks, "直线", activeTool == canvas.ToolLine, th.scopePrefix+"-arrow-kind") {
-				th.onSwitchTool(canvas.ToolLine)
-				if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolArrow {
-					s.pushUndo()
-					ann.Kind = canvas.ToolLine
-				}
-			}
-		})
+		s.renderMagneticSnapChip(c, th)
 		return
 	}
 	if activeTool != canvas.ToolRect && activeTool != canvas.ToolEllipse {
@@ -1212,11 +1697,17 @@ func (s *annotSession) renderShapeOptionChips(c *ui.Context, th subBarTheme, act
 			ann.Filled = s.filled
 		}
 	}
-	if activeTool == canvas.ToolRect && glassChipTip(c, th.inks, "圆角", "开启或关闭矩形圆角", s.rounded) {
-		s.rounded = !s.rounded
-		if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolRect {
-			s.pushUndo()
-			ann.Rounded = s.rounded
+	if activeTool == canvas.ToolRect {
+		if glassChipTip(c, th.inks, "圆角", "开启或关闭矩形圆角", s.rounded) {
+			s.rounded = !s.rounded
+			if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolRect {
+				s.pushUndo()
+				ann.Rounded = s.rounded
+				if !s.rounded {
+					ann.CornerRadius = 0
+				}
+			}
 		}
+		s.renderMagneticSnapChip(c, th)
 	}
 }

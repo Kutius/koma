@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"time"
 	"unicode/utf8"
@@ -9,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
+	"koma/internal/cutout"
 	"koma/internal/glasswork"
 	"koma/internal/winapi"
 )
@@ -28,6 +30,13 @@ type overlaySnapVisual struct {
 
 func (p *overlayPane) hitHandle(mx, my float32) dragMode {
 	if !p.hasSelection {
+		return dragNone
+	}
+	if p.splicedImg != nil {
+		x0, y0, x1, y1 := p.normSel()
+		if mx >= x0 && mx <= x1 && my >= y0 && my <= y1 {
+			return dragMove
+		}
 		return dragNone
 	}
 	return hitRect8Handle(p.selX0, p.selY0, p.selX1, p.selY1, mx, my, 9)
@@ -56,6 +65,7 @@ var overlayToolKeys = []struct {
 	{ui.KeyZ, canvas.ToolLoupe},
 	{ui.KeyT, canvas.ToolText},
 	{ui.KeyN, canvas.ToolCounter},
+	{ui.KeyK, canvas.ToolCutout},
 	{ui.KeyM, canvas.ToolMeasure},
 }
 
@@ -169,7 +179,7 @@ func (p *overlayPane) view(c *ui.Context) {
 			return p.handleOverlaySurfaceInput(ev, viewW, viewH, otherHasSelection)
 		})
 		surface.Draw(func(pt *ui.Painter, r ui.Rect) {
-			p.paintOverlaySurface(pt, r, otherHasSelection, snapVis, redactHover)
+			p.paintOverlaySurface(pt, r, otherHasSelection, snapVis, redactHover, c.Modifiers())
 		})
 
 		// SIBLING layer above `surface`: Inline canvas text editor (click-to-type directly on selection)
@@ -186,7 +196,7 @@ func (p *overlayPane) view(c *ui.Context) {
 		}
 
 		// SIBLING layer above `surface`: Compact top-left window style chip (圆角 / 圆角+投影 / 直角)
-		if p.hasSelection && p.cleanWindowBadge && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Dragging && !p.textEditing {
+		if p.hasSelection && p.cleanWindowBadge && p.dragMode == dragNone && !p.drawing && !p.cutoutDragging && !p.liveOCR.Dragging && !p.textEditing {
 			p.renderCleanWindowCornerChip(c, viewW, viewH)
 			if p.session.isClosed() {
 				return
@@ -194,7 +204,7 @@ func (p *overlayPane) view(c *ui.Context) {
 		}
 
 		// SIBLING layer above `surface`: Silent zero-friction QR code action pill (only when a QR code is found)
-		if p.hasSelection && p.qrFound && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Active && !p.textEditing {
+		if p.hasSelection && p.qrFound && p.dragMode == dragNone && !p.drawing && !p.cutoutDragging && !p.liveOCR.Active && !p.textEditing {
 			p.renderQRPill(c, viewW, viewH)
 			if p.session.isClosed() {
 				return
@@ -202,7 +212,7 @@ func (p *overlayPane) view(c *ui.Context) {
 		}
 
 		// SIBLING layer above `surface`: QQ-style Glasswork Liquid Glass Toolbar!
-		if p.hasSelection && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Dragging {
+		if p.hasSelection && p.dragMode == dragNone && !p.drawing && !p.cutoutDragging && !p.liveOCR.Dragging {
 			p.renderQQGlassToolbar(c, viewW, viewH)
 		}
 	})
@@ -250,6 +260,10 @@ func (p *overlayPane) handleOverlayShortcuts(c *ui.Context, viewW, viewH float32
 		}
 		if p.liveOCR.Active {
 			p.exitLiveOCR()
+			return true
+		}
+		if p.cutoutDragging {
+			p.cutoutDragging = false
 			return true
 		}
 		p.armKeyClose(c, ui.KeyEscape, func() {
@@ -348,7 +362,7 @@ func (p *overlayPane) handleSelectionShortcuts(c *ui.Context, viewW, viewH float
 			p.commitPin(viewW, viewH)
 		})
 		return p.session.isClosed()
-	case p.capture.HDR != nil && c.Shortcut(ui.Shift, ui.KeyS) && !c.FocusTakesText():
+	case p.capture.HDR != nil && p.splicedImg == nil && c.Shortcut(ui.Shift, ui.KeyS) && !c.FocusTakesText():
 		p.armKeyClose(c, ui.KeyS, func() {
 			p.commitSaveHDR(viewW, viewH)
 		})
@@ -358,7 +372,7 @@ func (p *overlayPane) handleSelectionShortcuts(c *ui.Context, viewW, viewH float
 			p.commitEdit(viewW, viewH)
 		})
 		return p.session.isClosed()
-	case !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionLongCapture):
+	case !c.FocusTakesText() && p.splicedImg == nil && app.MatchLocalShortcut(c, LocalActionLongCapture):
 		p.armKeyClose(c, 0, func() {
 			p.commitLongCapture(viewW, viewH)
 		})
@@ -383,7 +397,7 @@ func (p *overlayPane) handleSelectionShortcuts(c *ui.Context, viewW, viewH float
 	if matchPrimaryShortcut(c, ui.KeyD) && p.selectedAnn() != nil {
 		p.duplicateSelectedAnn(16, 16)
 	}
-	if c.Shortcut(0, ui.KeyI) && p.activeTool != canvas.ToolSelect && !p.liveOCR.Active {
+	if c.Shortcut(0, ui.KeyI) && p.activeTool != canvas.ToolSelect && p.activeTool != canvas.ToolCutout && !p.liveOCR.Active {
 		p.toggleEyedropper()
 	}
 	if (c.Shortcut(0, ui.KeyDelete) || c.Shortcut(0, ui.KeyBackspace)) && p.selectedAnn() != nil {
@@ -467,14 +481,15 @@ func (p *overlayPane) resolveOverlayCursorAndRedactHover(c *ui.Context, viewW, v
 		return ui.CursorMove, hover
 	}
 
-	if p.mouseInside && !p.drawing && p.selectedAnn() != nil {
+	if p.mouseInside && !p.drawing && !p.cutoutDragging && p.selectedAnn() != nil && p.activeTool != canvas.ToolCutout {
 		mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
 		if hk := p.selectedHandleAt(mpx, mpy, p.hitTolPx(10, viewW), p.pxToDipScale(viewW, viewH)); hk != canvas.HandleNone {
 			return canvas.HandleCursor(hk), hover
 		}
 	}
 
-	altLineMode := c.Modifiers()&ui.Alt != 0
+	mods := c.Modifiers()
+	altLineMode := mods&ui.Alt != 0
 	switch {
 	case p.activeTool == canvas.ToolText:
 		cur = ui.CursorText
@@ -491,6 +506,8 @@ func (p *overlayPane) resolveOverlayCursorAndRedactHover(c *ui.Context, viewW, v
 				cur = ui.CursorMove
 			}
 		}
+	case p.activeTool == canvas.ToolCutout:
+		cur = ui.CursorCrosshair
 	case p.activeTool == canvas.ToolPixelate && !p.drawing && p.mouseInside:
 		mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
 		if hit := hitRedactionAnnotation(p.annotations, mpx, mpy); hit >= 0 {
@@ -499,7 +516,12 @@ func (p *overlayPane) resolveOverlayCursorAndRedactHover(c *ui.Context, viewW, v
 		} else if w, ok, isLine := findRedactWordAt(p.ocrWords, p.ocrLines, altLineMode, mpx, mpy); ok {
 			hover.word, hover.hasWord, hover.isLine = w, true, isLine
 			cur = ui.CursorPointer
+		} else if p.updateSnapHover(p.overlaySnapInput(p.activeTool, mpx, mpy, viewW, viewH, mods, false)).Valid {
+			cur = ui.CursorPointer
 		}
+	case toolSupportsSnapHover(p.activeTool) && !p.drawing && p.mouseInside:
+		mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
+		p.updateSnapHover(p.overlaySnapInput(p.activeTool, mpx, mpy, viewW, viewH, mods, false))
 	case p.activeTool == canvas.ToolSelect:
 		m := p.hitHandle(p.mouseX, p.mouseY)
 		fallback := ui.CursorCrosshair
@@ -580,10 +602,15 @@ func (p *overlayPane) handleOverlayPointerMove(ev ui.InputEvent, viewW, viewH fl
 		}
 	}
 
+	if p.cutoutDragging {
+		p.cutoutCurX, p.cutoutCurY = p.viewToLocalSelPx(ev.X, ev.Y, viewW, viewH)
+		return true
+	}
+
 	if p.drawing {
 		x0, y0, x1, y1 := p.normSel()
 		px, py := p.dipToPxF(clamp32(ev.X, x0, x1), clamp32(ev.Y, y0, y1), viewW, viewH)
-		p.updateDraft(px, py, ev.Mods&ui.Shift != 0)
+		p.updateDraftWithSnap(px, py, ev.X, ev.Y, ev.Mods&ui.Shift != 0, ev.Mods, p.overlaySnapInput(p.draftAnn.Kind, px, py, viewW, viewH, ev.Mods, false))
 		return true
 	}
 
@@ -615,19 +642,60 @@ func (p *overlayPane) handleOverlayPointerMove(ev ui.InputEvent, viewW, viewH fl
 		} else if p.activeTool == canvas.ToolMeasure {
 			px, py := p.dipToPx(ev.X, ev.Y, viewW, viewH)
 			if px != p.lastMeasurePxX || py != p.lastMeasurePxY {
-				p.lastMeasure = winapi.MeasureEdges(p.capture.Image, px, py, 28)
+				img, region, off := p.activeContentImageAndOffset(viewW, viewH)
+				lx, ly := px-off.X, py-off.Y
+				if img != nil && image.Pt(lx, ly).In(region) {
+					m := winapi.MeasureEdges(img, lx, ly, 28)
+					if m.Valid {
+						m.OriginX += off.X
+						m.OriginY += off.Y
+						m.Left += off.X
+						m.Right += off.X
+						m.Top += off.Y
+						m.Bottom += off.Y
+					}
+					p.lastMeasure = m
+				} else {
+					p.lastMeasure = winapi.MeasureResult{}
+				}
 				p.lastMeasurePxX, p.lastMeasurePxY = px, py
 			}
+		} else if toolSupportsSnapHover(p.activeTool) && !p.eyedropperActive && !p.isResizingAnn() && !p.movingAnn {
+			mpx, mpy := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
+			suppress := false
+			if p.activeTool == canvas.ToolPixelate {
+				if hitRedactionAnnotation(p.annotations, mpx, mpy) >= 0 {
+					suppress = true
+				} else if _, ok, _ := findRedactWordAt(p.ocrWords, p.ocrLines, ev.Mods&ui.Alt != 0, mpx, mpy); ok {
+					suppress = true
+				}
+			}
+			p.updateSnapHover(p.overlaySnapInput(p.activeTool, mpx, mpy, viewW, viewH, ev.Mods, suppress))
 		}
 		return true
 	}
 
+	var oldPx image.Rectangle
+	if p.splicedImg != nil && p.dragMode == dragMove {
+		oldPx = p.selectionPxRect(viewW, viewH)
+	}
 	p.selX0, p.selY0, p.selX1, p.selY1 = applyRect8Drag(
 		p.dragMode,
 		p.origX0, p.origY0, p.origX1, p.origY1,
 		p.dragStartX, p.dragStartY, ev.X, ev.Y,
 		viewW, viewH, ev.Mods&ui.Shift != 0, ev.Mods&ui.Alt != 0,
 	)
+	if p.splicedImg != nil && p.dragMode == dragMove {
+		newPx := p.selectionPxRect(viewW, viewH)
+		adx := float32(newPx.Min.X - oldPx.Min.X)
+		ady := float32(newPx.Min.Y - oldPx.Min.Y)
+		if adx != 0 || ady != 0 {
+			for i := range p.annotations {
+				p.annotations[i].Translate(adx, ady)
+			}
+			p.lastLoupeSX = -1
+		}
+	}
 	if p.dragMode != dragCreate {
 		p.effectDirty = true
 	}
@@ -649,6 +717,10 @@ func (p *overlayPane) handleOverlayPointerDown(ev ui.InputEvent, viewW, viewH fl
 		}
 		if p.liveOCR.Active {
 			p.exitLiveOCR()
+			return true
+		}
+		if p.cutoutDragging {
+			p.cutoutDragging = false
 			return true
 		}
 		if p.hasSelection {
@@ -712,7 +784,7 @@ func (p *overlayPane) handleOverlayPointerDown(ev ui.InputEvent, viewW, viewH fl
 func (p *overlayPane) handleOverlaySelectionPointerDown(ev ui.InputEvent, viewW, viewH float32) bool {
 	if p.eyedropperActive && p.capture.Image != nil {
 		ipx, ipy := p.dipToPx(ev.X, ev.Y, viewW, viewH)
-		if r, g, b, ok := winapi.ColorAt(p.capture.Image, ipx, ipy); ok {
+		if r, g, b, ok := p.sampleOverlayColorAt(ipx, ipy, viewW, viewH); ok {
 			p.setCustomColor(ui.RGB(r, g, b))
 		} else {
 			p.cancelEyedropper()
@@ -723,7 +795,7 @@ func (p *overlayPane) handleOverlaySelectionPointerDown(ev ui.InputEvent, viewW,
 	x0, y0, x1, y1 := p.normSel()
 	insideSel := ev.X >= x0 && ev.X <= x1 && ev.Y >= y0 && ev.Y <= y1
 
-	if !p.liveOCR.Active && p.selectedAnn() != nil {
+	if !p.liveOCR.Active && p.activeTool != canvas.ToolCutout && p.selectedAnn() != nil {
 		px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
 		if p.tryStartSelectedHandleDrag(px, py, p.hitTolPx(10, viewW), p.pxToDipScale(viewW, viewH)) {
 			return true
@@ -772,11 +844,20 @@ func (p *overlayPane) handleOverlaySelectionPointerDown(ev ui.InputEvent, viewW,
 
 		case canvas.ToolMeasure:
 			ipx, ipy := p.dipToPx(ev.X, ev.Y, viewW, viewH)
-			p.placeMeasure(p.capture.Image, ipx, ipy, 28, true)
+			img, _, off := p.activeContentImageAndOffset(viewW, viewH)
+			p.placeMeasureAt(img, ipx, ipy, off, 28, true)
+			return true
+
+		case canvas.ToolCutout:
+			lx, ly := p.viewToLocalSelPx(ev.X, ev.Y, viewW, viewH)
+			p.cutoutDragging = true
+			p.cutoutStartX, p.cutoutStartY = lx, ly
+			p.cutoutCurX, p.cutoutCurY = lx, ly
+			p.selectedIdx = -1
 			return true
 
 		default:
-			p.beginDraft(p.activeTool, px, py, true)
+			p.beginDraftWithSnap(p.activeTool, px, py, ev.X, ev.Y, ev.Mods, true, p.overlaySnapInput(p.activeTool, px, py, viewW, viewH, ev.Mods, false))
 			return true
 		}
 	}
@@ -848,8 +929,22 @@ func (p *overlayPane) handleOverlayPointerUp(ev ui.InputEvent, viewW, viewH floa
 		}
 		return true
 	}
+	if p.cutoutDragging {
+		p.cutoutDragging = false
+		if !ev.Canceled {
+			curImg, region, _ := p.activeContentImageAndOffset(viewW, viewH)
+			if curImg != nil && !region.Empty() {
+				band := cutout.ResolveBand(region.Dx(), region.Dy(), p.cutoutStartX, p.cutoutStartY, p.cutoutCurX, p.cutoutCurY, p.cutoutAxisMode, ev.Mods&ui.Alt != 0)
+				if band.Valid {
+					p.applyCutout(viewW, viewH, band)
+				}
+			}
+		}
+		return true
+	}
 	if p.drawing {
-		p.finishDraftOrClickRedact(ev.Canceled, ev.Mods&ui.Alt != 0, p.capture.Image.Bounds(), p.ocrWords, p.ocrLines, true)
+		_, region, offset := p.activeContentImageAndOffset(viewW, viewH)
+		p.finishDraftOrClickWithSnap(ev.Canceled, ev.Mods&ui.Alt != 0, ev.Mods, region.Add(offset), p.ocrWords, p.ocrLines, true)
 		return true
 	}
 
@@ -885,6 +980,10 @@ func (p *overlayPane) handleOverlayPointerUp(ev ui.InputEvent, viewW, viewH floa
 		wasLiveOCR := p.liveOCR.Active
 		prevEng := p.liveOCR.Engine
 		p.clearRedactCache()
+		p.invalidateSnapHover()
+		if p.splicedImg != nil && mode == dragMove {
+			p.resetQRState()
+		}
 		if wasLiveOCR {
 			p.startLiveOCR(viewW, viewH, prevEng, true)
 		}
@@ -892,7 +991,7 @@ func (p *overlayPane) handleOverlayPointerUp(ev ui.InputEvent, viewW, viewH floa
 	return true
 }
 
-func (p *overlayPane) paintOverlaySurface(pt *ui.Painter, r ui.Rect, otherHasSelection bool, snap overlaySnapVisual, hover overlayRedactHover) {
+func (p *overlayPane) paintOverlaySurface(pt *ui.Painter, r ui.Rect, otherHasSelection bool, snap overlaySnapVisual, hover overlayRedactHover, mods ui.Modifiers) {
 	if p.bmp == nil || p.capture.Image == nil {
 		return
 	}
@@ -912,7 +1011,7 @@ func (p *overlayPane) paintOverlaySurface(pt *ui.Painter, r ui.Rect, otherHasSel
 	}
 
 	if showBox && bx1-bx0 >= 2 && by1-by0 >= 2 {
-		p.paintOverlaySelectionBox(pt, r, veil, bx0, by0, bx1, by1, winSnapTitle, snap, hover)
+		p.paintOverlaySelectionBox(pt, r, veil, bx0, by0, bx1, by1, winSnapTitle, snap, hover, mods)
 	} else {
 		pt.Fill(r, veil, 0)
 	}
@@ -939,6 +1038,7 @@ func (p *overlayPane) paintOverlaySelectionBox(
 	winSnapTitle string,
 	snap overlaySnapVisual,
 	hover overlayRedactHover,
+	mods ui.Modifiers,
 ) {
 	selRect := ui.Rect{X: bx0, Y: by0, W: bx1 - bx0, H: by1 - by0}
 
@@ -965,6 +1065,8 @@ func (p *overlayPane) paintOverlaySelectionBox(
 				H: float32(er.Dy()) * pxToDipY,
 			}
 			pt.Image(p.selEffectBmp, dstR, ui.FillBox)
+		} else if p.splicedBmp != nil {
+			pt.Image(p.splicedBmp, selRect, ui.FillBox)
 		}
 		p.drawAnnotationsAndRedactHints(pt, 0, 0, pxToDipX, pxToDipY, p.activeTool, p.liveOCR.Active, p.mouseInside, hover.removeIdx, hover.word, hover.hasWord, hover.isLine)
 		if p.liveOCR.Active {
@@ -983,19 +1085,29 @@ func (p *overlayPane) paintOverlaySelectionBox(
 			}
 			canvas.DrawAnnotationLive(pt, preview, 0, 0, scale, false, true)
 		}
+		if !p.liveOCR.Active && p.activeTool == canvas.ToolCutout && p.cutoutDragging {
+			curImg, region, _ := p.activeContentImageAndOffset(r.W, r.H)
+			if curImg != nil && !region.Empty() {
+				cw, ch := region.Dx(), region.Dy()
+				band := cutout.ResolveBand(cw, ch, p.cutoutStartX, p.cutoutStartY, p.cutoutCurX, p.cutoutCurY, p.cutoutAxisMode, mods&ui.Alt != 0)
+				cutout.DrawPreview(pt, selRect, cw, ch, band, glasswork.KindDark.Inks().Accent)
+			}
+		}
 	}
 
-	needSelOverlay := p.hasSelection && (p.selEffectBmp != nil ||
+	needSelOverlay := p.hasSelection && (p.splicedBmp != nil ||
+		p.selEffectBmp != nil ||
 		len(p.annotations) > 0 ||
 		p.drawing ||
+		p.cutoutDragging ||
 		p.liveOCR.Active ||
-		((p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolMeasure) && p.mouseInside))
+		(p.mouseInside && (p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolMeasure || (p.magneticSnap && toolSupportsSnapHover(p.activeTool)))))
 
 	// Skip live drop-shadow blur during any active drag/draw interaction so
 	// 120Hz cursor tracking stays zero-jank.
 	showLiveShadow := boxRadius > 0.5 &&
 		p.hasSelection && p.cleanWindow && p.cleanWindowShadow &&
-		p.dragMode == dragNone && !p.drawing && !p.movingAnn && !p.liveOCR.Dragging
+		p.dragMode == dragNone && !p.drawing && !p.cutoutDragging && !p.movingAnn && !p.liveOCR.Dragging
 
 	if showLiveShadow {
 		pt.Fill(r, veil, 0)
@@ -1058,7 +1170,7 @@ func (p *overlayPane) paintOverlaySelectionBox(
 		drawCornerBrackets(pt, bx0, by0, bx1, by1, arm, cr, 2.2, ui.Hex("#FFFFFF").Alpha(0.98))
 	}
 
-	if p.hasSelection && p.dragMode == dragNone && !p.drawing && !p.liveOCR.Dragging {
+	if p.hasSelection && p.splicedImg == nil && p.dragMode == dragNone && !p.drawing && !p.cutoutDragging && !p.liveOCR.Dragging {
 		cx, cy := (bx0+bx1)/2, (by0+by1)/2
 		handleStroke := ui.Hex("#141416").Alpha(0.85)
 		for _, hp := range [4][2]float32{{bx0, by0}, {bx1, by0}, {bx1, by1}, {bx0, by1}} {
@@ -1083,6 +1195,9 @@ func (p *overlayPane) paintOverlaySelectionBox(
 	iw, ih := p.capture.Image.Bounds().Dx(), p.capture.Image.Bounds().Dy()
 	pxW := int(math.Round(float64(selRect.W) * float64(iw) / max(1, float64(r.W))))
 	pxH := int(math.Round(float64(selRect.H) * float64(ih) / max(1, float64(r.H))))
+	if p.hasSelection && p.splicedImg != nil {
+		pxW, pxH = p.splicedImg.Bounds().Dx(), p.splicedImg.Bounds().Dy()
+	}
 	badge := fmt.Sprintf("%d × %d", pxW, pxH)
 	if winSnapTitle != "" {
 		if utf8.RuneCountInString(winSnapTitle) > 30 {

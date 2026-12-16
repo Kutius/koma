@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
+	"koma/internal/cutout"
 	"koma/internal/glasswork"
 	"koma/internal/ocr"
 	"koma/internal/qr"
@@ -186,8 +187,19 @@ type overlayPane struct {
 	qrPending     *pendingQROutcome
 	measuredQRW   float32
 
-	undoStack [][]canvas.Annotation
-	redoStack [][]canvas.Annotation
+	// In-place cutout spliced buffer (nil until first Koma Cut is applied)
+	splicedImg *image.RGBA
+	splicedBmp *ui.Bitmap
+
+	undoStack []overlayUndoEntry
+	redoStack []overlayUndoEntry
+}
+
+type overlayUndoEntry struct {
+	anns                     []canvas.Annotation
+	splicedImg               *image.RGBA
+	selX0, selY0, selX1, selY1 float32
+	nextCounter              int
 }
 
 type localWinRect struct {
@@ -544,6 +556,8 @@ func (p *overlayPane) seedInitialCursor(localX, localY, viewW, viewH float32) {
 
 func (p *overlayPane) releaseBuffers() {
 	p.bmp = nil
+	p.splicedImg = nil
+	p.splicedBmp = nil
 	p.loupeRGBA = nil
 	p.loupeBmp = nil
 	p.selEffectBmp = nil
@@ -860,7 +874,7 @@ func ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW float32, sho
 		gap      float32 = 8
 	)
 	if mainW < 520 {
-		mainW = 740
+		mainW = 746
 	}
 	if subW < 180 {
 		subW = 420
@@ -1062,6 +1076,8 @@ func (p *overlayPane) toggleTool(t canvas.Tool) {
 	p.exitLiveOCR()
 	p.cancelEyedropper()
 	p.resetResizeState()
+	p.cutoutDragging = false
+	p.invalidateSnapHover()
 	if p.activeTool == t || (t == canvas.ToolArrow && p.activeTool == canvas.ToolLine) {
 		p.activeTool = canvas.ToolSelect
 	} else {
@@ -1074,6 +1090,10 @@ func (p *overlayPane) nudgeSelection(dxPx, dyPx int, resizeEnd, resizeStart bool
 	if !p.hasSelection || viewW <= 0 || viewH <= 0 || p.capture.Image == nil {
 		return
 	}
+	if p.splicedImg != nil && (resizeEnd || resizeStart) {
+		return
+	}
+	oldPx := p.selectionPxRect(viewW, viewH)
 	iw := float32(max(1, p.capture.Image.Bounds().Dx()))
 	ih := float32(max(1, p.capture.Image.Bounds().Dy()))
 	dx := float32(dxPx) * viewW / iw
@@ -1095,6 +1115,18 @@ func (p *overlayPane) nudgeSelection(dxPx, dyPx int, resizeEnd, resizeStart bool
 		x1, y1 = x0+w, y0+h
 	}
 	p.selX0, p.selY0, p.selX1, p.selY1 = x0, y0, x1, y1
+	if p.splicedImg != nil {
+		newPx := p.selectionPxRect(viewW, viewH)
+		adx := float32(newPx.Min.X - oldPx.Min.X)
+		ady := float32(newPx.Min.Y - oldPx.Min.Y)
+		if adx != 0 || ady != 0 {
+			for i := range p.annotations {
+				p.annotations[i].Translate(adx, ady)
+			}
+			p.invalidateSnapHover()
+			p.lastLoupeSX = -1
+		}
+	}
 	p.effectDirty = true
 	p.clearRedactCache()
 	p.resetQRState()
@@ -1164,11 +1196,165 @@ func (p *overlayPane) selectionPxRect(viewW, viewH float32) image.Rectangle {
 	}
 	x0, y0, x1, y1 := p.normSel()
 	iw, ih := p.capture.Image.Bounds().Dx(), p.capture.Image.Bounds().Dy()
+	if p.splicedImg != nil {
+		sw, sh := p.splicedImg.Bounds().Dx(), p.splicedImg.Bounds().Dy()
+		px0 := winapi.ClampInt(int(math.Round(float64(x0)*float64(iw)/float64(viewW))), 0, max(0, iw-sw))
+		py0 := winapi.ClampInt(int(math.Round(float64(y0)*float64(ih)/float64(viewH))), 0, max(0, ih-sh))
+		return image.Rect(px0, py0, min(iw, px0+sw), min(ih, py0+sh))
+	}
 	px0 := winapi.ClampInt(int(math.Round(float64(x0)*float64(iw)/float64(viewW))), 0, iw)
 	py0 := winapi.ClampInt(int(math.Round(float64(y0)*float64(ih)/float64(viewH))), 0, ih)
 	px1 := winapi.ClampInt(int(math.Round(float64(x1)*float64(iw)/float64(viewW))), 0, iw)
 	py1 := winapi.ClampInt(int(math.Round(float64(y1)*float64(ih)/float64(viewH))), 0, ih)
 	return image.Rect(px0, py0, px1, py1).Canon()
+}
+
+func (p *overlayPane) activeContentImageAndOffset(viewW, viewH float32) (*image.RGBA, image.Rectangle, image.Point) {
+	if p.capture.Image == nil {
+		return nil, image.Rectangle{}, image.Point{}
+	}
+	selPx := p.selectionPxRect(viewW, viewH)
+	if p.splicedImg != nil {
+		return p.splicedImg, p.splicedImg.Bounds(), selPx.Min
+	}
+	return p.capture.Image, selPx, image.Point{}
+}
+
+func (p *overlayPane) sampleOverlayColorAt(px, py int, viewW, viewH float32) (uint8, uint8, uint8, bool) {
+	if p.splicedImg != nil && p.hasSelection {
+		selPx := p.selectionPxRect(viewW, viewH)
+		if image.Pt(px, py).In(selPx) {
+			return winapi.ColorAt(p.splicedImg, px-selPx.Min.X, py-selPx.Min.Y)
+		}
+	}
+	return winapi.ColorAt(p.capture.Image, px, py)
+}
+
+func (p *overlayPane) viewToLocalSelPx(vx, vy, viewW, viewH float32) (float32, float32) {
+	if !p.hasSelection || p.capture.Image == nil || viewW <= 0 || viewH <= 0 {
+		return 0, 0
+	}
+	curImg, region, _ := p.activeContentImageAndOffset(viewW, viewH)
+	if curImg == nil || region.Empty() {
+		return 0, 0
+	}
+	cw, ch := float32(region.Dx()), float32(region.Dy())
+	x0, y0, x1, y1 := p.normSel()
+	w := max(float32(1), x1-x0)
+	h := max(float32(1), y1-y0)
+	return clamp32((vx-x0)*cw/w, 0, cw), clamp32((vy-y0)*ch/h, 0, ch)
+}
+
+func (p *overlayPane) updateSplicedBitmap() {
+	if p.splicedImg == nil {
+		p.splicedBmp = nil
+		return
+	}
+	if p.splicedBmp != nil {
+		bw, bh := p.splicedBmp.Size()
+		if bw == p.splicedImg.Bounds().Dx() && bh == p.splicedImg.Bounds().Dy() {
+			p.splicedBmp.Update(p.splicedImg)
+			return
+		}
+	}
+	p.splicedBmp = ui.NewBitmap(p.splicedImg)
+}
+
+func (p *overlayPane) applyCutout(viewW, viewH float32, band cutout.Band) {
+	if !p.hasSelection || p.capture.Image == nil || !band.Valid || viewW <= 0 || viewH <= 0 {
+		return
+	}
+	selPx := p.selectionPxRect(viewW, viewH)
+	var curImg *image.RGBA
+	if p.splicedImg != nil {
+		curImg = p.splicedImg
+	} else {
+		curImg = winapi.CropRGBA(p.capture.Image, selPx)
+	}
+	if curImg == nil {
+		return
+	}
+	p.pushUndo()
+	nextImg := cutout.Apply(curImg, band, p.cutoutSeam, p.pxScale())
+	if nextImg == nil {
+		if len(p.undoStack) > 0 {
+			p.undoStack = p.undoStack[:len(p.undoStack)-1]
+		}
+		return
+	}
+
+	p.annotations = cutout.RemapAnnotations(p.annotations, float32(selPx.Min.X), float32(selPx.Min.Y), band)
+	p.splicedImg = nextImg
+	p.updateSplicedBitmap()
+
+	iw := float32(max(1, p.capture.Image.Bounds().Dx()))
+	ih := float32(max(1, p.capture.Image.Bounds().Dy()))
+	x0, y0, _, _ := p.normSel()
+	nextW, nextH := nextImg.Bounds().Dx(), nextImg.Bounds().Dy()
+	p.selX0, p.selY0 = x0, y0
+	p.selX1 = x0 + float32(nextW)*viewW/iw
+	p.selY1 = y0 + float32(nextH)*viewH/ih
+
+	p.clearRedactCache()
+	p.resetQRState()
+	p.invalidateSnapHover()
+	p.lastLoupeSX = -1
+	p.lastLoupeSY = -1
+	p.selectedIdx = -1
+	p.effectDirty = true
+	p.setRedactNotice(fmt.Sprintf("已抽帧折叠为 %d × %d", nextW, nextH))
+}
+
+func (p *overlayPane) cachedUIARectsForSelection(px, py, viewW, viewH float32) []image.Rectangle {
+	if p.splicedImg != nil || p.session == nil || p.capture.Image == nil || viewW <= 0 || viewH <= 0 {
+		return nil
+	}
+	selPx := p.selectionPxRect(viewW, viewH)
+	if selPx.Empty() {
+		return nil
+	}
+	vx := px * viewW / float32(max(1, p.capture.Image.Bounds().Dx()))
+	vy := py * viewH / float32(max(1, p.capture.Image.Bounds().Dy()))
+	winIdx := p.findHoveredWindow(vx, vy)
+	if winIdx < 0 || winIdx >= len(p.localWins) {
+		return nil
+	}
+	lw := p.localWins[winIdx]
+	if lw.handle == 0 || !lw.pxRect.Overlaps(selPx) {
+		return nil
+	}
+	sh, pt := p.session.windowElementSlices(lw.handle)
+	if len(sh) == 0 && len(pt) == 0 {
+		return nil
+	}
+	monB := p.capture.Monitor.Bounds
+	var out []image.Rectangle
+	for _, list := range [][]winapi.SnapRect{sh, pt} {
+		for _, sr := range list {
+			inter := sr.Bounds.Sub(monB.Min).Intersect(selPx)
+			if inter.Dx() >= 8 && inter.Dy() >= 8 && inter != selPx {
+				out = append(out, inter)
+			}
+		}
+	}
+	return out
+}
+
+func (p *overlayPane) overlaySnapInput(tool canvas.Tool, px, py, viewW, viewH float32, mods ui.Modifiers, suppress bool) snapDetectInput {
+	img, region, offset := p.activeContentImageAndOffset(viewW, viewH)
+	return snapDetectInput{
+		img:      img,
+		region:   region,
+		offset:   offset,
+		px:       px,
+		py:       py,
+		tool:     tool,
+		mods:     mods,
+		ocrWords: p.ocrWords,
+		ocrLines: p.ocrLines,
+		uiaRects: p.cachedUIARectsForSelection(px, py, viewW, viewH),
+		suppress: suppress,
+	}
 }
 
 func (p *overlayPane) shiftedAnnotations(selPx image.Rectangle) []canvas.Annotation {
@@ -1206,7 +1392,12 @@ func (p *overlayPane) ensureRasterCache(viewW, viewH float32) {
 	if !p.effectDirty && p.selEffectBmp != nil && p.selEffectRect == r {
 		return
 	}
-	cropped := winapi.CropRGBA(p.capture.Image, r)
+	var cropped *image.RGBA
+	if p.splicedImg != nil {
+		cropped = p.splicedImg
+	} else {
+		cropped = winapi.CropRGBA(p.capture.Image, r)
+	}
 	if cropped == nil {
 		return
 	}
@@ -1234,7 +1425,12 @@ func (p *overlayPane) renderFinalSelectionOpts(viewW, viewH float32, allowShadow
 	if r.Dx() < 2 || r.Dy() < 2 {
 		return nil
 	}
-	cropped := winapi.CropRGBA(p.capture.Image, r)
+	var cropped *image.RGBA
+	if p.splicedImg != nil {
+		cropped = canvas.CloneRGBA(p.splicedImg)
+	} else {
+		cropped = winapi.CropRGBA(p.capture.Image, r)
+	}
 	if cropped == nil {
 		return nil
 	}
@@ -1249,21 +1445,52 @@ func (p *overlayPane) renderFinalSelectionOpts(viewW, viewH float32, allowShadow
 }
 
 func (p *overlayPane) pushUndo() {
-	p.undoStack = append(p.undoStack, canvas.CloneAnnotations(p.annotations))
+	p.undoStack = append(p.undoStack, overlayUndoEntry{
+		anns:        canvas.CloneAnnotations(p.annotations),
+		splicedImg:  p.splicedImg,
+		selX0:       p.selX0,
+		selY0:       p.selY0,
+		selX1:       p.selX1,
+		selY1:       p.selY1,
+		nextCounter: p.nextCounter,
+	})
 	if len(p.undoStack) > 24 {
 		p.undoStack = p.undoStack[len(p.undoStack)-24:]
 	}
 	p.redoStack = nil
 }
 
-func (p *overlayPane) applyHistoryStep(from, to *[][]canvas.Annotation) {
+func (p *overlayPane) applyHistoryStep(from, to *[]overlayUndoEntry) {
 	p.cancelTextEdit()
 	if len(*from) == 0 {
 		return
 	}
-	*to = append(*to, canvas.CloneAnnotations(p.annotations))
-	p.annotations = (*from)[len(*from)-1]
+	*to = append(*to, overlayUndoEntry{
+		anns:        canvas.CloneAnnotations(p.annotations),
+		splicedImg:  p.splicedImg,
+		selX0:       p.selX0,
+		selY0:       p.selY0,
+		selX1:       p.selX1,
+		selY1:       p.selY1,
+		nextCounter: p.nextCounter,
+	})
+	entry := (*from)[len(*from)-1]
 	*from = (*from)[:len(*from)-1]
+
+	splicedChanged := entry.splicedImg != p.splicedImg
+	p.annotations = entry.anns
+	p.splicedImg = entry.splicedImg
+	p.nextCounter = entry.nextCounter
+	if splicedChanged {
+		p.selX0, p.selY0, p.selX1, p.selY1 = entry.selX0, entry.selY0, entry.selX1, entry.selY1
+		p.updateSplicedBitmap()
+		p.clearRedactCache()
+		p.resetQRState()
+		p.invalidateSnapHover()
+		p.lastLoupeSX = -1
+		p.lastLoupeSY = -1
+	}
+	p.cutoutDragging = false
 	p.selectedIdx = -1
 	p.effectDirty = true
 }
@@ -1347,7 +1574,12 @@ func (p *overlayPane) commitEdit(viewW, viewH float32) {
 	if r.Dx() < 2 || r.Dy() < 2 {
 		return
 	}
-	cropped := winapi.CropRGBA(p.capture.Image, r)
+	var cropped *image.RGBA
+	if p.splicedImg != nil {
+		cropped = canvas.CloneRGBA(p.splicedImg)
+	} else {
+		cropped = winapi.CropRGBA(p.capture.Image, r)
+	}
 	anns := p.shiftedAnnotations(r)
 	if p.cleanWindow && cropped != nil {
 		opts := p.cleanWindowOptions(viewW, true)
@@ -1442,7 +1674,12 @@ func (p *overlayPane) liveOCRHost(viewW, viewH float32) liveOCRHost {
 			if !p.hasSelection || p.capture.Image == nil {
 				return nil, image.Rectangle{}
 			}
-			return p.capture.Image, p.selectionPxRect(viewW, viewH)
+			img, region, _ := p.activeContentImageAndOffset(viewW, viewH)
+			return img, region
+		},
+		CoordOffset: func() image.Point {
+			_, _, off := p.activeContentImageAndOffset(viewW, viewH)
+			return off
 		},
 		Invalidate: func() {
 			if winRef != nil {
@@ -1453,8 +1690,9 @@ func (p *overlayPane) liveOCRHost(viewW, viewH float32) liveOCRHost {
 			p.activeTool = canvas.ToolSelect
 			p.selectedIdx = -1
 		},
-		OnOCRResult: func(srcImg *image.RGBA, res winapi.OCRResult, region image.Rectangle) {
-			p.cacheSmartRedactWords(srcImg, res.Words, region)
+		OnOCRResultWithOffset: func(srcImg *image.RGBA, res winapi.OCRResult, region image.Rectangle, coordOffset image.Point) {
+			p.cacheSmartRedactWordsWithOffset(srcImg, res.Words, region, coordOffset)
+			p.invalidateSnapHover()
 		},
 		OnClose:        onClose,
 		IsClosed:       isClosed,
@@ -1495,7 +1733,11 @@ func (p *overlayPane) drainPendingLiveOCR() (closed bool) {
 	if !p.liveOCR.Active {
 		return false
 	}
-	return p.liveOCRHost(0, 0).Drain(p.capture.Image)
+	srcImg := p.capture.Image
+	if p.splicedImg != nil {
+		srcImg = p.splicedImg
+	}
+	return p.liveOCRHost(0, 0).Drain(srcImg)
 }
 
 func (p *overlayPane) copyLiveOCRText(closeAfter bool) {
@@ -1507,6 +1749,9 @@ func (p *overlayPane) openLiveOCRTextWindow(viewW, viewH float32) {
 }
 
 func (p *overlayPane) commitLongCapture(viewW, viewH float32) {
+	if p.splicedImg != nil {
+		return
+	}
 	p.commitTextEdit()
 	relPx := p.selectionPxRect(viewW, viewH)
 	if relPx.Dx() < 24 || relPx.Dy() < 24 {
@@ -1553,6 +1798,10 @@ func (p *overlayPane) resetSelection() {
 	p.hasBarKind = false
 	p.dragMode = dragNone
 	p.drawing = false
+	p.cutoutDragging = false
+	p.splicedImg = nil
+	p.splicedBmp = nil
+	p.invalidateSnapHover()
 	p.resetMoveState()
 	p.resetResizeState()
 	p.cancelEyedropper()
@@ -1587,8 +1836,13 @@ func (p *overlayPane) sessionApp() *App {
 }
 
 func (p *overlayPane) drainPendingRedact() {
-	if msg, ok := p.drainSmartRedact(p.sessionApp(), p.capture.Image, &p.annotSession, &p.liveOCR,
+	srcImg := p.capture.Image
+	if p.splicedImg != nil {
+		srcImg = p.splicedImg
+	}
+	if msg, ok := p.drainSmartRedact(p.sessionApp(), srcImg, &p.annotSession, &p.liveOCR,
 		"未发现敏感信息 · 点击文字可单独打码", "已智能打码 %d 处"); ok {
+		p.invalidateSnapHover()
 		p.setRedactNotice(msg)
 	}
 }
@@ -1600,9 +1854,10 @@ func (p *overlayPane) triggerSmartRedact(viewW, viewH float32) {
 	p.commitTextEdit()
 	p.exitLiveOCR()
 	p.activeTool = canvas.ToolPixelate
+	srcImg, selRegion, coordOff := p.activeContentImageAndOffset(viewW, viewH)
 	winRef := p.win
-	if msg, ok := p.startSmartRedact(p.sessionApp(), p.capture.Image, p.selectionPxRect(viewW, viewH),
-		canvas.ToolPixelate, p.mosaicStyle, int(math.Round(p.blockSize)), &p.annotSession,
+	if msg, ok := p.startSmartRedactWithOffset(p.sessionApp(), srcImg, selRegion, coordOff,
+		canvas.ToolPixelate, p.mosaicStyle, max(6, int(math.Round(p.blockSize*float64(p.pxScale())))), &p.annotSession,
 		"已智能打码 %d 处", "未发现新的敏感信息",
 		func() {
 			if winRef != nil {
