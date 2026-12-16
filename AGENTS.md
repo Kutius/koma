@@ -5,19 +5,24 @@ Native Windows screenshot and annotation app (Go + MyGo Direct3D 11, `CGO_ENABLE
 ## Commands & Verification
 
 ```powershell
-# Unit, headless UI, and static architecture invariant tests
+# Fast targeted package check (use for localized constant/color/optical tweaks)
+$env:CGO_ENABLED="0"; go test -count=1 ./internal/glasswork
+
+# Full unit, headless UI, and static architecture invariant tests + vet
 $env:CGO_ENABLED="0"; go test -count=1 ./...
 go tool mygo vet .
 
-# Visual QA PNG previews
-$env:KOMA_PREVIEW_DIR = ".\scratch\previews"; go test -count=1 -run TestKomaGlassworkAndToolbarClicks ./internal/app
+# Visual QA PNG previews (always use absolute path; runs settled shaders with ReduceMotion: true)
+$env:KOMA_PREVIEW_DIR = "$PWD\scratch\previews"; go test -count=1 -run TestKomaGlassworkAndToolbarClicks ./internal/app
 
 # Build Koma.exe + installer (stop resident tray instance first or Koma.exe is locked)
 Get-Process -Name Koma -ErrorAction SilentlyContinue | Stop-Process -Force
 go tool mygo build
 ```
 
-When changing UI, shaders, icons, or layout, inspect `KOMA_PREVIEW_DIR` PNGs (`Home`, `QQ overlay`, `100% fullscreen overlay`, `Studio`, `Scroll overlay`).
+**Verification discipline**:
+- Match verification scope to change risk: pure color/optical constant tweaks only need targeted package tests (e.g. `go test -count=1 ./internal/glasswork`) and optional visual inspection; structural shader, layout, interaction, or cross-package changes need full `go test ./...`, `go tool mygo vet .`, and `KOMA_PREVIEW_DIR` PNG inspection (`Home`, `QQ overlay`, `100% fullscreen overlay`, `Studio`, `Scroll overlay`).
+- Reserve automated tests for durable invariants (compilation, crash-freedom, contracts, layout bounds, input isolation, memory/GC leaks) rather than brittle one-off aesthetic/pixel-taste assertions.
 
 ## Design & UX Discipline
 

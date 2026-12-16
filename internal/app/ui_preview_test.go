@@ -90,9 +90,17 @@ func TestScrollOverlayPlacementAlwaysVisible(t *testing.T) {
 	}
 }
 
+// newGlassPreviewTester renders full Liquid Glass Kage shaders with ReduceMotion: true
+// so settled static preview captures evaluate 1 frame instead of ~28 CPU animation frames.
+func newGlassPreviewTester(view func(*ui.Context), w, h int) *ui.Tester {
+	return ui.NewTesterWith(view, w, h, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: false},
+	})
+}
+
 func newPreviewUITester(view func(*ui.Context), w, h int, dumpDir string) *ui.Tester {
 	if dumpDir != "" {
-		return ui.NewTester(view, w, h)
+		return newGlassPreviewTester(view, w, h)
 	}
 	return newFastUITester(view, w, h)
 }
@@ -209,7 +217,7 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 		if dumpDir != "" {
 			savePreview(t, dumpDir, "v3_01_home_glasswork.png", ttHome.Image())
 			a.SetDarkMode(true)
-			ttHomeDark := ui.NewTester(ed.View, 1220, 780)
+			ttHomeDark := newGlassPreviewTester(ed.View, 1220, 780)
 			savePreview(t, dumpDir, "v3_01b_home_dark.png", ttHomeDark.Image())
 			a.SetDarkMode(false)
 		}
@@ -285,7 +293,7 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 			t.Fatalf("expected 3 smart redactions applied on overlay, got %d", n)
 		}
 		if dumpDir != "" {
-			ttOv.Advance(450 * time.Millisecond)
+			ttOv.Frame()
 			savePreview(t, dumpDir, "v3_02b_qq_overlay_mosaic_smart.png", ttOv.Image())
 		}
 		// Clicking directly on an existing mosaic block in ToolPixelate mode removes it cleanly,
@@ -311,12 +319,12 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 			savePreview(t, dumpDir, "v3_02d_qq_overlay_live_ocr_scan.png", ttScan.Image())
 
 			ovOCR := NewTestOverlayView(a, sample, canvas.ToolSelect)
-			ttOCR := ui.NewTester(ovOCR.View, 860, 520)
+			ttOCR := newGlassPreviewTester(ovOCR.View, 860, 520)
 			ovOCR.ApplyLiveOCRResultForTest(sampleDarkLiveOCRResult())
-			ttOCR.Advance(400 * time.Millisecond)
+			ttOCR.Frame()
 			// Click "48.9k/s" (selection origin 140,70 + center 373,68 => 513, 138)
 			ttOCR.ClickAt(513, 138)
-			ttOCR.Advance(250 * time.Millisecond)
+			ttOCR.Frame()
 			savePreview(t, dumpDir, "v3_02c_qq_overlay_live_ocr.png", ttOCR.Image())
 		}
 	})
@@ -333,7 +341,7 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 			t.Fatalf("after fullscreen clicking 矩形: hasSelection=%v tool=%v", ov.HasSelection(), ov.ActiveTool())
 		}
 		if dumpDir != "" {
-			ttFull.Advance(450 * time.Millisecond)
+			ttFull.Frame()
 			savePreview(t, dumpDir, "v3_04_qq_fullscreen_overlay.png", ttFull.Image())
 		}
 
@@ -373,7 +381,7 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 			t.Fatalf("studio click 晶格 failed: %v", err)
 		}
 		if dumpDir != "" {
-			ttStudio.Advance(450 * time.Millisecond)
+			ttStudio.Frame()
 			savePreview(t, dumpDir, "v3_03b_studio_mosaic_bar.png", ttStudio.Image())
 			savePreview(t, dumpDir, "v3_11_modern_mosaic_showcase.png", renderModernMosaicShowcase())
 		}
@@ -388,7 +396,7 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 			savePreview(t, dumpDir, "v3_03_studio_glasswork_beautify.png", ttStudio.Image())
 
 			a.ToggleDarkMode()
-			ttStudioDark := ui.NewTester(ed.View, 1220, 780)
+			ttStudioDark := newGlassPreviewTester(ed.View, 1220, 780)
 			savePreview(t, dumpDir, "v3_05_studio_dark_glasswork.png", ttStudioDark.Image())
 
 			ed.ApplyLiveOCRResultForTest(winapi.OCRResult{
@@ -408,17 +416,17 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 					{Text: "GPU)", Rect: image.Rect(516, 226, 552, 244)},
 				},
 			})
-			ttStudioDark.Advance(400 * time.Millisecond)
+			ttStudioDark.Frame()
 			// Studio fits 860x520 centered at ~(180, 105) at zoom=1.0; click "48.9k/s" at ~(180+513, 105+138)
 			ttStudioDark.ClickAt(693, 243)
-			ttStudioDark.Advance(250 * time.Millisecond)
+			ttStudioDark.Frame()
 			savePreview(t, dumpDir, "v3_05b_studio_live_ocr.png", ttStudioDark.Image())
 			ttStudioDark.Key(0, ui.KeyEscape)
 			a.ToggleDarkMode()
 
 			brightBg := makeSolidTestImage(860, 520, color.RGBA{R: 242, G: 245, B: 250, A: 255})
 			ovLight := NewTestOverlayView(a, brightBg, canvas.ToolRect)
-			ttOvLight := ui.NewTester(ovLight.View, 860, 520)
+			ttOvLight := newGlassPreviewTester(ovLight.View, 860, 520)
 			savePreview(t, dumpDir, "v3_06_qq_overlay_light_bg.png", ttOvLight.Image())
 		}
 
@@ -477,25 +485,29 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 			t.Fatalf("expected CheckForUpdates count = 1, got %d", updateChecks)
 		}
 		if dumpDir != "" {
-			ttSettings.Advance(450 * time.Millisecond)
+			ttSettings.Frame()
 			savePreview(t, dumpDir, "v3_07_settings_light.png", ttSettings.Image())
 
+			// Capture one mid-animation meniscus stretch snapshot with motion enabled (only 3 frames).
+			ttStretch := ui.NewTester(ed.View, 1220, 780)
+			_ = ttStretch.Click("选择外观")
+			ttStretch.Advance(45 * time.Millisecond)
+			savePreview(t, dumpDir, "v3_07b_settings_select_stretch_light.png", ttStretch.Image())
+
 			_ = ttSettings.Click("选择外观")
-			ttSettings.Advance(45 * time.Millisecond)
-			savePreview(t, dumpDir, "v3_07b_settings_select_stretch_light.png", ttSettings.Image())
-			ttSettings.Advance(450 * time.Millisecond)
+			ttSettings.Frame()
 			savePreview(t, dumpDir, "v3_07c_settings_select_open_light.png", ttSettings.Image())
 			ttSettings.Key(0, ui.KeyEscape)
-			ttSettings.Advance(450 * time.Millisecond)
+			ttSettings.Frame()
 
 			a.SetDarkMode(true)
-			ttSettingsDark := ui.NewTester(ed.View, 1220, 780)
+			ttSettingsDark := newGlassPreviewTester(ed.View, 1220, 780)
 			savePreview(t, dumpDir, "v3_08_settings_dark.png", ttSettingsDark.Image())
 			_ = ttSettingsDark.Click("选择识别引擎")
-			ttSettingsDark.Advance(450 * time.Millisecond)
+			ttSettingsDark.Frame()
 			savePreview(t, dumpDir, "v3_08b_settings_select_open_dark.png", ttSettingsDark.Image())
 			ttSettingsDark.Key(0, ui.KeyEscape)
-			ttSettingsDark.Advance(450 * time.Millisecond)
+			ttSettingsDark.Frame()
 			a.SetDarkMode(false)
 		}
 
@@ -523,11 +535,11 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 			t.Fatalf("after canceling 全屏截图 hotkey, got %q, want empty", got)
 		}
 		if dumpDir != "" {
-			ttSettings.Advance(450 * time.Millisecond)
+			ttSettings.Frame()
 			savePreview(t, dumpDir, "v3_07d_settings_shortcuts_light.png", ttSettings.Image())
 
 			a.SetDarkMode(true)
-			ttShortcutsDark := ui.NewTester(ed.View, 1220, 780)
+			ttShortcutsDark := newGlassPreviewTester(ed.View, 1220, 780)
 			savePreview(t, dumpDir, "v3_08c_settings_shortcuts_dark.png", ttShortcutsDark.Image())
 			a.SetDarkMode(false)
 		}
@@ -542,13 +554,13 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 		ed.CloseSettings()
 
 		if dumpDir != "" {
-			ttHist := ui.NewTester(ed.View, 1220, 780)
+			ttHist := newGlassPreviewTester(ed.View, 1220, 780)
 			_ = ttHist.Click("最近截图")
-			ttHist.Advance(450 * time.Millisecond)
+			ttHist.Frame()
 			savePreview(t, dumpDir, "v3_08d_history_light.png", ttHist.Image())
 
 			a.SetDarkMode(true)
-			ttHistDark := ui.NewTester(ed.View, 1220, 780)
+			ttHistDark := newGlassPreviewTester(ed.View, 1220, 780)
 			savePreview(t, dumpDir, "v3_08e_history_dark.png", ttHistDark.Image())
 			ttHistDark.Key(0, ui.KeyEscape)
 			a.SetDarkMode(false)
