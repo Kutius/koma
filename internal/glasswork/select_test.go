@@ -2,12 +2,11 @@ package glasswork
 
 import (
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 )
 
-func TestGlassSelectClickKeyboardAndEscape(t *testing.T) {
+func TestGlassSelectClickSelectionAndClose(t *testing.T) {
 	selected := "standard"
 	open := false
 	pickedCount := 0
@@ -39,7 +38,9 @@ func TestGlassSelectClickKeyboardAndEscape(t *testing.T) {
 		})
 	}
 
-	tt := ui.NewTester(view, 280, 240)
+	tt := ui.NewTesterWith(view, 280, 240, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
+	})
 	if !tt.HasText("Standard") || tt.HasText("Express") {
 		t.Fatalf("closed select should show only selected label; texts=%q", tt.Texts())
 	}
@@ -52,14 +53,6 @@ func TestGlassSelectClickKeyboardAndEscape(t *testing.T) {
 		t.Fatalf("expected popup open with all options; open=%v texts=%q", open, tt.Texts())
 	}
 
-	// Advance partway to exercise the stretching liquid neck shader without panicking
-	tt.Advance(45 * time.Millisecond)
-	_ = tt.Image()
-
-	// Advance to settled open state
-	tt.Advance(380 * time.Millisecond)
-	_ = tt.Image()
-
 	// Click an option
 	if err := tt.Click("Express"); err != nil {
 		t.Fatalf("click Express: %v", err)
@@ -67,14 +60,39 @@ func TestGlassSelectClickKeyboardAndEscape(t *testing.T) {
 	if selected != "express" || pickedCount != 1 || lastPicked != "express" {
 		t.Fatalf("after clicking Express: selected=%q picked=%d last=%q", selected, pickedCount, lastPicked)
 	}
-	if open {
-		t.Fatalf("expected caller Open flag to be false immediately on selection")
+	if open || tt.HasText("Same day") {
+		t.Fatalf("expected popup closed and unmounted after selection; open=%v texts=%q", open, tt.Texts())
 	}
+}
 
-	// Advance through reverse-close animation until fully unmounted
-	tt.Advance(320 * time.Millisecond)
-	if tt.HasText("Same day") {
-		t.Fatalf("expected popup unmounted after close animation; texts=%q", tt.Texts())
+// TestGlassSelectShaderRenderSmoke verifies the Select Liquid Glass Kage shader
+// compiles and renders an open popup without panicking in 1 settled frame.
+func TestGlassSelectShaderRenderSmoke(t *testing.T) {
+	selected := "a"
+	open := true
+	opts := []SelectOption[string]{
+		{Value: "a", Label: "Alpha"},
+		{Value: "b", Label: "Beta"},
+	}
+	view := func(c *ui.Context) {
+		ui.Box(c).Fill().Background(ui.Hex("#E3E9F3")).Center().Children(func() {
+			Select(c, SelectProps[string]{
+				Key:      "smoke-select",
+				Label:    "Pick",
+				Selected: &selected,
+				Open:     &open,
+				Width:    160,
+				Height:   32,
+				Kind:     KindLight,
+				Options:  opts,
+			})
+		})
+	}
+	tt := ui.NewTesterWith(view, 260, 220, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: false},
+	})
+	if img := tt.Image(); img == nil || img.Bounds().Empty() {
+		t.Fatalf("expected non-empty Liquid Glass Select render")
 	}
 }
 

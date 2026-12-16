@@ -32,12 +32,12 @@ go tool mygo build
 
 ## Non-Obvious Architecture Rules
 
-*(Static AST & unit guards in `arch_invariants_test.go`, `internal/glasswork/invariants_test.go`, `internal/icons/icons_test.go`, and `internal/app/invariants_test.go` already enforce `CGO_ENABLED=0`, no `DragWindow`+`Clicked`/`RightClicked`, `SpringOptions` mixing, zero `Motion.Blur`, no `Fly: true` on `LensMatch`, no `VibrancyMica`, `Transparent: true` root clearing, glass border/rim rules, straight-alpha `AppIconPNG`, undo caps, version sync, and Markdown links.)*
+*(Static AST & unit guards in `arch_invariants_test.go`, `internal/glasswork/invariants_test.go`, `internal/icons/icons_test.go`, and `internal/app/invariants_test.go` already enforce `CGO_ENABLED=0`, no `DragWindow`+`Clicked`/`RightClicked`, `SpringOptions` mixing, zero `Motion.Blur`, no `Fly: true` on `LensMatch`, no `VibrancyMica`, `Transparent: true` root clearing, straight-alpha `AppIconPNG`, undo caps, version sync, and Markdown links.)*
 
 - **Input isolation**: Keep overlay surfaces and floating toolbars as siblings inside root `ui.Box(c).Fill()` (never toolbar inside surface). Call `bar.Clicked()` on every floating glass bar to absorb stray clicks. Keep the Studio `DragWindow()` strip underneath the top glass capsules.
 - **Fullscreen overlay toolbar**: Pass measured widths (`measuredMainW`, `measuredSubW`) into `ComputeToolbarLayout` and call `c.Invalidate()` on frame 0 when unmeasured so `完成` never clips off-screen.
 - **Native window chrome & memory**: Call `a.SyncWindowTheme()` on new windows and theme toggles so Windows caption buttons keep contrast. Keep history as compressed `PNG []byte` (12 entries / 24 MiB cap), clear image/GPU bitmap refs on close/park, call `reclaimMemoryAsync()`, and back new release paths with `weak.Pointer` GC tests.
-- **Headless UI tests**: Default interaction/layout `ui.Tester` tests to `ReduceMotion: true, ReduceTransparency: true` (avoids 20-frame CPU Kage shader stalls on CI) while preserving `TestLiquidGlassShadersRenderSmoke` and `TestGlassSelectClickKeyboardAndEscape`.
+- **Headless UI tests**: Default interaction/layout `ui.Tester` tests to `ReduceMotion: true, ReduceTransparency: true` (avoids 20-frame CPU Kage shader stalls on CI) while preserving `TestLiquidGlassShadersRenderSmoke` and `TestGlassSelectShaderRenderSmoke`.
 
 ## Changelog (`CHANGELOG.md`)
 

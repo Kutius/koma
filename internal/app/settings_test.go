@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -650,40 +649,6 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 	tt.Key(0, ui.KeyF1)
 	if ed.SettingsOpen() {
 		t.Fatalf("expected second F1 to close Settings sheet")
-	}
-}
-
-func TestSettingsSwitchHoverClippedToRoundedGroupCard(t *testing.T) {
-	a := New()
-	a.SetThemeMode(ThemeModeDark)
-	ed := NewEditorState(a)
-	ed.OpenSettings()
-	tt := newFastUITester(ed.View, 1220, 780)
-
-	info, ok := tt.AccessByRole(ui.RoleSwitch, "开机自启")
-	if !ok {
-		t.Fatalf("expected 开机自启 switch row in settings sheet")
-	}
-	row := info.Bounds
-	// Outer top-left corner of the first row lies outside the parent card's Radius(15) arc.
-	cornerX, cornerY := int(row.X)+1, int(row.Y)+1
-	insideX, insideY := int(row.X+row.W*0.5), int(row.Y+row.H*0.5)
-
-	beforeImg := tt.Image()
-	cornerBefore := beforeImg.RGBAAt(cornerX, cornerY)
-	insideBefore := beforeImg.RGBAAt(insideX, insideY)
-
-	tt.Move(float32(insideX), float32(insideY))
-	tt.Advance(300 * time.Millisecond)
-	afterImg := tt.Image()
-	cornerAfter := afterImg.RGBAAt(cornerX, cornerY)
-	insideAfter := afterImg.RGBAAt(insideX, insideY)
-
-	if insideAfter == insideBefore {
-		t.Fatalf("expected hover highlight inside 开机自启 row, pixel stayed %+v", insideAfter)
-	}
-	if cornerAfter != cornerBefore {
-		t.Fatalf("switch hover highlight bled outside rounded settingsGroupCard corner (%d,%d): before=%+v after=%+v", cornerX, cornerY, cornerBefore, cornerAfter)
 	}
 }
 

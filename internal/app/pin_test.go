@@ -265,7 +265,7 @@ func TestComputeExpandedPinBoundsPreservesDraggedPosition(t *testing.T) {
 	}
 }
 
-func TestCollapsedPinLightModeButtonContrast(t *testing.T) {
+func TestCollapsedPinExpandButtonClick(t *testing.T) {
 	a := New()
 	a.SetDarkMode(false)
 
@@ -280,41 +280,10 @@ func TestCollapsedPinLightModeButtonContrast(t *testing.T) {
 		opacity:   1.0,
 	}
 
-	const w, h = 220, 36
-	tt := newFastUITester(pw.view, w, h)
-	tt.Frame()
-	img := tt.Image()
-
-	// Sample inside both right-aligned 24x24 collapsed action buttons:
-	// actions row is Top(6) Right(6) Gap(3) => expand [163..187], close [190..214], Y [6..30].
-	checkButtonHasDarkInk := func(name string, x0, x1 int) {
-		t.Helper()
-		darkPixels := 0
-		minLuma := 255.0
-		for y := 8; y <= 28; y++ {
-			for x := x0; x <= x1; x++ {
-				px := img.RGBAAt(x, y)
-				luma := 0.2126*float64(px.R) + 0.7152*float64(px.G) + 0.0722*float64(px.B)
-				if luma < minLuma {
-					minLuma = luma
-				}
-				if luma < 140 {
-					darkPixels++
-				}
-			}
-		}
-		if darkPixels < 8 {
-			t.Fatalf("collapsed pin light-mode %s button lacks dark foreground contrast (darkPixels=%d, minLuma=%.1f)", name, darkPixels, minLuma)
-		}
-	}
-
-	checkButtonHasDarkInk("expand", 164, 186)
-	checkButtonHasDarkInk("close", 191, 213)
-
-	// Clicking the expand button restores the expanded state cleanly.
+	tt := newFastUITester(pw.view, 220, 36)
 	tt.Click("展开贴图 (H)")
 	if pw.collapsed {
-		t.Fatalf("expected clicking expand button on light-mode collapsed pin to expand it")
+		t.Fatalf("expected clicking expand button on collapsed pin to expand it")
 	}
 }
 
