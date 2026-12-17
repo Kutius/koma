@@ -120,3 +120,123 @@ func TestLoupeZeroAlphaExportUsesWhiteFallback(t *testing.T) {
 		t.Fatalf("expected magnified green patch inside rounded-rect loupe center, got %+v", center)
 	}
 }
+
+func TestLoupeLiveLeaderLineRendersTrueDiagonalAndAxes(t *testing.T) {
+	col := ui.Hex("#DA353B")
+	cases := []struct {
+		name      string
+		loupeRect bool
+		target    PointF
+		lensStart PointF
+		lensEnd   PointF
+	}{
+		{
+			name:      "diagonal_circle",
+			loupeRect: false,
+			target:    PointF{X: 60, Y: 60},
+			lensStart: PointF{X: 180, Y: 140},
+			lensEnd:   PointF{X: 260, Y: 220},
+		},
+		{
+			name:      "diagonal_rounded_rect",
+			loupeRect: true,
+			target:    PointF{X: 60, Y: 180},
+			lensStart: PointF{X: 180, Y: 30},
+			lensEnd:   PointF{X: 260, Y: 110},
+		},
+		{
+			name:      "horizontal",
+			loupeRect: false,
+			target:    PointF{X: 50, Y: 120},
+			lensStart: PointF{X: 180, Y: 80},
+			lensEnd:   PointF{X: 260, Y: 160},
+		},
+		{
+			name:      "vertical",
+			loupeRect: true,
+			target:    PointF{X: 160, Y: 40},
+			lensStart: PointF{X: 120, Y: 150},
+			lensEnd:   PointF{X: 200, Y: 230},
+		},
+	}
+
+	hasRed := func(img *image.RGBA, cx, cy int) bool {
+		for dy := -2; dy <= 2; dy++ {
+			for dx := -2; dx <= 2; dx++ {
+				c := img.RGBAAt(cx+dx, cy+dy)
+				if c.R > 160 && c.R > c.G+60 && c.R > c.B+60 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ann := Annotation{
+				ID:             1,
+				Kind:           ToolLoupe,
+				Start:          tc.lensStart,
+				End:            tc.lensEnd,
+				Color:          col,
+				LoupeZoom:      2.0,
+				LoupeRect:      tc.loupeRect,
+				HasLoupeTarget: true,
+				LoupeTarget:    tc.target,
+			}
+			minX, minY, maxX, maxY := ann.Bounds()
+			x0, y0, x1, y1, ok := loupeLeaderSegment(minX, minY, maxX, maxY, tc.target.X, tc.target.Y, 2.0, tc.loupeRect)
+			if !ok {
+				t.Fatalf("expected valid leader segment for %s", tc.name)
+			}
+
+			tt := ui.NewTesterWith(func(c *ui.Context) {
+				c.Root().Background(ui.Hex("#141820"))
+				ui.Box(c).Fill().Draw(func(p *ui.Painter, _ ui.Rect) {
+					DrawAnnotationLive(p, ann, 0, 0, 1.0, false, false)
+				})
+			}, 320, 260, ui.TesterOptions{
+				Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
+			})
+			tt.Frame()
+			img := tt.Image()
+
+			midX := int(math.Round(float64((x0 + x1) * 0.5)))
+			midY := int(math.Round(float64((y0 + y1) * 0.5)))
+			if !hasRed(img, midX, midY) {
+				t.Fatalf("expected leader line stroke at midpoint (%d,%d) for segment (%.1f,%.1f)->(%.1f,%.1f), pixel=%+v",
+					midX, midY, x0, y0, x1, y1, img.RGBAAt(midX, midY))
+			}
+
+			// For diagonal cases, ensure the leader did NOT collapse into a horizontal/vertical axis bar (Painter.Line bug).
+			if math.Abs(float64(x1-x0)) > 24 && math.Abs(float64(y1-y0)) > 24 {
+				bugX := midX
+				bugY := int(math.Round(float64(min(y0, y1))))
+				if hasRed(img, bugX, bugY) {
+					t.Fatalf("detected collapsed horizontal axis line at (%d,%d) instead of true diagonal", bugX, bugY)
+				}
+				bugX2 := int(math.Round(float64(min(x0, x1))))
+				bugY2 := midY
+				if hasRed(img, bugX2, bugY2) {
+					t.Fatalf("detected collapsed vertical axis line at (%d,%d) instead of true diagonal", bugX2, bugY2)
+				}
+			}
+
+			// For diagonal rounded-rect loupe, verify endpoints sit on the rounded perimeter rather than floating at sharp corners.
+			if tc.loupeRect && math.Abs(float64(x1-x0)) > 24 && math.Abs(float64(y1-y0)) > 24 {
+				lcx, lcy := (minX+maxX)*0.5, (minY+maxY)*0.5
+				rx, ry := (maxX-minX)*0.5, (maxY-minY)*0.5
+				cr := loupeCornerRadius(maxX-minX, maxY-minY, true)
+				dx := float64(math.Abs(float64(x1-lcx))) - float64(rx-cr)
+				dy := float64(math.Abs(float64(y1-lcy))) - float64(ry-cr)
+				if dx > 0 && dy > 0 {
+					gotR := math.Hypot(dx, dy)
+					if math.Abs(gotR-float64(cr)) > 0.6 {
+						t.Fatalf("rounded-rect leader endpoint does not touch corner arc: dist=%.2f want=%.2f", gotR, cr)
+					}
+				}
+			}
+		})
+	}
+}

@@ -19,7 +19,11 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 		minX, minY, maxX, maxY := a.Bounds()
 		return ui.Rect{X: tx(minX), Y: ty(minY), W: (maxX - minX) * zoom, H: (maxY - minY) * zoom}
 	}
-	strokePathWithHalo := func(path *ui.Path) {
+	strokePathWithDepth := func(path, shadowPath *ui.Path) {
+		if shadowPath != nil {
+			p.StrokePath(shadowPath, sw+2*zoom, ui.RGBA(0, 0, 0, 0.07))
+			p.StrokePath(shadowPath, sw, ui.RGBA(0, 0, 0, 0.14))
+		}
 		if halo, ok := strokeContrastHalo(a.Color); ok {
 			p.StrokePath(path, sw+2*zoom, halo)
 		}
@@ -32,32 +36,40 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 			r := boundsRect()
 			rad := max(float32(3), min(float32(10)*zoom, min(r.W, r.H)*0.28))
 			if isPreview {
-				fill := ui.Hex("#38BDF8").Alpha(0.18)
+				fill := ui.Hex("#286CF0").Alpha(0.16)
 				if a.MosaicStyle == MosaicBlur {
-					fill = ui.Hex("#A855F7").Alpha(0.20)
+					fill = ui.Hex("#7B5AF0").Alpha(0.18)
 				} else if a.MosaicStyle == MosaicRedact {
 					fill = ui.Hex("#1E2028").Alpha(0.36)
 				}
 				p.Fill(r, fill, rad)
 			}
-			p.StrokeDashed(r, ui.Hex("#38BDF8"), rad, 1.5)
+			p.StrokeDashed(r, ui.Hex("#5B95FF"), rad, 1.4)
 		}
 
 	case ToolSpotlight:
 		minX, minY, maxX, maxY := a.Bounds()
 		rad := EffectiveCornerRadius(a, maxX-minX, maxY-minY) * zoom
-		p.Stroke(boundsRect(), ui.RGBA(255, 255, 255, 0.85), rad, max(1.5, 2*zoom))
+		p.Stroke(boundsRect(), ui.RGBA(255, 255, 255, 0.88), rad, max(1.5, 2*zoom))
 
 	case ToolLoupe:
 		drawLoupeAnnotationLive(p, a, ox, oy, zoom, selected, isPreview)
 
 	case ToolLine:
-		strokePathWithHalo((&ui.Path{}).MoveTo(tx(a.Start.X), ty(a.Start.Y)).LineTo(tx(a.End.X), ty(a.End.Y)))
+		x0, y0, x1, y1 := tx(a.Start.X), ty(a.Start.Y), tx(a.End.X), ty(a.End.Y)
+		dy := 1.2 * zoom
+		strokePathWithDepth(
+			(&ui.Path{}).MoveTo(x0, y0).LineTo(x1, y1),
+			(&ui.Path{}).MoveTo(x0, y0+dy).LineTo(x1, y1+dy),
+		)
 
 	case ToolArrow:
-		if pts, ok := taperedArrowPoints(tx(a.Start.X), ty(a.Start.Y), tx(a.End.X), ty(a.End.Y), sw); ok {
-			shadow, arrow := polygonPath(pts, 0, 1.5*zoom), polygonPath(pts, 0, 0)
-			p.FillPath(shadow, ui.RGBA(0, 0, 0, 0.28))
+		if g, ok := computeTaperedArrow(tx(a.Start.X), ty(a.Start.Y), tx(a.End.X), ty(a.End.Y), sw); ok {
+			shadow := buildArrowUIPath(g, 0, 1.6*zoom)
+			arrow := buildArrowUIPath(g, 0, 0)
+			// Soft diffused 2-pass optical shadow (eliminates hard sharp-edged duplicate look)
+			p.StrokePath(shadow, max(2.2, 3.0*zoom), ui.RGBA(0, 0, 0, 0.08))
+			p.FillPath(shadow, ui.RGBA(0, 0, 0, 0.14))
 			if halo, ok := strokeContrastHalo(a.Color); ok {
 				p.StrokePath(arrow, max(1.5, 1.8*zoom), halo)
 			}
@@ -69,8 +81,12 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 		r := ui.Rect{X: tx(minX), Y: ty(minY), W: (maxX - minX) * zoom, H: (maxY - minY) * zoom}
 		rad := EffectiveCornerRadius(a, maxX-minX, maxY-minY) * zoom
 		if a.Filled {
-			p.Fill(r, a.Color.Alpha(0.20), rad)
+			p.Fill(r, a.Color.Alpha(0.14), rad)
 		}
+		// Grounded hollow-stroke elevation shadow (never darkens the transparent interior)
+		sr := ui.Rect{X: r.X, Y: r.Y + 1.4*zoom, W: r.W, H: r.H}
+		p.Stroke(sr, ui.RGBA(0, 0, 0, 0.08), rad, sw+2.2*zoom)
+		p.Stroke(sr, ui.RGBA(0, 0, 0, 0.13), rad, sw)
 		if halo, ok := strokeContrastHalo(a.Color); ok {
 			p.Stroke(r, halo, rad, sw+2*zoom)
 		}
@@ -81,21 +97,26 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 		rx, ry := r.W*0.5, r.H*0.5
 		if rx > 0.5 && ry > 0.5 {
 			ep := ellipsePath(r.X+rx, r.Y+ry, rx, ry)
+			sp := ellipsePath(r.X+rx, r.Y+ry+1.4*zoom, rx, ry)
 			if a.Filled {
-				p.FillPath(ep, a.Color.Alpha(0.20))
+				p.FillPath(ep, a.Color.Alpha(0.14))
 			}
-			strokePathWithHalo(ep)
+			strokePathWithDepth(ep, sp)
 		}
 
 	case ToolPen:
 		if len(a.Points) >= 2 {
-			strokePathWithHalo(smoothUIPath(a.Points, tx, ty))
+			dy := 1.2 * zoom
+			strokePathWithDepth(
+				smoothUIPath(a.Points, tx, ty),
+				smoothUIPath(a.Points, tx, func(y float32) float32 { return ty(y) + dy }),
+			)
 		}
 
 	case ToolHighlighter:
 		if len(a.Points) >= 2 {
-			hw := max(float32(14)*zoom, sw*4.5)
-			p.StrokePath(smoothUIPath(a.Points, tx, ty), hw, a.Color.Alpha(0.38))
+			hw := max(float32(16)*zoom, sw*4.8)
+			p.StrokePath(smoothUIPath(a.Points, tx, ty), hw, a.Color.Alpha(HighlighterAlpha(a.Color)))
 		}
 
 	case ToolCounter:
@@ -103,12 +124,16 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 		r := rPx * zoom
 		cx, cy := tx(a.Start.X), ty(a.Start.Y)
 		badge := ui.Rect{X: cx - r, Y: cy - r, W: r * 2, H: r * 2}
-		p.Shadow(badge, r, 0, 2*zoom, 6*zoom, 0, ui.RGBA(0, 0, 0, 0.32))
+		p.Shadow(badge, r, 0, 3*zoom, 9*zoom, 0, ui.RGBA(0, 0, 0, 0.24))
+		p.Shadow(badge, r, 0, 1*zoom, 2.5*zoom, 0, ui.RGBA(0, 0, 0, 0.18))
+		// Subtle outer enamel hairline so white rings keep razor definition on pure white pages
+		outerR := r + 0.9*zoom
+		p.Stroke(ui.Rect{X: cx - outerR, Y: cy - outerR, W: outerR * 2, H: outerR * 2}, ui.RGBA(15, 23, 42, 0.14), outerR, max(0.8, 0.9*zoom))
 		p.Fill(badge, a.Color, r)
-		p.Stroke(badge, counterRingColor(a.Color), r, max(1.5, 2*zoom))
-		span := ui.Span{Text: fmt.Sprintf("%d", a.CounterNum), Size: r, Weight: 700, Color: ContrastInk(a.Color)}
+		p.Stroke(badge, counterRingColor(a.Color), r, max(1.6, 2*zoom))
+		span := ui.Span{Text: fmt.Sprintf("%d", a.CounterNum), Size: r * 1.04, Weight: 700, Color: ContrastInk(a.Color)}
 		tw, th := p.MeasureText(0, span)
-		p.RichText(cx-tw/2, cy-th/2, 0, span)
+		p.RichText(cx-tw/2, cy-th/2-0.3*zoom, 0, span)
 
 	case ToolText:
 		drawTextAnnotationLive(p, a, tx(a.Start.X), ty(a.Start.Y), zoom)
@@ -123,22 +148,31 @@ func DrawAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selec
 }
 
 func drawSelectionOverlay(p *ui.Painter, a Annotation, ox, oy, zoom float32, boundsRect func() ui.Rect) {
+	accentStroke := ui.Hex("#286CF0")
+	frameStroke := ui.Hex("#5B95FF").Alpha(0.92)
 	handles := AnnotationHandlesForScale(a, zoom)
 	if len(handles) == 0 {
 		sr := boundsRect()
-		sr = ui.Rect{X: sr.X - 5, Y: sr.Y - 5, W: sr.W + 10, H: sr.H + 10}
-		p.StrokeDashed(sr, ui.Hex("#38BDF8"), 4, 1.4)
+		sr = ui.Rect{X: sr.X - 4, Y: sr.Y - 4, W: sr.W + 8, H: sr.H + 8}
+		p.Stroke(ui.Rect{X: sr.X - 0.75, Y: sr.Y - 0.75, W: sr.W + 1.5, H: sr.H + 1.5}, ui.RGBA(255, 255, 255, 0.55), 6, 1.0)
+		p.StrokeDashed(sr, frameStroke, 5, 1.3)
 		return
 	}
 
 	if a.Kind != ToolArrow && a.Kind != ToolLine {
-		p.StrokeDashed(boundsRect(), ui.Hex("#38BDF8"), 3, 1.4)
+		br := boundsRect()
+		rad := float32(4)
+		if a.Kind == ToolRect || a.Kind == ToolSpotlight {
+			minX, minY, maxX, maxY := a.Bounds()
+			rad = EffectiveCornerRadius(a, maxX-minX, maxY-minY) * zoom
+		}
+		p.Stroke(ui.Rect{X: br.X - 0.75, Y: br.Y - 0.75, W: br.W + 1.5, H: br.H + 1.5}, ui.RGBA(255, 255, 255, 0.50), rad+0.75, 1.0)
+		p.StrokeDashed(br, frameStroke, rad, 1.3)
 	}
 
-	accentStroke := ui.Hex("#1E62F0")
 	drawHandleDot := func(cx, cy, r float32) {
 		hr := ui.Rect{X: cx - r, Y: cy - r, W: r * 2, H: r * 2}
-		p.Shadow(hr, r, 0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.34))
+		p.Shadow(hr, r, 0, 1.5, 4, 0, ui.RGBA(0, 0, 0, 0.28))
 		p.Fill(hr, ui.Hex("#FFFFFF"), r)
 		p.Stroke(hr, accentStroke, r, 1.5)
 	}
@@ -180,25 +214,36 @@ func drawTextAnnotationLive(p *ui.Painter, a Annotation, sx, sy, zoom float32) {
 	if a.Filled {
 		txtCol := ContrastInk(a.Color)
 		var maxW float32
-		for _, line := range lines {
+		var firstLineH float32
+		for i, line := range lines {
 			measureTxt := line
 			if measureTxt == "" {
 				measureTxt = " "
 			}
-			tw, _ := p.MeasureText(0, ui.Span{Text: measureTxt, Font: a.FontFamily, Size: fs * zoom, Weight: 600, Color: txtCol})
+			tw, th := p.MeasureText(0, ui.Span{Text: measureTxt, Font: a.FontFamily, Size: fs * zoom, Weight: 600, Color: txtCol})
 			maxW = max(maxW, tw)
+			if i == 0 {
+				firstLineH = th
+			}
 		}
 		maxLineW := maxW / max(zoom, 1e-4)
 		lineH, padX, padY, rad, pillW, pillH := computeTextPillMetrics(fs, maxLineW, len(lines))
 		lineHZ := lineH * zoom
 		padXZ, padYZ, radZ := padX*zoom, padY*zoom, rad*zoom
-		pill := ui.Rect{X: sx - padXZ*0.65, Y: sy - padYZ, W: pillW * zoom, H: pillH * zoom}
-		p.Shadow(pill, radZ, 0, 2*zoom, 8*zoom, 0, ui.RGBA(0, 0, 0, 0.22))
+		pill := ui.Rect{X: sx - padXZ, Y: sy - padYZ, W: pillW * zoom, H: pillH * zoom}
+		p.Shadow(pill, radZ, 0, 4*zoom, 12*zoom, 0, ui.RGBA(0, 0, 0, 0.22))
+		p.Shadow(pill, radZ, 0, 1*zoom, 3*zoom, 0, ui.RGBA(0, 0, 0, 0.14))
 		p.Fill(pill, a.Color, radZ)
-		p.Stroke(pill, PillBorderColor(a.Color), radZ, max(1, 1.1*zoom))
+		if !IsLightColor(a.Color) && pill.W > 6 && pill.H > 6 {
+			inner := ui.Rect{X: pill.X + 0.75, Y: pill.Y + 0.75, W: pill.W - 1.5, H: pill.H - 1.5}
+			p.Stroke(inner, ui.RGBA(255, 255, 255, 0.16), max(0, radZ-0.75), 0.75)
+		}
+		p.Stroke(pill, PillBorderColor(a.Color), radZ, max(1, 1.0*zoom))
+		totalTextH := float32(len(lines)-1)*lineHZ + firstLineH
+		startY := pill.Y + (pill.H-totalTextH)*0.5
 		for i, line := range lines {
 			if line != "" {
-				p.RichText(sx+padXZ*0.4, sy+float32(i)*lineHZ, 0, ui.Span{Text: line, Font: a.FontFamily, Size: fs * zoom, Weight: 600, Color: txtCol})
+				p.RichText(sx, startY+float32(i)*lineHZ, 0, ui.Span{Text: line, Font: a.FontFamily, Size: fs * zoom, Weight: 600, Color: txtCol})
 			}
 		}
 		return
@@ -207,68 +252,93 @@ func drawTextAnnotationLive(p *ui.Painter, a Annotation, sx, sy, zoom float32) {
 	lineH, _, _, _, _, _ := computeTextPillMetrics(fs, 0, len(lines))
 	lineHZ := lineH * zoom
 	haloCol := TextHaloColor(a.Color)
-	hr := min(float32(2.4), max(float32(1.0), fs*zoom*0.065))
-	hd := hr * 0.72
-	haloOffsets := [8][2]float32{
-		{-hr, 0}, {hr, 0}, {0, -hr}, {0, hr},
-		{-hd, -hd}, {hd, -hd}, {-hd, hd}, {hd, hd},
-	}
+	strokeW := min(float32(4.4), max(float32(2.2), fs*zoom*0.14))
+	shadow := ui.NewTextShadow(0, 1.5*zoom, 4.5*zoom, ui.RGBA(0, 0, 0, 0.26))
+	stroke := ui.NewTextStroke(strokeW, haloCol)
 	for i, line := range lines {
 		if line == "" {
 			continue
 		}
 		ly := sy + float32(i)*lineHZ
-		haloSpan := ui.Span{Text: line, Font: a.FontFamily, Size: fs * zoom, Weight: 700, Color: haloCol}
-		for _, off := range haloOffsets {
-			p.RichText(sx+off[0], ly+off[1], 0, haloSpan)
-		}
-		p.RichText(sx, ly, 0, ui.Span{Text: line, Font: a.FontFamily, Size: fs * zoom, Weight: 700, Color: a.Color})
+		p.RichText(sx, ly, 0, ui.Span{
+			Text:   line,
+			Font:   a.FontFamily,
+			Size:   fs * zoom,
+			Weight: 700,
+			Color:  a.Color,
+			Stroke: stroke,
+			Shadow: shadow,
+		})
 	}
 }
 
 func drawLoupeAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selected, isPreview bool) {
 	minX, minY, maxX, maxY := a.Bounds()
-	r := ui.Rect{X: ox + minX*zoom, Y: oy + minY*zoom, W: (maxX - minX) * zoom, H: (maxY - minY) * zoom}
+	w, h := maxX-minX, maxY-minY
+	r := ui.Rect{X: ox + minX*zoom, Y: oy + minY*zoom, W: w * zoom, H: h * zoom}
 	if r.W < 4 || r.H < 4 {
 		return
 	}
 	z := ClampLoupeZoom(a.LoupeZoom)
 	rimCol := loupeAccentColor(a.Color)
-	rad := loupeCornerRadius(r.W, r.H, a.LoupeRect)
+	rad := loupeCornerRadius(w, h, a.LoupeRect) * zoom
+	isEllipse := !a.LoupeRect && float32(math.Abs(float64(r.W-r.H))) > 0.5
 
 	// Draw detached target reticle & crisp optical leader line first so lens rim sits cleanly above.
 	if a.HasLoupeTarget {
 		lcx, lcy := (minX+maxX)*0.5, (minY+maxY)*0.5
 		fx, fy := a.LoupeTarget.X, a.LoupeTarget.Y
 		if math.Hypot(float64(fx-lcx), float64(fy-lcy)) > 8 {
-			tw, th := (maxX-minX)/z, (maxY-minY)/z
+			tw, th := w/z, h/z
 			tr := ui.Rect{
 				X: ox + (fx-tw*0.5)*zoom,
 				Y: oy + (fy-th*0.5)*zoom,
 				W: tw * zoom,
 				H: th * zoom,
 			}
-			tRad := loupeCornerRadius(tr.W, tr.H, a.LoupeRect)
+			tRad := loupeCornerRadius(tw, th, a.LoupeRect) * zoom
 			if x0, y0, x1, y1, ok := loupeLeaderSegment(minX, minY, maxX, maxY, fx, fy, z, a.LoupeRect); ok {
-				p.Line(ox+x0*zoom, oy+y0*zoom, ox+x1*zoom, oy+y1*zoom, max(2.8, 3.2*zoom), ui.RGBA(0, 0, 0, 0.34))
-				p.Line(ox+x0*zoom, oy+y0*zoom, ox+x1*zoom, oy+y1*zoom, max(1.5, 1.8*zoom), rimCol)
+				leader := (&ui.Path{}).MoveTo(ox+x0*zoom, oy+y0*zoom).LineTo(ox+x1*zoom, oy+y1*zoom)
+				p.StrokePath(leader, max(2.8, 3.2*zoom), ui.RGBA(0, 0, 0, 0.34))
+				p.StrokePath(leader, max(1.5, 1.8*zoom), rimCol)
 			}
-			p.Stroke(tr, ui.RGBA(0, 0, 0, 0.36), tRad, max(2.6, 3.0*zoom))
-			p.Stroke(tr, rimCol, tRad, max(1.4, 1.6*zoom))
+			if isEllipse {
+				tp := ellipsePath(tr.X+tr.W*0.5, tr.Y+tr.H*0.5, tr.W*0.5, tr.H*0.5)
+				p.StrokePath(tp, max(2.6, 3.0*zoom), ui.RGBA(0, 0, 0, 0.36))
+				p.StrokePath(tp, max(1.4, 1.6*zoom), rimCol)
+			} else {
+				p.Stroke(tr, ui.RGBA(0, 0, 0, 0.36), tRad, max(2.6, 3.0*zoom))
+				p.Stroke(tr, rimCol, tRad, max(1.4, 1.6*zoom))
+			}
 		}
 	}
 
 	// Soft elevation shadow + dual-contrast optical bezel
-	if !isPreview {
-		p.Shadow(r, rad, 0, 4*zoom, 14*zoom, 0, ui.RGBA(0, 0, 0, 0.30))
+	if isEllipse {
+		cx, cy, rx, ry := r.X+r.W*0.5, r.Y+r.H*0.5, r.W*0.5, r.H*0.5
+		lp := ellipsePath(cx, cy, rx, ry)
+		if !isPreview {
+			p.StrokePath(ellipsePath(cx, cy+1.5*zoom, rx+0.5, ry+0.5), max(3.6, 4.2*zoom), ui.RGBA(0, 0, 0, 0.24))
+		} else {
+			p.FillPath(lp, ui.Hex("#1E62F0").Alpha(0.14))
+		}
+		p.StrokePath(ellipsePath(cx, cy, rx+1, ry+1), max(1.5, 2.2*zoom), ui.RGBA(0, 0, 0, 0.36))
+		p.StrokePath(lp, max(1.8, 2.4*zoom), rimCol)
+		if rx > 9 && ry > 9 {
+			p.StrokePath(ellipsePath(cx, cy, rx-1.5, ry-1.5), 1, ui.RGBA(255, 255, 255, 0.42))
+		}
 	} else {
-		p.Fill(r, ui.Hex("#1E62F0").Alpha(0.14), rad)
-	}
-	p.Stroke(ui.Rect{X: r.X - 1, Y: r.Y - 1, W: r.W + 2, H: r.H + 2}, ui.RGBA(0, 0, 0, 0.36), rad+1, max(1.5, 2.2*zoom))
-	p.Stroke(r, rimCol, rad, max(1.8, 2.4*zoom))
-	if r.W > 18 && r.H > 18 {
-		innerR := ui.Rect{X: r.X + 1.5, Y: r.Y + 1.5, W: r.W - 3, H: r.H - 3}
-		p.Stroke(innerR, ui.RGBA(255, 255, 255, 0.42), max(0, rad-1.5), 1)
+		if !isPreview {
+			p.Shadow(r, rad, 0, 4*zoom, 14*zoom, 0, ui.RGBA(0, 0, 0, 0.30))
+		} else {
+			p.Fill(r, ui.Hex("#1E62F0").Alpha(0.14), rad)
+		}
+		p.Stroke(ui.Rect{X: r.X - 1, Y: r.Y - 1, W: r.W + 2, H: r.H + 2}, ui.RGBA(0, 0, 0, 0.36), rad+1, max(1.5, 2.2*zoom))
+		p.Stroke(r, rimCol, rad, max(1.8, 2.4*zoom))
+		if r.W > 18 && r.H > 18 {
+			innerR := ui.Rect{X: r.X + 1.5, Y: r.Y + 1.5, W: r.W - 3, H: r.H - 3}
+			p.Stroke(innerR, ui.RGBA(255, 255, 255, 0.42), max(0, rad-1.5), 1)
+		}
 	}
 
 	if isPreview || selected {
@@ -309,15 +379,27 @@ func loupeLeaderSegment(minX, minY, maxX, maxY, fx, fy, zoom float32, isRect boo
 			// Ellipse radius along (ux, uy)
 			return 1.0 / math.Hypot(ux/rx, uy/ry)
 		}
+		au, av := math.Abs(ux), math.Abs(uy)
 		tx := math.MaxFloat64
-		if math.Abs(ux) > 1e-6 {
-			tx = rx / math.Abs(ux)
+		if au > 1e-6 {
+			tx = rx / au
 		}
 		ty := math.MaxFloat64
-		if math.Abs(uy) > 1e-6 {
-			ty = ry / math.Abs(uy)
+		if av > 1e-6 {
+			ty = ry / av
 		}
-		return min(tx, ty)
+		tBox := min(tx, ty)
+		cr := min(float64(loupeCornerRadius(float32(rx*2), float32(ry*2), true)), min(rx, ry))
+		if cr > 0.5 {
+			hx, hy := au*tBox, av*tBox
+			cx, cy := rx-cr, ry-cr
+			if hx > cx && hy > cy {
+				b := au*cx + av*cy
+				c := cx*cx + cy*cy - cr*cr
+				return b + math.Sqrt(max(0.0, b*b-c))
+			}
+		}
+		return tBox
 	}
 
 	dTarget := rayDist(trx, try)
@@ -339,7 +421,11 @@ func drawMeasureAnnotationLive(p *ui.Painter, a Annotation, tx, ty func(float32)
 	c := a.Color
 	if halo, ok := strokeContrastHalo(c); ok {
 		p.Line(lx, cy, rx, cy, 3.0, halo)
+		p.Line(lx, cy-5, lx, cy+5, 3.0, halo)
+		p.Line(rx, cy-5, rx, cy+5, 3.0, halo)
 		p.Line(cx, tyTop, cx, tyBot, 3.0, halo)
+		p.Line(cx-5, tyTop, cx+5, tyTop, 3.0, halo)
+		p.Line(cx-5, tyBot, cx+5, tyBot, 3.0, halo)
 	}
 	p.Line(lx, cy, rx, cy, 1.5, c)
 	p.Line(lx, cy-5, lx, cy+5, 1.5, c)
@@ -349,24 +435,31 @@ func drawMeasureAnnotationLive(p *ui.Painter, a Annotation, tx, ty func(float32)
 	p.Line(cx-5, tyBot, cx+5, tyBot, 1.5, c)
 
 	label := fmt.Sprintf("%d × %d px", a.MeasRight-a.MeasLeft+1, a.MeasBottom-a.MeasTop+1)
-	span := ui.Span{Text: label, Size: 11.5, Weight: 700, Color: ContrastInk(c)}
+	span := ui.Span{Text: label, Size: 11.5, Weight: 600, Color: ContrastInk(c)}
 	tw, th := p.MeasureText(0, span)
-	pill := ui.Rect{X: cx + 8, Y: cy - th - 12, W: tw + 14, H: th + 8}
-	p.Shadow(pill, 6, 0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.28))
-	p.Fill(pill, c, 6)
-	p.Stroke(pill, PillBorderColor(c), 6, 1)
-	p.RichText(pill.X+7, pill.Y+4, 0, span)
+	pill := ui.Rect{X: cx + 8, Y: cy - th - 12, W: tw + 16, H: th + 8}
+	pillR := pill.H * 0.5
+	p.Shadow(pill, pillR, 0, 3, 9, 0, ui.RGBA(0, 0, 0, 0.24))
+	p.Shadow(pill, pillR, 0, 1, 2.5, 0, ui.RGBA(0, 0, 0, 0.14))
+	p.Fill(pill, c, pillR)
+	p.Stroke(pill, PillBorderColor(c), pillR, 1)
+	p.RichText(pill.X+8, pill.Y+(pill.H-th)*0.5-0.25, 0, span)
 }
 
-func polygonPath(pts [][2]float32, dx, dy float32) *ui.Path {
+func buildArrowUIPath(g taperedArrowGeom, dx, dy float32) *ui.Path {
 	p := &ui.Path{}
-	for i, pt := range pts {
-		if i == 0 {
-			p.MoveTo(pt[0]+dx, pt[1]+dy)
-		} else {
-			p.LineTo(pt[0]+dx, pt[1]+dy)
-		}
-	}
+	p.MoveTo(g.tailL[0]+dx, g.tailL[1]+dy)
+	p.LineTo(g.neckL[0]+dx, g.neckL[1]+dy)
+	p.LineTo(g.wingLIn[0]+dx, g.wingLIn[1]+dy)
+	p.QuadTo(g.wingL[0]+dx, g.wingL[1]+dy, g.wingLOut[0]+dx, g.wingLOut[1]+dy)
+	p.LineTo(g.tipL[0]+dx, g.tipL[1]+dy)
+	p.QuadTo(g.tip[0]+dx, g.tip[1]+dy, g.tipR[0]+dx, g.tipR[1]+dy)
+	p.LineTo(g.wingROut[0]+dx, g.wingROut[1]+dy)
+	p.QuadTo(g.wingR[0]+dx, g.wingR[1]+dy, g.wingRIn[0]+dx, g.wingRIn[1]+dy)
+	p.LineTo(g.neckR[0]+dx, g.neckR[1]+dy)
+	p.LineTo(g.tailR[0]+dx, g.tailR[1]+dy)
+	p.QuadTo(g.tailRCtrl[0]+dx, g.tailRCtrl[1]+dy, g.tailApex[0]+dx, g.tailApex[1]+dy)
+	p.QuadTo(g.tailLCtrl[0]+dx, g.tailLCtrl[1]+dy, g.tailL[0]+dx, g.tailL[1]+dy)
 	p.Close()
 	return p
 }

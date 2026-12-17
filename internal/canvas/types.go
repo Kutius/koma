@@ -172,7 +172,7 @@ func (a Annotation) Bounds() (minX, minY, maxX, maxY float32) {
 			maxW = max(maxW, estimateTextWidth(line, fs))
 		}
 		_, padX, padY, _, pillW, pillH := computeTextPillMetrics(fs, maxW, len(lines))
-		px, py := a.Start.X-padX*0.65, a.Start.Y-padY
+		px, py := a.Start.X-padX, a.Start.Y-padY
 		return px, py, px + pillW, py + pillH
 	case ToolMeasure:
 		return float32(a.MeasLeft), float32(a.MeasTop), float32(a.MeasRight), float32(a.MeasBottom)
@@ -222,11 +222,12 @@ func EffectiveCornerRadius(a Annotation, w, h float32) float32 {
 		if !a.Rounded {
 			return 0
 		}
-		rad := a.CornerRadius
-		if rad <= 0 {
-			rad = 8
+		if a.CornerRadius > 0 {
+			return min(a.CornerRadius, maxR)
 		}
-		return min(rad, maxR)
+		// Modern micro-rounded default (5 px), smoothly tapering on small boxes so tiny
+		// callout rectangles never collapse into pills or circles.
+		return min(float32(5), min(w, h)*0.26)
 	case ToolSpotlight:
 		rad := a.CornerRadius
 		if rad <= 0 {
@@ -238,16 +239,17 @@ func EffectiveCornerRadius(a Annotation, w, h float32) float32 {
 	}
 }
 
-// computeTextPillMetrics returns unified layout metrics in image-pixel space
+// computeTextPillMetrics returns unified symmetric layout metrics in image-pixel space
 // for ToolText bounds, live painter rendering, and SVG/PNG export.
 func computeTextPillMetrics(fs, maxLineW float32, lineCount int) (lineH, padX, padY, rad, pillW, pillH float32) {
 	lineCount = max(1, lineCount)
-	lineH = fs * 1.36
-	padX = max(float32(8), fs*0.42)
-	padY = max(float32(5), fs*0.24)
-	rad = min(float32(10), max(float32(6), fs*0.30))
-	pillW = maxLineW + padX*2.1
-	pillH = float32(lineCount)*lineH + padY*2
+	lineH = fs * 1.32
+	padX = max(float32(10), fs*0.48)
+	padY = max(float32(5.5), fs*0.28)
+	rad = min(float32(10), max(float32(6), fs*0.34))
+	pillW = maxLineW + padX*2
+	contentH := float32(lineCount-1)*lineH + fs*1.18
+	pillH = contentH + padY*2
 	return lineH, padX, padY, rad, pillW, pillH
 }
 
@@ -368,30 +370,39 @@ func ContrastInk(bg ui.Color) ui.Color {
 
 func TextHaloColor(fg ui.Color) ui.Color {
 	if IsLightColor(fg) {
-		return ui.RGBA(15, 23, 42, 0.86)
+		return ui.RGBA(14, 18, 28, 0.88)
 	}
-	return ui.RGBA(255, 255, 255, 0.88)
+	return ui.RGBA(255, 255, 255, 0.94)
 }
 
 func PillBorderColor(bg ui.Color) ui.Color {
 	lum := RelativeLuminance(bg)
 	switch {
 	case lum > 0.72:
-		return ui.RGBA(15, 23, 42, 0.24)
+		return ui.RGBA(15, 23, 42, 0.18)
 	case lum < 0.08:
-		return ui.RGBA(255, 255, 255, 0.26)
+		return ui.RGBA(255, 255, 255, 0.22)
 	case lum > 0.34:
-		return ui.RGBA(15, 23, 42, 0.14)
+		return ui.RGBA(15, 23, 42, 0.12)
 	default:
-		return ui.RGBA(255, 255, 255, 0.20)
+		return ui.RGBA(255, 255, 255, 0.18)
 	}
 }
 
 func InlineEditorBackdrop(fg ui.Color) ui.Color {
 	if IsLightColor(fg) {
-		return ui.RGBA(15, 23, 42, 0.82)
+		return ui.RGBA(18, 20, 26, 0.88)
 	}
-	return ui.RGBA(255, 255, 255, 0.90)
+	return ui.RGBA(252, 252, 254, 0.94)
+}
+
+// HighlighterAlpha tunes translucent marker opacity by luminance so underlying
+// text stays effortlessly legible while bright inks remain vivid.
+func HighlighterAlpha(c ui.Color) float32 {
+	if IsLightColor(c) {
+		return 0.34
+	}
+	return 0.26
 }
 
 func loupeAccentColor(c ui.Color) ui.Color {
@@ -403,22 +414,23 @@ func loupeAccentColor(c ui.Color) ui.Color {
 
 func counterRingColor(c ui.Color) ui.Color {
 	if RelativeLuminance(c) > 0.72 {
-		return ui.RGBA(15, 23, 42, 0.34)
+		return ui.RGBA(15, 23, 42, 0.28)
 	}
 	return ui.Hex("#FFFFFF")
 }
 
-// DefaultPalette provides Apple HIG system colors tuned for crisp annotation legibility.
+// DefaultPalette provides a curated, optically balanced modern editorial palette
+// (Apple/Linear/CleanShot inspired) tuned for crisp legibility on both light and dark UIs.
 var DefaultPalette = []PaletteSwatch{
-	{Name: "绯红", Color: ui.Hex("#FF3B30")},
-	{Name: "琥珀", Color: ui.Hex("#FF9500")},
-	{Name: "明黄", Color: ui.Hex("#FFCC00")},
-	{Name: "翡翠", Color: ui.Hex("#34C759")},
-	{Name: "晴空", Color: ui.Hex("#007AFF")},
-	{Name: "鸢尾", Color: ui.Hex("#AF52DE")},
-	{Name: "玫瑰", Color: ui.Hex("#FF2D55")},
+	{Name: "绯红", Color: ui.Hex("#DA353B")},
+	{Name: "琥珀", Color: ui.Hex("#F59B23")},
+	{Name: "明黄", Color: ui.Hex("#F2C94C")},
+	{Name: "翡翠", Color: ui.Hex("#2CC278")},
+	{Name: "晴空", Color: ui.Hex("#286CF0")},
+	{Name: "鸢尾", Color: ui.Hex("#7B5AF0")},
+	{Name: "玫瑰", Color: ui.Hex("#D6356C")},
 	{Name: "纯白", Color: ui.Hex("#FFFFFF")},
-	{Name: "石墨", Color: ui.Hex("#1C1C1E")},
+	{Name: "石墨", Color: ui.Hex("#1E2028")},
 }
 
 // Snapshot stores an undoable state of the document.

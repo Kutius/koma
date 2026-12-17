@@ -245,6 +245,7 @@ func (e *EditorState) resetDocumentState(clearAnnotations bool) {
 	if clearAnnotations {
 		e.annotations = nil
 		e.nextCounter = 1
+		e.magneticSnap = true
 	}
 }
 

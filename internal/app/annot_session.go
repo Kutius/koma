@@ -12,7 +12,6 @@ import (
 	"koma/internal/cutout"
 	"koma/internal/glasswork"
 	"koma/internal/icons"
-	"koma/internal/smartsnap"
 	"koma/internal/winapi"
 )
 
@@ -50,20 +49,7 @@ type annotSession struct {
 	cutoutCurX     float32
 	cutoutCurY     float32
 
-	magneticSnap      bool
-	snapHoverTarget   smartsnap.Target
-	snapHoverPxX      int
-	snapHoverPxY      int
-	snapHoverAlt      bool
-	snapHoverTool     canvas.Tool
-	snapHoverCached   bool
-	snapHoverOffset   image.Point
-	arrowSnapTarget   smartsnap.Target
-	pendingClickSnap  smartsnap.Target
-	draftStartDipX    float32
-	draftStartDipY    float32
-	draftMovedDip     bool
-	draftSuppressSnap bool
+	snapSession
 
 	drawing  bool
 	draftAnn canvas.Annotation
@@ -112,7 +98,7 @@ func newAnnotSession(maxBlock int, onPushUndo, onMarkDirty func()) annotSession 
 		counterSize:     14,
 		blockSize:       14,
 		loupeZoom:       2.0,
-		magneticSnap:    true,
+		snapSession:     snapSession{magneticSnap: true},
 		nextCounter:     1,
 		selectedIdx:     -1,
 		textEditIdx:     -1,
@@ -217,7 +203,6 @@ func (s *annotSession) syncPropsFromAnnotation(ann canvas.Annotation) {
 			s.strokeWidth = ann.StrokeWidth / s.pxScale()
 		}
 		s.filled = ann.Filled
-		s.rounded = ann.Rounded
 	case canvas.ToolLoupe:
 		s.loupeZoom = canvas.ClampLoupeZoom(ann.LoupeZoom)
 		s.loupeRect = ann.LoupeRect
@@ -693,310 +678,6 @@ func (s *annotSession) placeMeasureAt(img *image.RGBA, px, py int, offset image.
 	}
 }
 
-type snapDetectInput struct {
-	img      *image.RGBA
-	region   image.Rectangle
-	offset   image.Point
-	px, py   float32
-	tool     canvas.Tool
-	mods     ui.Modifiers
-	ocrWords []winapi.OCRWord
-	ocrLines []winapi.OCRWord
-	uiaRects []image.Rectangle
-	suppress bool
-}
-
-func toolSupportsSnapHover(t canvas.Tool) bool {
-	switch t {
-	case canvas.ToolRect, canvas.ToolSpotlight, canvas.ToolHighlighter, canvas.ToolPixelate:
-		return true
-	default:
-		return false
-	}
-}
-
-func offsetSnapTarget(t smartsnap.Target, off image.Point) smartsnap.Target {
-	if !t.Valid || off == (image.Point{}) {
-		return t
-	}
-	t.TightRect = t.TightRect.Add(off)
-	t.Rect = t.Rect.Add(off)
-	return t
-}
-
-func shiftOCRWords(words []winapi.OCRWord, delta image.Point) []winapi.OCRWord {
-	if len(words) == 0 || delta == (image.Point{}) {
-		return words
-	}
-	out := make([]winapi.OCRWord, len(words))
-	for i, w := range words {
-		out[i] = winapi.OCRWord{Text: w.Text, Rect: w.Rect.Add(delta)}
-	}
-	return out
-}
-
-func shiftRects(rects []image.Rectangle, delta image.Point) []image.Rectangle {
-	if len(rects) == 0 || delta == (image.Point{}) {
-		return rects
-	}
-	out := make([]image.Rectangle, len(rects))
-	for i, r := range rects {
-		out[i] = r.Add(delta)
-	}
-	return out
-}
-
-func (s *annotSession) invalidateSnapHover() {
-	s.snapHoverTarget = smartsnap.Target{}
-	s.snapHoverCached = false
-	s.arrowSnapTarget = smartsnap.Target{}
-}
-
-func (s *annotSession) buildSnapDetectOpts(in snapDetectInput) smartsnap.DetectOptions {
-	negOff := image.Pt(-in.offset.X, -in.offset.Y)
-	return smartsnap.DetectOptions{
-		Region:       in.region,
-		ExpandParent: in.mods&ui.Alt != 0,
-		OCRWords:     shiftOCRWords(in.ocrWords, negOff),
-		OCRLines:     shiftOCRWords(in.ocrLines, negOff),
-		UIARects:     shiftRects(in.uiaRects, negOff),
-		Scale:        s.pxScale(),
-	}
-}
-
-func (s *annotSession) updateSnapHover(in snapDetectInput) smartsnap.Target {
-	alt := in.mods&ui.Alt != 0
-	if in.suppress || !s.magneticSnap || hasPrimaryMod(in.mods) || !toolSupportsSnapHover(in.tool) || in.img == nil {
-		s.snapHoverTarget = smartsnap.Target{}
-		s.snapHoverCached = false
-		return smartsnap.Target{}
-	}
-	region := in.region
-	if region.Empty() {
-		region = in.img.Bounds()
-	} else {
-		region = region.Intersect(in.img.Bounds())
-	}
-	if region.Empty() {
-		s.snapHoverTarget = smartsnap.Target{}
-		s.snapHoverCached = false
-		return smartsnap.Target{}
-	}
-	lx := int(math.Round(float64(in.px))) - in.offset.X
-	ly := int(math.Round(float64(in.py))) - in.offset.Y
-	if !image.Pt(lx, ly).In(region) {
-		s.snapHoverTarget = smartsnap.Target{}
-		s.snapHoverCached = false
-		return smartsnap.Target{}
-	}
-	if s.snapHoverCached &&
-		s.snapHoverTool == in.tool &&
-		s.snapHoverAlt == alt &&
-		s.snapHoverOffset == in.offset &&
-		lx-s.snapHoverPxX > -2 && lx-s.snapHoverPxX < 2 &&
-		ly-s.snapHoverPxY > -2 && ly-s.snapHoverPxY < 2 {
-		return s.snapHoverTarget
-	}
-
-	opts := s.buildSnapDetectOpts(in)
-	opts.Region = region
-	t := smartsnap.Detect(in.img, lx, ly, opts)
-	if t.Valid {
-		switch in.tool {
-		case canvas.ToolHighlighter:
-			if !alt && t.Kind != smartsnap.TargetTextPhrase && t.Kind != smartsnap.TargetTextLine {
-				t = smartsnap.Target{}
-			}
-		case canvas.ToolPixelate:
-			if t.Kind != smartsnap.TargetTextPhrase && t.Kind != smartsnap.TargetTextLine && t.Kind != smartsnap.TargetControl {
-				t = smartsnap.Target{}
-			}
-		}
-	}
-	t = offsetSnapTarget(t, in.offset)
-	s.snapHoverTarget = t
-	s.snapHoverPxX = lx
-	s.snapHoverPxY = ly
-	s.snapHoverAlt = alt
-	s.snapHoverTool = in.tool
-	s.snapHoverOffset = in.offset
-	s.snapHoverCached = true
-	return t
-}
-
-func (s *annotSession) beginDraftWithSnap(tool canvas.Tool, x, y, dipX, dipY float32, mods ui.Modifiers, clearSelection bool, snapIn snapDetectInput) {
-	s.draftStartDipX = dipX
-	s.draftStartDipY = dipY
-	s.draftMovedDip = false
-	s.draftSuppressSnap = hasPrimaryMod(mods)
-	s.arrowSnapTarget = smartsnap.Target{}
-	s.pendingClickSnap = smartsnap.Target{}
-	if s.magneticSnap && !s.draftSuppressSnap && toolSupportsSnapHover(tool) && snapIn.img != nil {
-		snapIn.tool = tool
-		snapIn.mods = mods
-		snapIn.px = x
-		snapIn.py = y
-		s.pendingClickSnap = s.updateSnapHover(snapIn)
-	}
-	s.beginDraft(tool, x, y, clearSelection)
-}
-
-func (s *annotSession) updateDraftWithSnap(x, y, dipX, dipY float32, shift bool, mods ui.Modifiers, snapIn snapDetectInput) {
-	if !s.drawing {
-		return
-	}
-	if !s.draftMovedDip && float32(math.Hypot(float64(dipX-s.draftStartDipX), float64(dipY-s.draftStartDipY))) >= 4.0 {
-		s.draftMovedDip = true
-		s.pendingClickSnap = smartsnap.Target{}
-	}
-	if s.draftAnn.Kind == canvas.ToolArrow && s.magneticSnap && !shift && !hasPrimaryMod(mods) && snapIn.img != nil {
-		opts := s.buildSnapDetectOpts(snapIn)
-		opts.ExpandParent = false
-		sx := s.draftAnn.Start.X - float32(snapIn.offset.X)
-		sy := s.draftAnn.Start.Y - float32(snapIn.offset.Y)
-		ex := x - float32(snapIn.offset.X)
-		ey := y - float32(snapIn.offset.Y)
-		if ax, ay, target, snapped := smartsnap.AnchorArrowTip(snapIn.img, sx, sy, ex, ey, opts); snapped {
-			x = ax + float32(snapIn.offset.X)
-			y = ay + float32(snapIn.offset.Y)
-			s.arrowSnapTarget = offsetSnapTarget(target, snapIn.offset)
-		} else {
-			s.arrowSnapTarget = smartsnap.Target{}
-		}
-	} else {
-		s.arrowSnapTarget = smartsnap.Target{}
-	}
-	s.updateDraft(x, y, shift)
-}
-
-func (s *annotSession) makeSnappedAnnotation(kind canvas.Tool, target smartsnap.Target) (canvas.Annotation, bool) {
-	if !target.Valid {
-		return canvas.Annotation{}, false
-	}
-	pxSc := s.pxScale()
-	r := target.Rect
-	if r.Dx() < 2 || r.Dy() < 2 {
-		return canvas.Annotation{}, false
-	}
-	switch kind {
-	case canvas.ToolRect:
-		s.nextAnnID++
-		return canvas.Annotation{
-			ID:           s.nextAnnID,
-			Kind:         canvas.ToolRect,
-			Start:        canvas.PointF{X: float32(r.Min.X), Y: float32(r.Min.Y)},
-			End:          canvas.PointF{X: float32(r.Max.X), Y: float32(r.Max.Y)},
-			Color:        s.activeColor(),
-			StrokeWidth:  s.strokeWidth * pxSc,
-			Filled:       s.filled,
-			Rounded:      target.CornerRadius >= 2*pxSc,
-			CornerRadius: target.CornerRadius,
-		}, true
-	case canvas.ToolSpotlight:
-		s.nextAnnID++
-		return canvas.Annotation{
-			ID:           s.nextAnnID,
-			Kind:         canvas.ToolSpotlight,
-			Start:        canvas.PointF{X: float32(r.Min.X), Y: float32(r.Min.Y)},
-			End:          canvas.PointF{X: float32(r.Max.X), Y: float32(r.Max.Y)},
-			CornerRadius: max(6*pxSc, target.CornerRadius),
-		}, true
-	case canvas.ToolHighlighter:
-		tr := target.TightRect
-		if tr.Dx() < 2 || tr.Dy() < 2 {
-			tr = r
-		}
-		midY := float32(tr.Min.Y+tr.Max.Y) * 0.5
-		p0 := canvas.PointF{X: float32(tr.Min.X) - 2*pxSc, Y: midY}
-		p1 := canvas.PointF{X: float32(tr.Max.X) + 2*pxSc, Y: midY}
-		bandH := max(float32(14)*pxSc, float32(tr.Dy())+4*pxSc)
-		s.nextAnnID++
-		return canvas.Annotation{
-			ID:          s.nextAnnID,
-			Kind:        canvas.ToolHighlighter,
-			Start:       p0,
-			End:         p1,
-			Points:      []canvas.PointF{p0, p1},
-			Color:       s.activeColor(),
-			StrokeWidth: bandH / 4.5,
-		}, true
-	default:
-		return canvas.Annotation{}, false
-	}
-}
-
-func (s *annotSession) finishDraftOrClickWithSnap(canceled, altLine bool, mods ui.Modifiers, clipBounds image.Rectangle, words, lines []winapi.OCRWord, selectNew bool) {
-	snapTarget := s.pendingClickSnap
-	movedDip := s.draftMovedDip
-	suppressSnap := s.draftSuppressSnap || hasPrimaryMod(mods)
-	s.pendingClickSnap = smartsnap.Target{}
-	s.arrowSnapTarget = smartsnap.Target{}
-	s.draftMovedDip = false
-	s.draftSuppressSnap = false
-
-	if canceled {
-		s.drawing = false
-		return
-	}
-
-	kind := s.draftAnn.Kind
-	if !movedDip && s.magneticSnap && !suppressSnap && snapTarget.Valid && toolSupportsSnapHover(kind) {
-		if kind == canvas.ToolPixelate {
-			s.drawing = false
-			sx, sy := s.draftAnn.Start.X, s.draftAnn.Start.Y
-			if hit := hitRedactionAnnotation(s.annotations, sx, sy); hit >= 0 {
-				s.deleteAnnotationAt(hit)
-				return
-			}
-			if word, ok, _ := findRedactWordAt(words, lines, altLine, sx, sy); ok {
-				s.nextAnnID++
-				if ann, valid := makeWordRedactionAnnotation(word, clipBounds, kind, s.mosaicStyle, int(math.Round(s.blockSize)), s.nextAnnID); valid {
-					s.pushUndo()
-					s.annotations = append(s.annotations, ann)
-					if selectNew {
-						s.selectedIdx = len(s.annotations) - 1
-					}
-					s.markDirty()
-				}
-				return
-			}
-			padX, padY := 2, 2
-			if snapTarget.Kind == smartsnap.TargetTextPhrase || snapTarget.Kind == smartsnap.TargetTextLine {
-				h := max(1, snapTarget.TightRect.Dy())
-				padX, padY = max(3, h/6), max(2, h/8)
-			}
-			s.nextAnnID++
-			bs := max(6, int(math.Round(s.blockSize*float64(s.pxScale()))))
-			if ann, valid := makeRedactAnnotation(snapTarget.TightRect, clipBounds, padX, padY, kind, s.mosaicStyle, bs, s.nextAnnID); valid {
-				s.pushUndo()
-				s.annotations = append(s.annotations, ann)
-				if selectNew {
-					s.selectedIdx = len(s.annotations) - 1
-				}
-				s.markDirty()
-			}
-			return
-		}
-		if ann, ok := s.makeSnappedAnnotation(kind, snapTarget); ok {
-			s.drawing = false
-			s.pushUndo()
-			s.annotations = append(s.annotations, ann)
-			if selectNew {
-				s.selectedIdx = len(s.annotations) - 1
-				if ann.Kind == canvas.ToolRect {
-					s.rounded = ann.Rounded
-				}
-			}
-			if isRasterTool(kind) {
-				s.markDirty()
-			}
-			return
-		}
-	}
-
-	s.finishDraftOrClickRedact(canceled, altLine, clipBounds, words, lines, selectNew)
-}
-
 func (s *annotSession) beginDraft(tool canvas.Tool, x, y float32, clearSelection bool) {
 	s.drawing = true
 	if clearSelection {
@@ -1058,6 +739,12 @@ func (s *annotSession) finishDraftOrClickRedact(canceled, altLine bool, clipBoun
 		if isRasterTool(s.draftAnn.Kind) {
 			s.markDirty()
 		}
+		if s.draftAnn.Kind == canvas.ToolRect || s.draftAnn.Kind == canvas.ToolSpotlight {
+			// User manually dragged a box — yield magnetic snap for the rest of this session
+			// so custom manual boxing stays completely quiet and uninterrupted.
+			s.magneticSnap = false
+			s.invalidateSnapHover()
+		}
 		return
 	}
 	if !isRedact {
@@ -1103,21 +790,10 @@ func (s *annotSession) drawAnnotationsAndRedactHints(
 			drawMagneticPreview(pt, s.pendingClickSnap, s.draftAnn.Kind, ox, oy, scaleX, scaleY, s.activeColor(), s.pxScale())
 		} else {
 			canvas.DrawAnnotationLive(pt, s.draftAnn, ox, oy, scale, false, true)
-			if s.draftAnn.Kind == canvas.ToolArrow && s.arrowSnapTarget.Valid {
-				tr := s.arrowSnapTarget.TightRect
-				ar := ui.Rect{
-					X: ox + float32(tr.Min.X)*scaleX,
-					Y: oy + float32(tr.Min.Y)*scaleY,
-					W: float32(tr.Dx()) * scaleX,
-					H: float32(tr.Dy()) * scaleY,
-				}
-				rad := min(s.arrowSnapTarget.CornerRadius*scale, min(ar.W, ar.H)*0.5)
-				pt.Stroke(ar, s.activeColor().Alpha(0.75), rad, 1.0)
-			}
 		}
 	}
-	if !liveOCRActive && !s.drawing && !s.movingAnn && !s.isResizingAnn() && hoverValid {
-		if activeTool == canvas.ToolPixelate {
+	if !liveOCRActive && !s.drawing && !s.movingAnn && !s.isResizingAnn() {
+		if hoverValid && activeTool == canvas.ToolPixelate {
 			if hoverRemoveIdx >= 0 && hoverRemoveIdx < len(s.annotations) {
 				minX, minY, maxX, maxY := s.annotations[hoverRemoveIdx].Bounds()
 				drawRedactionRemoveHint(pt, ui.Rect{
@@ -1131,82 +807,18 @@ func (s *annotSession) drawAnnotationsAndRedactHints(
 					W: float32(hoverWord.Rect.Dx()+6) * scaleX,
 					H: float32(hoverWord.Rect.Dy()+4) * scaleY,
 				}, hoverWordIsLine)
-			} else if s.magneticSnap && s.snapHoverTarget.Valid && s.snapHoverTool == canvas.ToolPixelate {
-				drawMagneticPreview(pt, s.snapHoverTarget, canvas.ToolPixelate, ox, oy, scaleX, scaleY, s.activeColor(), s.pxScale())
 			}
-		} else if s.magneticSnap && toolSupportsSnapHover(activeTool) && s.snapHoverTarget.Valid && s.snapHoverTool == activeTool {
-			drawMagneticPreview(pt, s.snapHoverTarget, activeTool, ox, oy, scaleX, scaleY, s.activeColor(), s.pxScale())
+		} else if s.magneticSnap && toolSupportsSnapHover(activeTool) {
+			if s.snapVis.active && s.snapVis.tool == activeTool && s.snapVis.alpha.val > 0.015 {
+				drawMagneticPreviewBox(
+					pt,
+					s.snapVis.x.val, s.snapVis.y.val, s.snapVis.w.val, s.snapVis.h.val, s.snapVis.rad.val,
+					s.snapVis.alpha.val, activeTool, ox, oy, scaleX, scaleY, s.activeColor(),
+				)
+			} else if hoverValid && s.snapHoverTarget.Valid && s.snapHoverTool == activeTool {
+				drawMagneticPreview(pt, s.snapHoverTarget, activeTool, ox, oy, scaleX, scaleY, s.activeColor(), s.pxScale())
+			}
 		}
-	}
-}
-
-func drawMagneticPreview(pt *ui.Painter, target smartsnap.Target, tool canvas.Tool, ox, oy, scaleX, scaleY float32, activeColor ui.Color, pxScale float32) {
-	if !target.Valid {
-		return
-	}
-	viewScale := (scaleX + scaleY) * 0.5
-	switch tool {
-	case canvas.ToolRect:
-		r := ui.Rect{
-			X: ox + float32(target.Rect.Min.X)*scaleX,
-			Y: oy + float32(target.Rect.Min.Y)*scaleY,
-			W: float32(target.Rect.Dx()) * scaleX,
-			H: float32(target.Rect.Dy()) * scaleY,
-		}
-		rad := min(target.CornerRadius*viewScale, min(r.W, r.H)*0.5)
-		pt.Fill(r, activeColor.Alpha(0.08), rad)
-		pt.StrokeDashed(r, activeColor.Alpha(0.85), rad, 1.25)
-		arm := min(float32(6), min(r.W, r.H)*0.35)
-		if arm >= 2 {
-			drawCornerBrackets(pt, r.X, r.Y, r.X+r.W, r.Y+r.H, arm, min(rad, arm), 1.75, activeColor)
-		}
-	case canvas.ToolSpotlight:
-		r := ui.Rect{
-			X: ox + float32(target.Rect.Min.X)*scaleX,
-			Y: oy + float32(target.Rect.Min.Y)*scaleY,
-			W: float32(target.Rect.Dx()) * scaleX,
-			H: float32(target.Rect.Dy()) * scaleY,
-		}
-		radPx := max(6*pxScale, target.CornerRadius)
-		rad := min(radPx*viewScale, min(r.W, r.H)*0.5)
-		pt.Fill(r, ui.RGBA(255, 255, 255, 0.08), rad)
-		pt.StrokeDashed(r, ui.RGBA(255, 255, 255, 0.65), rad, 1.25)
-		arm := min(float32(6), min(r.W, r.H)*0.35)
-		if arm >= 2 {
-			drawCornerBrackets(pt, r.X, r.Y, r.X+r.W, r.Y+r.H, arm, min(rad, arm), 1.6, activeColor.Alpha(0.9))
-		}
-	case canvas.ToolHighlighter:
-		tr := target.TightRect
-		if tr.Dx() < 2 || tr.Dy() < 2 {
-			tr = target.Rect
-		}
-		padX := 2 * pxScale
-		padY := 2 * pxScale
-		bandH := max(float32(14)*pxScale, float32(tr.Dy())+2*padY) * scaleY
-		midY := oy + float32(tr.Min.Y+tr.Max.Y)*0.5*scaleY
-		r := ui.Rect{
-			X: ox + (float32(tr.Min.X)-padX)*scaleX,
-			Y: midY - bandH*0.5,
-			W: (float32(tr.Dx()) + 2*padX) * scaleX,
-			H: bandH,
-		}
-		pt.Fill(r, activeColor.Alpha(0.24), min(r.H*0.35, 6))
-	case canvas.ToolPixelate:
-		tr := target.TightRect
-		if tr.Dx() < 2 || tr.Dy() < 2 {
-			tr = target.Rect
-		}
-		padX, padY := float32(0), float32(0)
-		isLine := target.Kind == smartsnap.TargetTextLine
-		if target.Kind == smartsnap.TargetTextPhrase || isLine {
-			padX, padY = 3, 2
-		}
-		drawWordRedactHint(pt, ui.Rect{
-			X: ox + (float32(tr.Min.X)-padX)*scaleX,
-			Y: oy + (float32(tr.Min.Y)-padY)*scaleY,
-			W: (float32(tr.Dx()) + padX*2) * scaleX,
-			H: (float32(tr.Dy()) + padY*2) * scaleY,
-		}, isLine)
 	}
 }
 
@@ -1220,69 +832,149 @@ type inlineTextEditorConfig struct {
 	clampDrag  func(orig canvas.PointF, dxDip, dyDip float32) canvas.PointF
 }
 
+func estimateInlineTextWidthDip(val string, fs float32) float32 {
+	if val == "" {
+		return 0
+	}
+	var maxW float32
+	for _, line := range strings.Split(strings.ReplaceAll(val, "\r\n", "\n"), "\n") {
+		var units float32
+		for _, r := range line {
+			if r > 0x2E7F {
+				units += 1.06
+			} else if r >= 'A' && r <= 'Z' {
+				units += 0.68
+			} else {
+				units += 0.56
+			}
+		}
+		maxW = max(maxW, units*fs)
+	}
+	return maxW
+}
+
 func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTextEditorConfig) {
 	const gripW float32 = 16
 	accentCol := s.activeColor()
-	txtCol := accentCol
-	bgCol := canvas.InlineEditorBackdrop(accentCol)
+	isLightInk := canvas.IsLightColor(accentCol)
+	hasText := strings.TrimSpace(s.textEditVal) != ""
+
+	// Adaptive WYSIWYG sizing: compact Apple capsule for short labels, smoothly widening as you type.
+	minInputW := clamp32(cfg.fontSize*5.4, 116, 200)
+	maxInputW := max(minInputW, min(max(cfg.boxW, 420), cfg.maxWrapW-58))
+	estW := estimateInlineTextWidthDip(s.textEditVal, cfg.fontSize) + 16
+	inputW := clamp32(estW, minInputW, maxInputW)
+
+	var (
+		txtCol    ui.Color
+		caretCol  ui.Color
+		sepCol    ui.Color
+		radius    float32
+		weight    int
+		glassKind = glasswork.KindLight
+	)
 	if s.filled {
-		bgCol = accentCol.Alpha(0.95)
 		txtCol = canvas.ContrastInk(accentCol)
+		caretCol = txtCol
+		sepCol = txtCol.Alpha(0.18)
+		radius = min(float32(10), max(float32(7), cfg.fontSize*0.36))
+		weight = 600
+	} else {
+		txtCol = accentCol
+		if isLightInk {
+			glassKind = glasswork.KindDark
+			sepCol = ui.RGBA(255, 255, 255, 0.14)
+		} else {
+			sepCol = ui.RGBA(15, 23, 42, 0.11)
+		}
+		caretCol = glassKind.Inks().Accent
+		radius = clamp32(cfg.fontSize*0.48, 10, 14)
+		weight = 700
 	}
 
 	wrap := ui.Row(c.Key(cfg.keyPrefix+"-wrap")).
 		Absolute().Left(cfg.left).Top(cfg.top).MinWidth(164).MaxWidth(cfg.maxWrapW).
-		Padding(2, 6, 2, 4).Gap(2).
-		Radius(8).Background(bgCol).Border(1.5, cfg.accent).
-		AlignItems(ui.Start).
-		Cursor(ui.CursorMove)
+		Padding(4, 8, 4, 4).Gap(3).
+		Radius(radius).
+		AlignItems(ui.Center).
+		Transition(glasswork.ToolbarAppearTransition(4))
 
-	wrap.HandleInput(func(ev ui.InputEvent) bool {
-		switch ev.Kind {
-		case ui.InputPointerDown:
-			if ev.Button != 0 {
-				return false
-			}
-			s.textEditDragging = true
-			s.textEditDragStartX, s.textEditDragStartY = cfg.left+ev.X, cfg.top+ev.Y
-			s.textEditDragOrig = s.textEditPt
-			return true
-		case ui.InputPointerMove:
-			if !s.textEditDragging {
-				return false
-			}
-			s.textEditPt = cfg.clampDrag(s.textEditDragOrig, cfg.left+ev.X-s.textEditDragStartX, cfg.top+ev.Y-s.textEditDragStartY)
-			return true
-		case ui.InputPointerUp:
-			if s.textEditDragging {
-				s.textEditDragging = false
-				s.textEditNeedFocus = true
-				return true
-			}
+	if s.filled {
+		ringTint := accentCol.Alpha(0.34)
+		if canvas.RelativeLuminance(accentCol) < 0.08 {
+			ringTint = ui.RGBA(255, 255, 255, 0.24)
 		}
-		return false
-	})
+		wrap.Background(accentCol).
+			Border(1, canvas.PillBorderColor(accentCol)).
+			Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.28)).
+			Shadow(0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.16)).
+			Shadow(0, 0, 0, 2.5, ringTint)
+		if !isLightInk {
+			wrap.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.24))
+		}
+	} else {
+		focusBorder := glassKind.Inks().Accent.Alpha(0.55)
+		focusGlow := glassKind.Inks().Accent.Alpha(0.20)
+		wrap.Material(glasswork.Composer(glassKind)).
+			Border(1, focusBorder).
+			Shadow(0, 0, 0, 2.5, focusGlow)
+	}
+	// Absorb stray clicks on composer padding so clicks never leak to the canvas surface underneath.
+	wrap.Clicked()
 
 	wrap.Children(func() {
-		dotCol := txtCol.Alpha(0.55)
-		gripTop := max(float32(0), (cfg.fontSize*1.25-24)*0.5)
-		ui.Box(c.Key(cfg.keyPrefix+"-grip")).Size(gripW, 24).Margin(gripTop, 0, 0, 0).Shrink(0).PassThrough().Draw(func(pt *ui.Painter, r ui.Rect) {
+		grip := ui.Box(c.Key(cfg.keyPrefix+"-grip")).
+			Size(gripW+4, max(float32(24), cfg.minH)).
+			Shrink(0).
+			Cursor(ui.CursorMove)
+		gripAlpha := float32(0.36)
+		if grip.Hovered() || s.textEditDragging {
+			gripAlpha = 0.72
+		}
+		dotCol := txtCol.Alpha(gripAlpha)
+		if !s.filled {
+			dotCol = glassKind.Inks().Secondary.Alpha(gripAlpha + 0.10)
+		}
+		grip.HandleInput(func(ev ui.InputEvent) bool {
+			switch ev.Kind {
+			case ui.InputPointerDown:
+				if ev.Button != 0 {
+					return false
+				}
+				s.textEditDragging = true
+				s.textEditDragStartX, s.textEditDragStartY = cfg.left+ev.X, cfg.top+ev.Y
+				s.textEditDragOrig = s.textEditPt
+				return true
+			case ui.InputPointerMove:
+				if !s.textEditDragging {
+					return false
+				}
+				s.textEditPt = cfg.clampDrag(s.textEditDragOrig, cfg.left+ev.X-s.textEditDragStartX, cfg.top+ev.Y-s.textEditDragStartY)
+				return true
+			case ui.InputPointerUp:
+				if s.textEditDragging {
+					s.textEditDragging = false
+					s.textEditNeedFocus = true
+					return true
+				}
+			}
+			return false
+		})
+		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
 			drawInlineTextGrip(pt, r, dotCol)
 		})
+		ui.Box(c.Key(cfg.keyPrefix+"-sep")).Size(1, 14).Background(sepCol).Shrink(0).PassThrough()
 
-		placeholder := "输入文字… (Enter 确认，Shift+Enter 换行)"
-		if isMacOS {
-			placeholder = "输入文字… (↩ 确认，⇧↩ 换行)"
-		}
 		ta := ui.TextArea(c.Key(cfg.keyPrefix), &s.textEditVal).
 			Bind(&s.textEditHandle).
-			Width(cfg.boxW).MinHeight(cfg.minH).
-			Padding(2, 6, 2, 4).
-			FontSize(cfg.fontSize).FontWeight(700).TextColor(txtCol).
+			Width(inputW).Lines(1, 8).MinHeight(cfg.minH).
+			Padding(2, 4, 2, 4).
+			FontSize(cfg.fontSize).FontWeight(weight).TextColor(txtCol).
+			CaretColor(caretCol).
 			Background(ui.Transparent).Border(0, ui.Transparent).
 			Cursor(ui.CursorText).
-			Placeholder(placeholder).
-			PlaceholderColor(txtCol.Alpha(0.55))
+			Placeholder("输入文字…").
+			PlaceholderColor(txtCol.Alpha(0.42))
 		if s.fontFamily != "" {
 			ta.Font(s.fontFamily)
 		}
@@ -1307,6 +999,41 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 			}
 			return false
 		})
+
+		if hasText {
+			confirmBtn := ui.Box(c.Key(cfg.keyPrefix+"-confirm")).
+				Size(24, 24).Radius(12).Center().Shrink(0).
+				Role(ui.RoleButton).Label("确认文字").
+				Cursor(ui.CursorPointer).
+				Tooltip("确认 (Enter · Shift+Enter 换行)")
+			var btnBg, btnFg ui.Color
+			if s.filled {
+				btnBg = txtCol.Alpha(0.16)
+				if confirmBtn.Hovered() {
+					btnBg = txtCol.Alpha(0.26)
+				}
+				btnFg = txtCol
+			} else {
+				inks := glassKind.Inks()
+				btnBg = inks.AccentFill
+				if confirmBtn.Hovered() {
+					btnBg = inks.CTABg
+					btnFg = inks.CTAFg
+				} else {
+					btnFg = inks.Accent
+				}
+			}
+			confirmBtn.Background(btnBg).
+				Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+			glasswork.ApplyLiquidButton(confirmBtn, glasswork.CompactButtonOpts())
+			confirmBtn.Children(func() {
+				ui.Icon(c, icons.CheckMark.For(confirmBtn.Hovered() || confirmBtn.Pressed())).
+					Size(12.5, 12.5).TextColor(btnFg).ContentTransition(glasswork.ContentIcon)
+			})
+			if confirmBtn.Clicked() {
+				s.commitTextEdit()
+			}
+		}
 	})
 
 	if s.textEditNeedFocus && !s.textEditDragging {
@@ -1323,7 +1050,23 @@ type subBarTheme struct {
 	onSwitchTool   func(canvas.Tool)
 }
 
+func renderSwatchBead(c *ui.Context, col ui.Color, active bool) {
+	dim := float32(15)
+	if active {
+		dim = 12.5
+	}
+	bead := ui.Box(c).
+		Size(dim, dim).Radius(dim * 0.5).
+		Background(col).
+		Border(1, canvas.PillBorderColor(col)).
+		Shadow(0, 1, 2.5, 0, ui.RGBA(0, 0, 0, 0.20))
+	if canvas.RelativeLuminance(col) < 0.85 {
+		bead.InsetShadow(0, 1, 1.5, 0, ui.RGBA(255, 255, 255, 0.30))
+	}
+}
+
 func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
+	ringCol := th.inks.Primary.Alpha(0.86)
 	ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 		for i, sw := range canvas.DefaultPalette {
 			active := s.colorIdx == i
@@ -1334,9 +1077,9 @@ func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
 			glasswork.ApplyLiquidButton(ring, glasswork.CompactButtonOpts())
 			ring.Children(func() {
 				if active {
-					glasswork.SlidingRingLens(c, th.scopePrefix+"-color", 11, th.inks.Accent)
+					glasswork.SlidingRingLens(c, th.scopePrefix+"-color", 11, ringCol)
 				}
-				ui.Box(c).Size(14, 14).Radius(7).Background(sw.Color).Border(1, canvas.PillBorderColor(sw.Color))
+				renderSwatchBead(c, sw.Color, active)
 			})
 			if ring.Clicked() {
 				s.colorIdx = i
@@ -1358,9 +1101,9 @@ func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
 			glasswork.ApplyLiquidButton(ring, glasswork.CompactButtonOpts())
 			ring.Children(func() {
 				if active {
-					glasswork.SlidingRingLens(c, th.scopePrefix+"-color", 11, th.inks.Accent)
+					glasswork.SlidingRingLens(c, th.scopePrefix+"-color", 11, ringCol)
 				}
-				ui.Box(c).Size(14, 14).Radius(7).Background(s.customColor).Border(1, canvas.PillBorderColor(s.customColor))
+				renderSwatchBead(c, s.customColor, active)
 			})
 			if ring.Clicked() {
 				s.colorIdx = -1
@@ -1477,7 +1220,6 @@ func (s *annotSession) renderMosaicControls(c *ui.Context, th subBarTheme, slide
 			ContentTransition(glasswork.ContentNumeric)
 	}
 	glassSep(c, th.inks)
-	s.renderMagneticSnapChip(c, th)
 	smartLabel := "智能打码"
 	if busy {
 		smartLabel = "扫描中…"
@@ -1608,15 +1350,6 @@ func (s *annotSession) renderCounterControls(c *ui.Context, th subBarTheme) {
 	s.renderColorDots(c, th)
 }
 
-func (s *annotSession) renderMagneticSnapChip(c *ui.Context, th subBarTheme) {
-	if glassChipTip(c, th.inks, "磁吸", "智能吸附按钮、卡片与文字行（按住 Alt 扩大层级，按住 "+primaryModLabel+" 临时关闭）", s.magneticSnap) {
-		s.magneticSnap = !s.magneticSnap
-		if !s.magneticSnap {
-			s.invalidateSnapHover()
-		}
-	}
-}
-
 var cutoutSeamOrder = []struct {
 	style cutout.SeamStyle
 	tip   string
@@ -1675,15 +1408,6 @@ func (s *annotSession) renderShapeOptionChips(c *ui.Context, th subBarTheme, act
 				}
 			})
 		}
-		if activeTool == canvas.ToolArrow {
-			glassSep(c, th.inks)
-			s.renderMagneticSnapChip(c, th)
-		}
-		return
-	}
-	if activeTool == canvas.ToolHighlighter {
-		glassSep(c, th.inks)
-		s.renderMagneticSnapChip(c, th)
 		return
 	}
 	if activeTool != canvas.ToolRect && activeTool != canvas.ToolEllipse {
@@ -1696,18 +1420,5 @@ func (s *annotSession) renderShapeOptionChips(c *ui.Context, th subBarTheme, act
 			s.pushUndo()
 			ann.Filled = s.filled
 		}
-	}
-	if activeTool == canvas.ToolRect {
-		if glassChipTip(c, th.inks, "圆角", "开启或关闭矩形圆角", s.rounded) {
-			s.rounded = !s.rounded
-			if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolRect {
-				s.pushUndo()
-				ann.Rounded = s.rounded
-				if !s.rounded {
-					ann.CornerRadius = 0
-				}
-			}
-		}
-		s.renderMagneticSnapChip(c, th)
 	}
 }

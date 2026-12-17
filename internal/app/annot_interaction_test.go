@@ -260,10 +260,21 @@ func TestOverlayInlineTextSelectionMoveAndNudge(t *testing.T) {
 			beforeX, beforeY, moved.Start.X, moved.Start.Y)
 	}
 
-	// 1d. Clicking already-selected text without dragging re-opens inline text edit; clicking empty canvas commits without spawning a new box
+	// 1d. Clicking already-selected text without dragging re-opens inline text edit; clicking inline confirm button commits cleanly
 	tt.ClickAt(moved.Start.X+20, moved.Start.Y+12)
 	if !ov.TextEditing() {
 		t.Fatalf("expected single click on selected text without dragging to re-open inline editor")
+	}
+	if err := tt.Click("确认文字"); err != nil {
+		t.Fatalf("clicking inline text confirm button failed: %v", err)
+	}
+	if ov.TextEditing() {
+		t.Fatalf("clicking inline text confirm button should commit cleanly")
+	}
+	// Re-open and verify clicking empty canvas commits without spawning a second text box
+	tt.ClickAt(moved.Start.X+20, moved.Start.Y+12)
+	if !ov.TextEditing() {
+		t.Fatalf("expected re-open of inline editor")
 	}
 	tt.ClickAt(200, 350)
 	if ov.TextEditing() {

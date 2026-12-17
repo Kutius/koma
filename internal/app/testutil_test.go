@@ -402,9 +402,9 @@ func NewTestOverlayView(a *App, img *image.RGBA, activeTool canvas.Tool) *TestOv
 	p.activeTool = activeTool
 	p.annotations = []canvas.Annotation{
 		{ID: 1, Kind: canvas.ToolPixelate, Start: canvas.PointF{X: 658, Y: 126}, End: canvas.PointF{X: 735, Y: 158}, BlockSize: 10},
-		{ID: 2, Kind: canvas.ToolArrow, Start: canvas.PointF{X: 540, Y: 132}, End: canvas.PointF{X: 642, Y: 140}, Color: ui.Hex("#FF3B30"), StrokeWidth: 4},
-		{ID: 3, Kind: canvas.ToolRect, Start: canvas.PointF{X: 238, Y: 80}, End: canvas.PointF{X: 430, Y: 192}, Color: ui.Hex("#007AFF"), StrokeWidth: 3, Rounded: true},
-		{ID: 4, Kind: canvas.ToolCounter, Start: canvas.PointF{X: 242, Y: 84}, Color: ui.Hex("#007AFF"), CounterNum: 1},
+		{ID: 2, Kind: canvas.ToolArrow, Start: canvas.PointF{X: 540, Y: 132}, End: canvas.PointF{X: 642, Y: 140}, Color: canvas.DefaultPalette[0].Color, StrokeWidth: 4},
+		{ID: 3, Kind: canvas.ToolRect, Start: canvas.PointF{X: 238, Y: 80}, End: canvas.PointF{X: 430, Y: 192}, Color: canvas.DefaultPalette[4].Color, StrokeWidth: 3, Rounded: true},
+		{ID: 4, Kind: canvas.ToolCounter, Start: canvas.PointF{X: 242, Y: 84}, Color: canvas.DefaultPalette[4].Color, CounterNum: 1},
 	}
 	p.effectDirty = true
 	return &TestOverlayHandle{pane: p, View: p.view}

@@ -204,12 +204,19 @@ func TestModernMosaicStyles(t *testing.T) {
 }
 
 func TestAnnotationWCAGContrastInks(t *testing.T) {
+	// Every curated swatch in DefaultPalette MUST pass WCAG AA (>= 4.5:1) with ContrastInk.
+	for _, sw := range DefaultPalette {
+		ink := ContrastInk(sw.Color)
+		if cr := ContrastRatio(sw.Color, ink); cr < 4.5 {
+			t.Fatalf("DefaultPalette[%s] %+v contrast with %+v = %.2f, want >= 4.5", sw.Name, sw.Color, ink, cr)
+		}
+	}
 	// Bright fills (Amber, Yellow, Emerald, White) MUST choose dark ink (#0F172A) for >= 7:1 contrast!
 	brightFills := []ui.Color{
-		ui.Hex("#FF9500"), // 琥珀
-		ui.Hex("#FFCC00"), // 明黄
-		ui.Hex("#34C759"), // 翡翠
-		ui.Hex("#FFFFFF"), // 纯白
+		DefaultPalette[1].Color, // 琥珀
+		DefaultPalette[2].Color, // 明黄
+		DefaultPalette[3].Color, // 翡翠
+		DefaultPalette[7].Color, // 纯白
 	}
 	for _, bg := range brightFills {
 		ink := ContrastInk(bg)
@@ -222,10 +229,11 @@ func TestAnnotationWCAGContrastInks(t *testing.T) {
 	}
 	// Rich/dark fills MUST choose white ink (#FFFFFF)
 	richFills := []ui.Color{
-		ui.Hex("#FF3B30"), // 绯红
-		ui.Hex("#007AFF"), // 晴空
-		ui.Hex("#AF52DE"), // 鸢尾
-		ui.Hex("#1C1C1E"), // 石墨
+		DefaultPalette[0].Color, // 绯红
+		DefaultPalette[4].Color, // 晴空
+		DefaultPalette[5].Color, // 鸢尾
+		DefaultPalette[6].Color, // 玫瑰
+		DefaultPalette[8].Color, // 石墨
 	}
 	for _, bg := range richFills {
 		ink := ContrastInk(bg)
@@ -303,7 +311,7 @@ func TestTextPillMetricsAndBoundsConsistency(t *testing.T) {
 					t.Fatalf("%s: got %.4f, want %.4f", label, got, want)
 				}
 			}
-			checkNear("minX", minX, ann.Start.X-padX*0.65)
+			checkNear("minX", minX, ann.Start.X-padX)
 			checkNear("minY", minY, ann.Start.Y-padY)
 			checkNear("boundsW", maxX-minX, pillW)
 			checkNear("boundsH", maxY-minY, pillH)
@@ -348,15 +356,19 @@ func TestStepStrokeWidthMatchesSteps(t *testing.T) {
 }
 
 func TestCornerRadiusLiveAndExportParity(t *testing.T) {
-	// 1. ToolRect: sharp vs default rounded (8) vs custom pill CornerRadius (clamped to min(w,h)*0.5)
-	rectSharp := Annotation{Kind: ToolRect, Start: PointF{10, 10}, End: PointF{110, 50}, Color: ui.Hex("#007AFF"), StrokeWidth: 2, Rounded: false, CornerRadius: 18}
-	rectDefault := Annotation{Kind: ToolRect, Start: PointF{10, 10}, End: PointF{110, 50}, Color: ui.Hex("#007AFF"), StrokeWidth: 2, Rounded: true}
-	rectPill := Annotation{Kind: ToolRect, Start: PointF{10, 10}, End: PointF{110, 50}, Color: ui.Hex("#007AFF"), StrokeWidth: 2, Rounded: true, CornerRadius: 28}
+	// 1. ToolRect: sharp vs default micro-rounded (5) vs custom pill CornerRadius (clamped to min(w,h)*0.5)
+	rectSharp := Annotation{Kind: ToolRect, Start: PointF{10, 10}, End: PointF{110, 50}, Color: DefaultPalette[4].Color, StrokeWidth: 2, Rounded: false, CornerRadius: 18}
+	rectDefault := Annotation{Kind: ToolRect, Start: PointF{10, 10}, End: PointF{110, 50}, Color: DefaultPalette[4].Color, StrokeWidth: 2, Rounded: true}
+	rectTiny := Annotation{Kind: ToolRect, Start: PointF{10, 10}, End: PointF{22, 22}, Color: DefaultPalette[4].Color, StrokeWidth: 2, Rounded: true}
+	rectPill := Annotation{Kind: ToolRect, Start: PointF{10, 10}, End: PointF{110, 50}, Color: DefaultPalette[4].Color, StrokeWidth: 2, Rounded: true, CornerRadius: 28}
 	if got := EffectiveCornerRadius(rectSharp, 100, 40); got != 0 {
 		t.Fatalf("unrounded rect radius = %v, want 0", got)
 	}
-	if got := EffectiveCornerRadius(rectDefault, 100, 40); got != 8 {
-		t.Fatalf("default rounded rect radius = %v, want 8", got)
+	if got := EffectiveCornerRadius(rectDefault, 100, 40); got != 5 {
+		t.Fatalf("default micro-rounded rect radius = %v, want 5", got)
+	}
+	if got := EffectiveCornerRadius(rectTiny, 12, 12); math.Abs(float64(got-12*0.26)) > 0.01 {
+		t.Fatalf("tiny micro-rounded rect radius = %v, want %.2f (tapered, not pill)", got, 12*0.26)
 	}
 	if got := EffectiveCornerRadius(rectPill, 100, 40); got != 20 {
 		t.Fatalf("pill rect radius clamped to min(100,40)*0.5 = %v, want 20", got)

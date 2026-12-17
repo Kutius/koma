@@ -6,12 +6,14 @@ import (
 	"math"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
 	"koma/internal/cutout"
 	"koma/internal/ocr"
+	"koma/internal/smartsnap"
 	"koma/internal/winapi"
 )
 
@@ -377,45 +379,47 @@ func TestOverlaySmartMagneticSnapWorkflow(t *testing.T) {
 	tt := newFastUITester(ov.View, 860, 520)
 	tt.Frame()
 
-	// Magnetic Snap defaults to ON and shows "磁吸" chip in ToolRect sub-bar.
+	// Magnetic Snap defaults to ON silently, while sub-bar stays clean without "磁吸" or "圆角" chips.
 	if !ov.pane.magneticSnap {
 		t.Fatalf("expected magneticSnap default true")
 	}
-	if _, ok := tt.Find("磁吸"); !ok {
-		t.Fatalf("expected 磁吸 chip in ToolRect sub-bar")
+	if _, ok := tt.Find("磁吸"); ok {
+		t.Fatalf("expected ToolRect sub-bar to omit 磁吸 chip")
+	}
+	if _, ok := tt.Find("圆角"); ok {
+		t.Fatalf("expected ToolRect sub-bar to omit 圆角 chip")
 	}
 
-	// 1. Single-click inside rounded pill button padding (174, 118) creates snapped rounded ToolRect.
-	tt.ClickAt(174, 118)
+	// 1. Single-click inside the card (380,90)..(580,250) — even on the inner green button (440,136) —
+	//    snaps to the layout-level card instead of the small inner button!
+	tt.ClickAt(440, 136)
 	anns := ov.Annotations()
 	if len(anns) != 1 || anns[0].Kind != canvas.ToolRect {
-		t.Fatalf("expected single-click snap ToolRect, got %+v", anns)
+		t.Fatalf("expected single-click snap ToolRect on card, got %+v", anns)
 	}
 	if !anns[0].Rounded || anns[0].CornerRadius < 6 {
-		t.Fatalf("expected snapped pill rect to carry Rounded=true CornerRadius>=6, got rounded=%v cr=%.1f", anns[0].Rounded, anns[0].CornerRadius)
+		t.Fatalf("expected snapped card rect to carry Rounded=true CornerRadius>=6, got rounded=%v cr=%.1f", anns[0].Rounded, anns[0].CornerRadius)
 	}
-	if math.Abs(float64(anns[0].Start.X-160)) > 6 || math.Abs(float64(anns[0].End.X-320)) > 6 {
-		t.Fatalf("expected snapped X bounds near [160..320], got [%.1f..%.1f]", anns[0].Start.X, anns[0].End.X)
+	if math.Abs(float64(anns[0].Start.X-380)) > 6 || math.Abs(float64(anns[0].End.X-580)) > 6 {
+		t.Fatalf("expected snapped card X bounds near [380..580], got [%.1f..%.1f]", anns[0].Start.X, anns[0].End.X)
 	}
 
-	// 2. Dragging >= 10px in ToolRect performs normal freehand drag without snapping.
-	dragPoints(tt, 600, 300, 680, 350)
-	anns = ov.Annotations()
-	if len(anns) != 2 || anns[1].Kind != canvas.ToolRect {
-		t.Fatalf("expected freehand drag to add 2nd ToolRect, got %+v", anns)
-	}
-	if math.Abs(float64(anns[1].Start.X-600)) > 2 || math.Abs(float64(anns[1].End.X-680)) > 2 {
-		t.Fatalf("expected freehand ToolRect [600..680], got [%.1f..%.1f]", anns[1].Start.X, anns[1].End.X)
+	// 1b. Standalone small pill button (174,118) and standalone text line (190,227) must NOT snap
+	//     in ToolRect layout-only mode (prevents noisy text/micro-control jumping).
+	tt.ClickAt(174, 118)
+	tt.ClickAt(190, 227)
+	if len(ov.Annotations()) != 1 {
+		t.Fatalf("expected ToolRect LayoutOnly to ignore standalone pill & text line, got %d annotations", len(ov.Annotations()))
 	}
 
 	// Holding primaryMod suppresses snap even while magneticSnap is enabled.
 	beforeCtrl := len(ov.Annotations())
-	tt.ClickAtWith(primaryMod, 174, 118)
+	tt.ClickAtWith(primaryMod, 440, 136)
 	if len(ov.Annotations()) != beforeCtrl {
 		t.Fatalf("expected Ctrl/Cmd+click to suppress magnetic snap")
 	}
 
-	// Verify already-cached UIA child rects participate cleanly without COM calls
+	// Verify already-cached layout-sized UIA child rects participate cleanly without COM calls
 	// (placed at (600,200)-(710,270), cleanly clear of the bottom qq-main-bar).
 	ov.pane.localWins = []localWinRect{
 		{handle: 0xABCD, x0: 0, y0: 0, x1: 860, y1: 520, pxRect: image.Rect(0, 0, 860, 520)},
@@ -430,20 +434,20 @@ func TestOverlaySmartMagneticSnapWorkflow(t *testing.T) {
 	tt.ClickAt(655, 235)
 	anns = ov.Annotations()
 	if len(anns) != beforeCtrl+1 || anns[len(anns)-1].Start.X < 595 || anns[len(anns)-1].End.X > 715 {
-		t.Fatalf("expected ToolRect to fuse cached UIA target near [600..710], got %+v", anns)
+		t.Fatalf("expected ToolRect to fuse cached UIA layout target near [600..710], got %+v", anns)
 	}
 	beforeCtrl = len(anns)
 
-	// 4. ToolSpotlight single-click on pill snaps tightly with CornerRadius >= 6.
+	// 4. ToolSpotlight single-click on card snaps to the card with CornerRadius >= 6.
 	tt.Key(0, ui.KeyS)
 	if ov.ActiveTool() != canvas.ToolSpotlight {
 		t.Fatalf("expected S to select ToolSpotlight")
 	}
-	tt.ClickAt(174, 118)
+	tt.ClickAt(440, 136)
 	anns = ov.Annotations()
 	last := anns[len(anns)-1]
 	if len(anns) != beforeCtrl+1 || last.Kind != canvas.ToolSpotlight || last.CornerRadius < 6 {
-		t.Fatalf("expected ToolSpotlight snap with CornerRadius>=6, got %+v", last)
+		t.Fatalf("expected ToolSpotlight snap on card with CornerRadius>=6, got %+v", last)
 	}
 
 	// 5. ToolHighlighter single-click on standalone text line (190, 227) creates 2-point horizontal highlight.
@@ -459,42 +463,55 @@ func TestOverlaySmartMagneticSnapWorkflow(t *testing.T) {
 		t.Fatalf("expected clean horizontal highlighter stroke, got points=%+v", hl.Points)
 	}
 
-	// 6. ToolPixelate single-click on second text phrase (255, 227) with ZERO prior OCR redacts tightly.
+	// 6. ToolPixelate has NO magnetic snap: sub-bar omits "磁吸" chip and single-click without OCR does nothing.
 	tt.Key(0, ui.KeyX)
+	if _, ok := tt.Find("磁吸"); ok {
+		t.Fatalf("expected ToolPixelate sub-bar to omit 磁吸 chip")
+	}
 	if len(ov.pane.ocrWords) != 0 {
 		t.Fatalf("precondition failed: expected zero prior OCR words")
 	}
 	beforePx := len(ov.Annotations())
 	tt.ClickAt(255, 227)
-	anns = ov.Annotations()
-	if len(anns) != beforePx+1 || anns[len(anns)-1].Kind != canvas.ToolPixelate {
-		t.Fatalf("expected zero-OCR ToolPixelate snap on click, got %+v", anns)
+	if got := len(ov.Annotations()); got != beforePx {
+		t.Fatalf("expected no magnetic snap on ToolPixelate single-click, got %d annotations (was %d)", got, beforePx)
 	}
 
-	// 7. ToolArrow drag aiming into pill perimeter anchors arrow tip outside/near left edge.
+	// 7. ToolArrow has ZERO magnetic snap restriction: arrow tip lands at exact pointer release point
+	//    and sub-bar omits the "磁吸" chip.
 	tt.Key(0, ui.KeyA)
+	if _, ok := tt.Find("磁吸"); ok {
+		t.Fatalf("expected ToolArrow sub-bar to omit 磁吸 chip")
+	}
 	beforeArrow := len(ov.Annotations())
 	dragPoints(tt, 120, 118, 174, 118)
 	anns = ov.Annotations()
 	if len(anns) != beforeArrow+1 || anns[len(anns)-1].Kind != canvas.ToolArrow {
 		t.Fatalf("expected ToolArrow annotation, got %+v", anns)
 	}
-	if anns[len(anns)-1].End.X >= 170 {
-		t.Fatalf("expected ToolArrow tip anchored cleanly at pill perimeter (X<170), got X=%.1f", anns[len(anns)-1].End.X)
+	if math.Abs(float64(anns[len(anns)-1].End.X-174)) > 2 || math.Abs(float64(anns[len(anns)-1].End.Y-118)) > 2 {
+		t.Fatalf("expected ToolArrow tip to land directly at pointer (174,118) with no snap pull, got (%.1f,%.1f)",
+			anns[len(anns)-1].End.X, anns[len(anns)-1].End.Y)
 	}
 
-	// 8. Toggling "磁吸" chip off disables single-click snap.
+	// 8. Manually dragging a freehand ToolRect automatically disables magneticSnap for the rest of the session.
 	tt.Key(0, ui.KeyR)
-	if err := tt.Click("磁吸"); err != nil {
-		t.Fatalf("click 磁吸 chip: %v", err)
+	beforeDrag := len(ov.Annotations())
+	dragPoints(tt, 600, 300, 680, 350)
+	anns = ov.Annotations()
+	if len(anns) != beforeDrag+1 || anns[len(anns)-1].Kind != canvas.ToolRect {
+		t.Fatalf("expected freehand drag to add ToolRect, got %+v", anns)
+	}
+	if math.Abs(float64(anns[len(anns)-1].Start.X-600)) > 2 || math.Abs(float64(anns[len(anns)-1].End.X-680)) > 2 {
+		t.Fatalf("expected freehand ToolRect [600..680], got [%.1f..%.1f]", anns[len(anns)-1].Start.X, anns[len(anns)-1].End.X)
 	}
 	if ov.pane.magneticSnap {
-		t.Fatalf("expected clicking 磁吸 chip to toggle magneticSnap=false")
+		t.Fatalf("expected manual ToolRect drag to yield and disable magneticSnap for the rest of the session")
 	}
 	beforeOff := len(ov.Annotations())
-	tt.ClickAt(174, 118)
+	tt.ClickAt(440, 136)
 	if len(ov.Annotations()) != beforeOff {
-		t.Fatalf("expected no annotation on single-click when magneticSnap=false")
+		t.Fatalf("expected no annotation on single-click once manual drag disabled magneticSnap")
 	}
 }
 
@@ -511,35 +528,38 @@ func TestStudioSmartMagneticSnapWorkflow(t *testing.T) {
 		return ed.panX + ix*ed.zoom, ed.panY + iy*ed.zoom
 	}
 
-	// ToolRect: single-click rounded pill button (174, 118).
+	// ToolRect: single-click inside card (even over inner green button at 440,136) snaps to whole card (~380..580).
+	// Sub-bar stays clean without "磁吸" or "圆角" toggle chips.
 	tt.Key(0, ui.KeyR)
-	if _, ok := tt.Find("磁吸"); !ok {
-		t.Fatalf("expected 磁吸 chip in Studio ToolRect bar")
+	if _, ok := tt.Find("磁吸"); ok {
+		t.Fatalf("expected Studio ToolRect bar to omit 磁吸 chip")
 	}
+	if _, ok := tt.Find("圆角"); ok {
+		t.Fatalf("expected Studio ToolRect bar to omit 圆角 chip")
+	}
+	cx, cy := toView(440, 136)
+	tt.ClickAt(cx, cy)
+	anns := ed.Annotations()
+	if len(anns) != 1 || anns[0].Kind != canvas.ToolRect || !anns[0].Rounded || anns[0].End.X-anns[0].Start.X < 150 {
+		t.Fatalf("expected Studio ToolRect snap onto enclosing card (>=150px wide), got %+v", anns)
+	}
+
+	// Standalone small pill button (174, 118) is ignored in LayoutOnly mode.
 	px, py := toView(174, 118)
 	tt.ClickAt(px, py)
-	anns := ed.Annotations()
-	if len(anns) != 1 || anns[0].Kind != canvas.ToolRect || !anns[0].Rounded || anns[0].CornerRadius < 6 {
-		t.Fatalf("expected Studio ToolRect snap onto pill button, got %+v", anns)
+	if len(ed.Annotations()) != 1 {
+		t.Fatalf("expected Studio ToolRect to ignore standalone small pill button, got %d", len(ed.Annotations()))
 	}
 
-	// Alt-expand on inner green button (440, 136) expands snap to enclosing card (~380..580).
-	gx, gy := toView(440, 136)
-	tt.ClickAtWith(ui.Alt, gx, gy)
-	anns = ed.Annotations()
-	if len(anns) != 2 || anns[1].End.X-anns[1].Start.X < 150 {
-		t.Fatalf("expected Alt+click to expand snap to outer card width >=150, got %+v", anns)
-	}
-
-	// ToolSpotlight single-click on pill creates rounded spotlight annotation.
+	// ToolSpotlight single-click on card creates rounded spotlight annotation for the card.
 	tt.Key(0, ui.KeyS)
 	if _, ok := tt.Find("聚光灯"); !ok {
 		t.Fatalf("expected Studio ToolSpotlight bar")
 	}
-	tt.ClickAt(px, py)
+	tt.ClickAt(cx, cy)
 	anns = ed.Annotations()
-	if len(anns) != 3 || anns[2].Kind != canvas.ToolSpotlight || anns[2].CornerRadius < 6 {
-		t.Fatalf("expected Studio ToolSpotlight snap, got %+v", anns)
+	if len(anns) != 2 || anns[1].Kind != canvas.ToolSpotlight || anns[1].CornerRadius < 6 {
+		t.Fatalf("expected Studio ToolSpotlight snap on card, got %+v", anns)
 	}
 
 	// ToolHighlighter single-click on text line creates 2-point horizontal stroke.
@@ -547,36 +567,40 @@ func TestStudioSmartMagneticSnapWorkflow(t *testing.T) {
 	hx, hy := toView(190, 227)
 	tt.ClickAt(hx, hy)
 	anns = ed.Annotations()
-	if len(anns) != 4 || anns[3].Kind != canvas.ToolHighlighter || len(anns[3].Points) != 2 {
+	if len(anns) != 3 || anns[2].Kind != canvas.ToolHighlighter || len(anns[2].Points) != 2 {
 		t.Fatalf("expected Studio ToolHighlighter snap, got %+v", anns)
 	}
 
-	// ToolPixelate single-click with zero prior OCR redacts tightly.
+	// ToolPixelate has NO magnetic snap: sub-bar omits "磁吸" and single-click without OCR does not create a block.
 	tt.Key(0, ui.KeyX)
+	if _, ok := tt.Find("磁吸"); ok {
+		t.Fatalf("expected Studio ToolPixelate sub-bar to omit 磁吸 chip")
+	}
 	rx, ry := toView(255, 227)
 	tt.ClickAt(rx, ry)
-	anns = ed.Annotations()
-	if len(anns) != 5 || anns[4].Kind != canvas.ToolPixelate {
-		t.Fatalf("expected Studio zero-OCR ToolPixelate snap, got %+v", anns)
+	if len(ed.Annotations()) != 3 {
+		t.Fatalf("expected no magnetic snap on Studio ToolPixelate single-click, got %+v", ed.Annotations())
 	}
 
-	// Turning 磁吸 off disables single-click snap, while freehand drag >= 15px still draws.
+	// Manually dragging a freehand ToolRect yields magneticSnap for the rest of this image session;
+	// subsequent single-clicks no longer snap, while loading a fresh image re-enables initial suggestion.
 	tt.Key(0, ui.KeyR)
-	if err := tt.Click("磁吸"); err != nil {
-		t.Fatalf("Studio click 磁吸 chip: %v", err)
-	}
-	if ed.magneticSnap {
-		t.Fatalf("expected Studio magneticSnap=false after chip click")
-	}
-	tt.ClickAt(px, py)
-	if len(ed.Annotations()) != 5 {
-		t.Fatalf("expected no annotation when Studio magneticSnap=false, got %d", len(ed.Annotations()))
-	}
 	fx0, fy0 := toView(50, 320)
 	fx1, fy1 := toView(140, 380)
 	dragPoints(tt, fx0, fy0, fx1, fy1)
-	if len(ed.Annotations()) != 6 {
-		t.Fatalf("expected freehand drag to work while magneticSnap=false")
+	if len(ed.Annotations()) != 4 {
+		t.Fatalf("expected freehand drag to add ToolRect, got %d", len(ed.Annotations()))
+	}
+	if ed.magneticSnap {
+		t.Fatalf("expected Studio magneticSnap=false after manual ToolRect drag")
+	}
+	tt.ClickAt(cx, cy)
+	if len(ed.Annotations()) != 4 {
+		t.Fatalf("expected no single-click snap after manual drag yielded magneticSnap, got %d", len(ed.Annotations()))
+	}
+	ed.loadOwnedImage(makeSnapFixtureImage(640, 480), nil, "snap-studio-fresh")
+	if !ed.magneticSnap {
+		t.Fatalf("expected loading a fresh Studio image to re-enable initial magneticSnap suggestion")
 	}
 }
 
@@ -625,22 +649,168 @@ func TestSignatureFeaturesVisualPreview(t *testing.T) {
 	savePreview(t, dumpDir, "v3_12d_koma_cut_light_crease.png", cutout.Apply(lightImg, band, cutout.SeamCrease, 1.0))
 	savePreview(t, dumpDir, "v3_12e_koma_cut_light_tear.png", cutout.Apply(lightImg, band, cutout.SeamTear, 1.0))
 
-	// 2. Smart Magnetic Snap hover preview + one-click snapped result on Studio
+	// 2. Layout-level Smart Magnetic Snap hover preview + one-click snapped card on Studio
 	ed := NewEditorState(a)
 	ed.LoadImage(sample, "磁吸预览")
 	ed.tool = canvas.ToolRect
 	ttSnap := newGlassPreviewTester(ed.View, 1220, 780)
 	ttSnap.Frame()
-	// Hover over "Deploy Now" button at ~(760, 42) in sample (860x520)
-	vx := ed.panX + 760*ed.zoom
-	vy := ed.panY + 42*ed.zoom
+	// Hover directly over "14.2 ms" text inside the P99 LATENCY card (242..426, 84..188) ->
+	// LayoutOnly snaps cleanly to the entire KPI card, not the text line!
+	vx := ed.panX + 310*ed.zoom
+	vy := ed.panY + 140*ed.zoom
 	ttSnap.Move(vx, vy)
 	ttSnap.Frame()
 	savePreview(t, dumpDir, "v3_13_smart_snap_hover_studio.png", ttSnap.Image())
-	// Click to snap onto "Deploy Now" button, then hover "14.2 ms" text at ~(310, 140)
+	// Click to snap onto the KPI card, then hover inside the Chart card at ~(520, 320)
 	ttSnap.ClickAt(vx, vy)
-	ttSnap.Move(ed.panX+310*ed.zoom, ed.panY+140*ed.zoom)
+	ttSnap.Move(ed.panX+520*ed.zoom, ed.panY+320*ed.zoom)
 	ttSnap.Frame()
 	savePreview(t, dumpDir, "v3_13b_smart_snap_clicked_studio.png", ttSnap.Image())
+}
+
+func TestSmartSnapDwellDebounceAndHysteresis(t *testing.T) {
+	img := makeSnapFixtureImage(640, 480)
+	s := newAnnotSession(48, nil, nil)
+	s.displayScale = 1.0
+	s.snapImmediate = false
+
+	mkIn := func(x, y float32, mods ui.Modifiers) snapDetectInput {
+		return snapDetectInput{
+			img:    img,
+			region: img.Bounds(),
+			px:     x,
+			py:     y,
+			tool:   canvas.ToolRect,
+			mods:   mods,
+		}
+	}
+
+	t0 := time.Unix(1700000000, 0)
+	// 1. Enter card (380..580, 60..170) at t0 -> does NOT flash immediately; schedules dwell timer.
+	if got := s.updateSnapHoverAt(mkIn(440, 110, 0), t0, false); got.Valid {
+		t.Fatalf("expected no immediate flash on first hover frame, got %+v", got)
+	}
+	if delay := s.snapHoverPendingDelay(t0); delay <= 0 {
+		t.Fatalf("expected positive pending dwell delay after entering card, got %v", delay)
+	}
+
+	// 2. Fast sweep (> 520 DIP/s) resets dwell timer so rapid cursor sweeps never flash boxes.
+	if got := s.updateSnapHoverAt(mkIn(520, 110, 0), t0.Add(30*time.Millisecond), false); got.Valid {
+		t.Fatalf("expected fast sweep not to promote snap target, got %+v", got)
+	}
+	// 50ms after fast sweep is still below snapEnterDwell (75ms).
+	if got := s.updateSnapHoverAt(mkIn(520, 110, 0), t0.Add(80*time.Millisecond), false); got.Valid {
+		t.Fatalf("expected dwell not yet elapsed at +50ms after sweep, got %+v", got)
+	}
+
+	// 3. Settled >= 75ms after sweep promotes the card cleanly.
+	card := s.updateSnapHoverAt(mkIn(520, 110, 0), t0.Add(115*time.Millisecond), false)
+	if !card.Valid || card.Rect.Dx() < 180 {
+		t.Fatalf("expected card snap promoted after dwell, got %+v", card)
+	}
+
+	// 4. Slipping 5px outside card edge (within 8 DIP hysteresis) holds target steady without drop-out.
+	held := s.updateSnapHoverAt(mkIn(520, float32(card.Rect.Max.Y+5), 0), t0.Add(220*time.Millisecond), false)
+	if !held.Valid || held.Rect != card.Rect {
+		t.Fatalf("expected spatial hysteresis to hold card at +5px margin, got %+v", held)
+	}
+
+	// 5. Moving far into blank margin keeps target during brief leave-grace (< 95ms), then clears.
+	grace := s.updateSnapHoverAt(mkIn(20, 440, 0), t0.Add(260*time.Millisecond), false)
+	if !grace.Valid || grace.Rect != card.Rect {
+		t.Fatalf("expected leave grace to hold target on initial exit, got %+v", grace)
+	}
+	cleared := s.updateSnapHoverAt(mkIn(20, 440, 0), t0.Add(370*time.Millisecond), false)
+	if cleared.Valid {
+		t.Fatalf("expected snap target to clear after leave grace elapsed, got %+v", cleared)
+	}
+}
+
+func TestSmartSnapSpringTransition(t *testing.T) {
+	s := newAnnotSession(48, nil, nil)
+	s.displayScale = 1.0
+	t0 := time.Unix(1700000000, 0)
+
+	cardA := smartsnap.Target{Valid: true, Kind: smartsnap.TargetContainer, Rect: image.Rect(100, 80, 300, 200), CornerRadius: 10}
+	cardB := smartsnap.Target{Valid: true, Kind: smartsnap.TargetContainer, Rect: image.Rect(340, 220, 620, 400), CornerRadius: 6}
+
+	// 1. Enter on Card A: starts at Card A's exact rect (never flies in from 0,0) and fades in smoothly.
+	s.snapHoverTarget = cardA
+	s.snapHoverTool = canvas.ToolRect
+	if anim := s.stepSnapVisual(t0, canvas.ToolRect, true, false); !anim {
+		t.Fatalf("expected enter animation to be active on first frame")
+	}
+	if s.snapVis.x.val != 100 || s.snapVis.y.val != 80 || s.snapVis.alpha.val >= 0.2 {
+		t.Fatalf("expected enter to anchor at cardA (100,80) with low starting alpha, got (%.1f,%.1f) a=%.2f",
+			s.snapVis.x.val, s.snapVis.y.val, s.snapVis.alpha.val)
+	}
+	// Advance several 16ms frames until settled at alpha=1.
+	now := t0
+	for range 30 {
+		now = now.Add(16 * time.Millisecond)
+		if !s.stepSnapVisual(now, canvas.ToolRect, true, false) {
+			break
+		}
+	}
+	if s.snapVis.alpha.val != 1.0 {
+		t.Fatalf("expected enter fade to settle at alpha=1.0, got %.3f", s.snapVis.alpha.val)
+	}
+
+	// 2. Retarget to Card B: smoothly morphs position, size, and radius with zero overshoot.
+	s.snapHoverTarget = cardB
+	now = now.Add(16 * time.Millisecond)
+	if !s.stepSnapVisual(now, canvas.ToolRect, true, false) {
+		t.Fatalf("expected morph animation to be active after retargeting to cardB")
+	}
+	now = now.Add(48 * time.Millisecond)
+	s.stepSnapVisual(now, canvas.ToolRect, true, false)
+	if s.snapVis.x.val <= 105 || s.snapVis.x.val >= 335 || s.snapVis.w.val <= 202 || s.snapVis.w.val >= 278 {
+		t.Fatalf("expected smooth intermediate morph between cardA and cardB, got x=%.1f w=%.1f", s.snapVis.x.val, s.snapVis.w.val)
+	}
+	settled := false
+	for range 40 {
+		now = now.Add(16 * time.Millisecond)
+		if !s.stepSnapVisual(now, canvas.ToolRect, true, false) {
+			settled = true
+			break
+		}
+		if s.snapVis.x.val > 340.5 {
+			t.Fatalf("critically damped morph must not overshoot target X=340, got %.2f", s.snapVis.x.val)
+		}
+	}
+	if !settled || s.snapVis.x.val != 340 || s.snapVis.w.val != 280 {
+		t.Fatalf("expected morph to settle cleanly on cardB (x=340,w=280), settled=%v got (%.1f,%.1f)", settled, s.snapVis.x.val, s.snapVis.w.val)
+	}
+
+	// 3. Target clears: fades out smoothly in place and stops invalidating once alpha reaches 0.
+	s.snapHoverTarget = smartsnap.Target{}
+	now = now.Add(32 * time.Millisecond)
+	if !s.stepSnapVisual(now, canvas.ToolRect, true, false) {
+		t.Fatalf("expected exit fade to stay active briefly")
+	}
+	if s.snapVis.alpha.val <= 0.05 || s.snapVis.alpha.val >= 0.95 {
+		t.Fatalf("expected intermediate fade-out alpha, got %.2f", s.snapVis.alpha.val)
+	}
+	fadedOut := false
+	for range 30 {
+		now = now.Add(16 * time.Millisecond)
+		if !s.stepSnapVisual(now, canvas.ToolRect, true, false) {
+			fadedOut = true
+			break
+		}
+	}
+	if !fadedOut || s.snapVis.active {
+		t.Fatalf("expected exit fade to finish and deactivate snapVis")
+	}
+
+	// 4. ReduceMotion: snaps instantaneously with zero animation frames.
+	s.snapHoverTarget = cardA
+	if anim := s.stepSnapVisual(now, canvas.ToolRect, true, true); anim {
+		t.Fatalf("expected ReduceMotion to settle instantaneously without requesting animation frames")
+	}
+	if !s.snapVis.active || s.snapVis.alpha.val != 1.0 || s.snapVis.x.val != 100 {
+		t.Fatalf("expected ReduceMotion immediate snap to cardA, got active=%v a=%.2f x=%.1f", s.snapVis.active, s.snapVis.alpha.val, s.snapVis.x.val)
+	}
 }
 

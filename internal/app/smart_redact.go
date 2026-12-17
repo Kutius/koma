@@ -109,8 +109,8 @@ func hitRedactionAnnotation(anns []canvas.Annotation, px, py float32) int {
 	return -1
 }
 
-// drawRedactionRemoveHint paints a subtle crimson outline and corner close badge
-// over a hovered mosaic/blur block to signal one-click removal.
+// drawRedactionRemoveHint paints a subtle crimson outline over a hovered
+// mosaic/blur block to signal one-click removal.
 func drawRedactionRemoveHint(pt *ui.Painter, r ui.Rect) {
 	if r.W < 2 || r.H < 2 {
 		return
@@ -121,17 +121,6 @@ func drawRedactionRemoveHint(pt *ui.Painter, r ui.Rect) {
 	}
 	pt.Fill(r, ui.Hex("#FF3B30").Alpha(0.14), rad)
 	pt.StrokeDashed(r, ui.Hex("#FF453A").Alpha(0.85), rad, 1.4)
-
-	const badge float32 = 14
-	bx := r.X + r.W - badge*0.55
-	by := r.Y - badge*0.45
-	br := ui.Rect{X: bx, Y: by, W: badge, H: badge}
-	pt.Shadow(br, badge/2, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.30))
-	pt.Fill(br, ui.Hex("#FF3B30"), badge/2)
-	cx, cy := bx+badge*0.5, by+badge*0.5
-	const arm float32 = 3.0
-	pt.Line(cx-arm, cy-arm, cx+arm, cy+arm, 1.5, ui.Hex("#FFFFFF"))
-	pt.Line(cx+arm, cy-arm, cx-arm, cy+arm, 1.5, ui.Hex("#FFFFFF"))
 }
 
 // drawWordRedactHint paints the hover preview box for one-click word or Alt+whole-line redaction.

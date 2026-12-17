@@ -516,12 +516,14 @@ func (p *overlayPane) resolveOverlayCursorAndRedactHover(c *ui.Context, viewW, v
 		} else if w, ok, isLine := findRedactWordAt(p.ocrWords, p.ocrLines, altLineMode, mpx, mpy); ok {
 			hover.word, hover.hasWord, hover.isLine = w, true, isLine
 			cur = ui.CursorPointer
-		} else if p.updateSnapHover(p.overlaySnapInput(p.activeTool, mpx, mpy, viewW, viewH, mods, false)).Valid {
-			cur = ui.CursorPointer
 		}
 	case toolSupportsSnapHover(p.activeTool) && !p.drawing && p.mouseInside:
+		p.snapImmediate = c.Preferences().ReduceMotion
 		mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
 		p.updateSnapHover(p.overlaySnapInput(p.activeTool, mpx, mpy, viewW, viewH, mods, false))
+		if delay := p.snapHoverPendingDelay(time.Now()); delay > 0 {
+			c.After(delay + 12*time.Millisecond)
+		}
 	case p.activeTool == canvas.ToolSelect:
 		m := p.hitHandle(p.mouseX, p.mouseY)
 		fallback := ui.CursorCrosshair
@@ -529,6 +531,9 @@ func (p *overlayPane) resolveOverlayCursorAndRedactHover(c *ui.Context, viewW, v
 			fallback = ui.CursorMove
 		}
 		cur = resizeCursorForMode(m, fallback)
+	}
+	if p.stepSnapVisual(time.Now(), p.activeTool, p.hasSelection && !p.liveOCR.Active && !p.eyedropperActive && p.mouseInside, c.Preferences().ReduceMotion) {
+		c.Invalidate()
 	}
 	return cur, hover
 }
@@ -610,7 +615,7 @@ func (p *overlayPane) handleOverlayPointerMove(ev ui.InputEvent, viewW, viewH fl
 	if p.drawing {
 		x0, y0, x1, y1 := p.normSel()
 		px, py := p.dipToPxF(clamp32(ev.X, x0, x1), clamp32(ev.Y, y0, y1), viewW, viewH)
-		p.updateDraftWithSnap(px, py, ev.X, ev.Y, ev.Mods&ui.Shift != 0, ev.Mods, p.overlaySnapInput(p.draftAnn.Kind, px, py, viewW, viewH, ev.Mods, false))
+		p.updateDraftWithSnap(px, py, ev.X, ev.Y, ev.Mods&ui.Shift != 0)
 		return true
 	}
 
@@ -662,15 +667,7 @@ func (p *overlayPane) handleOverlayPointerMove(ev ui.InputEvent, viewW, viewH fl
 			}
 		} else if toolSupportsSnapHover(p.activeTool) && !p.eyedropperActive && !p.isResizingAnn() && !p.movingAnn {
 			mpx, mpy := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
-			suppress := false
-			if p.activeTool == canvas.ToolPixelate {
-				if hitRedactionAnnotation(p.annotations, mpx, mpy) >= 0 {
-					suppress = true
-				} else if _, ok, _ := findRedactWordAt(p.ocrWords, p.ocrLines, ev.Mods&ui.Alt != 0, mpx, mpy); ok {
-					suppress = true
-				}
-			}
-			p.updateSnapHover(p.overlaySnapInput(p.activeTool, mpx, mpy, viewW, viewH, ev.Mods, suppress))
+			p.updateSnapHover(p.overlaySnapInput(p.activeTool, mpx, mpy, viewW, viewH, ev.Mods, false))
 		}
 		return true
 	}
@@ -1101,6 +1098,7 @@ func (p *overlayPane) paintOverlaySelectionBox(
 		p.drawing ||
 		p.cutoutDragging ||
 		p.liveOCR.Active ||
+		(p.snapVis.active && p.snapVis.alpha.val > 0.015) ||
 		(p.mouseInside && (p.activeTool == canvas.ToolPixelate || p.activeTool == canvas.ToolMeasure || (p.magneticSnap && toolSupportsSnapHover(p.activeTool)))))
 
 	// Skip live drop-shadow blur during any active drag/draw interaction so
@@ -1151,8 +1149,8 @@ func (p *overlayPane) paintOverlaySelectionBox(
 		}
 	}
 
-	outerStrokeR := float32(2)
-	innerStrokeR := float32(1)
+	outerStrokeR := float32(4)
+	innerStrokeR := float32(3)
 	if boxRadius > 0.5 {
 		outerStrokeR = boxRadius + 1
 		innerStrokeR = boxRadius
@@ -1259,7 +1257,7 @@ func (p *overlayPane) paintOverlayPreSelectionRuler(pt *ui.Painter, r ui.Rect) {
 	lx, rx := float32(m.Left)*sx, float32(m.Right)*sx
 	ty, by := float32(m.Top)*sy, float32(m.Bottom)*sy
 	cx, cy := float32(m.OriginX)*sx, float32(m.OriginY)*sy
-	rc := ui.Hex("#FF3B30")
+	rc := canvas.DefaultPalette[0].Color
 	pt.Line(lx, cy, rx, cy, 1.5, rc)
 	pt.Line(lx, cy-5, lx, cy+5, 1.5, rc)
 	pt.Line(rx, cy-5, rx, cy+5, 1.5, rc)

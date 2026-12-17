@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
@@ -76,9 +77,9 @@ func findRedactWordAt(words, lines []winapi.OCRWord, altLine bool, x, y float32)
 
 func drawInlineTextGrip(pt *ui.Painter, r ui.Rect, dotCol ui.Color) {
 	cx, cy := r.X+r.W*0.5, r.Y+r.H*0.5
-	for _, dy := range []float32{-5, 0, 5} {
-		for _, dx := range []float32{-2.5, 2.5} {
-			pt.Fill(ui.Rect{X: cx + dx - 1.2, Y: cy + dy - 1.2, W: 2.4, H: 2.4}, dotCol, 1.2)
+	for _, dy := range []float32{-4.2, 0, 4.2} {
+		for _, dx := range []float32{-2.1, 2.1} {
+			pt.Fill(ui.Rect{X: cx + dx - 0.95, Y: cy + dy - 0.95, W: 1.9, H: 1.9}, dotCol, 0.95)
 		}
 	}
 }
@@ -100,6 +101,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 	vp := ui.Box(c).Absolute().Fill().Background(tk.canvasBg)
 	mods := c.Modifiers()
 	altLineMode := mods&ui.Alt != 0
+	e.snapImmediate = c.Preferences().ReduceMotion
 	hoverRemoveIdx := -1
 	var hoverWord winapi.OCRWord
 	hasHoverWord := false
@@ -158,12 +160,16 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			} else if w, ok, isLine := findRedactWordAt(e.ocrWords, e.ocrLines, altLineMode, hx, hy); ok {
 				hoverWord, hasHoverWord, hoverWordIsLine = w, true, isLine
 				cur = ui.CursorPointer
-			} else if e.updateSnapHover(e.canvasSnapInput(e.tool, hx, hy, mods, false)).Valid {
-				cur = ui.CursorPointer
 			}
 		case toolSupportsSnapHover(e.tool) && !e.drawing && e.hoverValid:
 			e.updateSnapHover(e.canvasSnapInput(e.tool, float32(e.hoverImgX), float32(e.hoverImgY), mods, false))
+			if delay := e.snapHoverPendingDelay(time.Now()); delay > 0 {
+				c.After(delay + 12*time.Millisecond)
+			}
 		}
+	}
+	if e.stepSnapVisual(time.Now(), e.tool, !e.liveOCR.Active && e.hoverValid, c.Preferences().ReduceMotion) {
+		c.Invalidate()
 	}
 	vp.Cursor(cur)
 
@@ -397,22 +403,13 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 
 			if e.drawing {
 				cx, cy := clamp32(ix, 0, bw), clamp32(iy, 0, bh)
-				e.updateDraftWithSnap(cx, cy, ev.X, ev.Y, ev.Mods&ui.Shift != 0, ev.Mods, e.canvasSnapInput(e.draftAnn.Kind, ix, iy, ev.Mods, false))
+				e.updateDraftWithSnap(cx, cy, ev.X, ev.Y, ev.Mods&ui.Shift != 0)
 				return true
 			}
 			if e.hoverValid && !e.liveOCR.Active && !e.eyedropperActive && toolSupportsSnapHover(e.tool) {
-				suppress := false
-				if e.tool == canvas.ToolPixelate {
-					hx, hy := float32(e.hoverImgX), float32(e.hoverImgY)
-					if hitRedactionAnnotation(e.annotations, hx, hy) >= 0 {
-						suppress = true
-					} else if _, ok, _ := findRedactWordAt(e.ocrWords, e.ocrLines, ev.Mods&ui.Alt != 0, hx, hy); ok {
-						suppress = true
-					}
-				}
 				prev := e.snapHoverTarget
-				next := e.updateSnapHover(e.canvasSnapInput(e.tool, ix, iy, ev.Mods, suppress))
-				if next != prev {
+				next := e.updateSnapHover(e.canvasSnapInput(e.tool, ix, iy, ev.Mods, false))
+				if next != prev || e.hasSnapPending() {
 					return true
 				}
 			}

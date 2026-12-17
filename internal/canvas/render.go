@@ -807,7 +807,7 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 		}
 		fill := "none"
 		if a.Filled {
-			fill = fmt.Sprintf("rgba(%d,%d,%d,0.20)", a.Color.R, a.Color.G, a.Color.B)
+			fill = fmt.Sprintf("rgba(%d,%d,%d,0.14)", a.Color.R, a.Color.G, a.Color.B)
 		}
 		halo, hasHalo := strokeContrastHalo(a.Color)
 
@@ -816,10 +816,12 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 			minX, minY, maxX, maxY := a.Bounds()
 			rw, rh := maxX-minX, maxY-minY
 			rx := EffectiveCornerRadius(a, rw, rh)
-			fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="2"/>`,
+			fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="2"/>`,
 				minX, minY, rw, rh, rx)
 
 		case ToolLine:
+			writeLine(a.Start.X, a.Start.Y+1.2, a.End.X, a.End.Y+1.2, "rgba(0,0,0,0.07)", sw+2)
+			writeLine(a.Start.X, a.Start.Y+1.2, a.End.X, a.End.Y+1.2, "rgba(0,0,0,0.14)", sw)
 			if hasHalo {
 				writeLine(a.Start.X, a.Start.Y, a.End.X, a.End.Y, rgbaCSS(halo), sw+2)
 			}
@@ -827,7 +829,7 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 
 		case ToolArrow:
 			if d := taperedArrowSVGPath(a.Start.X, a.Start.Y, a.End.X, a.End.Y, sw); d != "" {
-				fmt.Fprintf(&sb, `<path d="%s" transform="translate(0,1.5)" fill="rgba(0,0,0,0.28)"/>`, d)
+				fmt.Fprintf(&sb, `<path d="%s" transform="translate(0,1.6)" fill="rgba(0,0,0,0.14)" stroke="rgba(0,0,0,0.08)" stroke-width="3.0" stroke-linejoin="round"/>`, d)
 				if hasHalo {
 					fmt.Fprintf(&sb, `<path d="%s" fill="%s" stroke="%s" stroke-width="1.8" stroke-linejoin="round" paint-order="stroke fill"/>`, d, col, rgbaCSS(halo))
 				} else {
@@ -839,6 +841,10 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 			minX, minY, maxX, maxY := a.Bounds()
 			rw, rh := maxX-minX, maxY-minY
 			rx := EffectiveCornerRadius(a, rw, rh)
+			fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="rgba(0,0,0,0.08)" stroke-width="%.1f"/>`,
+				minX, minY+1.4, rw, rh, rx, sw+2.2)
+			fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="rgba(0,0,0,0.13)" stroke-width="%.1f"/>`,
+				minX, minY+1.4, rw, rh, rx, sw)
 			if hasHalo {
 				fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="%s" stroke-width="%.1f"/>`,
 					minX, minY, rw, rh, rx, rgbaCSS(halo), sw+2)
@@ -849,6 +855,10 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 		case ToolEllipse:
 			minX, minY, maxX, maxY := a.Bounds()
 			cx, cy, rx, ry := (minX+maxX)/2, (minY+maxY)/2, (maxX-minX)/2, (maxY-minY)/2
+			fmt.Fprintf(&sb, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="none" stroke="rgba(0,0,0,0.07)" stroke-width="%.1f"/>`,
+				cx, cy+1.4, rx, ry, sw+2)
+			fmt.Fprintf(&sb, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="none" stroke="rgba(0,0,0,0.14)" stroke-width="%.1f"/>`,
+				cx, cy+1.4, rx, ry, sw)
 			if hasHalo {
 				fmt.Fprintf(&sb, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="none" stroke="%s" stroke-width="%.1f"/>`,
 					cx, cy, rx, ry, rgbaCSS(halo), sw+2)
@@ -859,6 +869,8 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 		case ToolPen:
 			if len(a.Points) >= 2 {
 				d := smoothPathSVG(a.Points)
+				fmt.Fprintf(&sb, `<path d="%s" transform="translate(0,1.2)" fill="none" stroke="rgba(0,0,0,0.07)" stroke-width="%.1f" stroke-linecap="round" stroke-linejoin="round"/>`, d, sw+2)
+				fmt.Fprintf(&sb, `<path d="%s" transform="translate(0,1.2)" fill="none" stroke="rgba(0,0,0,0.14)" stroke-width="%.1f" stroke-linecap="round" stroke-linejoin="round"/>`, d, sw)
 				if hasHalo {
 					fmt.Fprintf(&sb, `<path d="%s" fill="none" stroke="%s" stroke-width="%.1f" stroke-linecap="round" stroke-linejoin="round"/>`, d, rgbaCSS(halo), sw+2)
 				}
@@ -867,8 +879,8 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 
 		case ToolHighlighter:
 			if len(a.Points) >= 2 {
-				fmt.Fprintf(&sb, `<path d="%s" fill="none" stroke="%s" stroke-opacity="0.38" stroke-width="%.1f" stroke-linecap="round" stroke-linejoin="round"/>`,
-					smoothPathSVG(a.Points), col, max(float32(14), sw*4.5))
+				fmt.Fprintf(&sb, `<path d="%s" fill="none" stroke="%s" stroke-opacity="%.2f" stroke-width="%.1f" stroke-linecap="round" stroke-linejoin="round"/>`,
+					smoothPathSVG(a.Points), col, HighlighterAlpha(a.Color), max(float32(16), sw*4.8))
 			}
 
 		case ToolCounter:
@@ -879,10 +891,12 @@ func buildAnnotationsSVG(w, h int, anns []Annotation) []byte {
 			if ring.A < 255 {
 				ringCol = rgbaCSS(ring)
 			}
-			fmt.Fprintf(&sb, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="rgba(0,0,0,0.30)"/>`, cx, cy+2, r+0.5)
+			fmt.Fprintf(&sb, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="rgba(0,0,0,0.10)"/>`, cx, cy+2.4, r+2.2)
+			fmt.Fprintf(&sb, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="rgba(0,0,0,0.18)"/>`, cx, cy+1.4, r+0.6)
+			fmt.Fprintf(&sb, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="none" stroke="rgba(15,23,42,0.14)" stroke-width="0.9"/>`, cx, cy, r+0.9)
 			fmt.Fprintf(&sb, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s" stroke="%s" stroke-width="2"/>`, cx, cy, r, col, ringCol)
 			fmt.Fprintf(&sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="%s" font-size="%.1f" font-weight="700" text-anchor="middle" dominant-baseline="central">%d</text>`,
-				cx, cy, hexColor(ContrastInk(a.Color)), defaultSVGUIFontFamily(), r*1.05, a.CounterNum)
+				cx, cy, hexColor(ContrastInk(a.Color)), defaultSVGUIFontFamily(), r*1.04, a.CounterNum)
 
 		case ToolText:
 			writeTextAnnotationSVG(&sb, a, col)
@@ -1123,25 +1137,33 @@ func writeTextAnnotationSVG(sb *strings.Builder, a Annotation, col string) {
 			maxLineW = max(maxLineW, estimateTextWidth(line, fs))
 		}
 		lineH, padX, padY, rad, pillW, pillH := computeTextPillMetrics(fs, maxLineW, len(lines))
-		px, py := a.Start.X-padX*0.65, a.Start.Y-padY
+		px, py := a.Start.X-padX, a.Start.Y-padY
 		txtCol := hexColor(ContrastInk(a.Color))
-		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="rgba(0,0,0,0.22)"/>`, px, py+2, pillW, pillH, rad)
-		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="1.1"/>`, px, py, pillW, pillH, rad, col, rgbaCSS(PillBorderColor(a.Color)))
+		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="rgba(0,0,0,0.10)"/>`, px-1, py+3.0, pillW+2, pillH+2, rad+1)
+		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="rgba(0,0,0,0.16)"/>`, px, py+1.5, pillW, pillH, rad)
+		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="1.0"/>`, px, py, pillW, pillH, rad, col, rgbaCSS(PillBorderColor(a.Color)))
+		if !IsLightColor(a.Color) && pillW > 6 && pillH > 6 {
+			fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="0.75"/>`, px+0.8, py+0.8, pillW-1.6, pillH-1.6, max(0, rad-0.8))
+		}
 		for i, line := range lines {
 			if line != "" {
 				fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="%s" font-size="%.1f" font-weight="600" dominant-baseline="hanging">%s</text>`,
-					a.Start.X+padX*0.4, a.Start.Y+float32(i)*lineH, txtCol, fontFam, fs, html.EscapeString(line))
+					a.Start.X, a.Start.Y+float32(i)*lineH, txtCol, fontFam, fs, html.EscapeString(line))
 			}
 		}
 		return
 	}
 	lineH, _, _, _, _, _ := computeTextPillMetrics(fs, 0, len(lines))
 	haloCSS := rgbaCSS(TextHaloColor(a.Color))
-	haloW := min(float32(5.2), max(float32(2.4), fs*0.14))
+	haloW := min(float32(4.4), max(float32(2.2), fs*0.14))
 	for i, line := range lines {
 		if line != "" {
+			ly := a.Start.Y + float32(i)*lineH
+			escaped := html.EscapeString(line)
+			fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="rgba(0,0,0,0.12)" stroke="rgba(0,0,0,0.09)" stroke-width="%.1f" stroke-linejoin="round" paint-order="stroke fill" font-family="%s" font-size="%.1f" font-weight="700" dominant-baseline="hanging">%s</text>`,
+				a.Start.X, ly+1.4, haloW+0.8, fontFam, fs, escaped)
 			fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" stroke="%s" stroke-width="%.1f" stroke-linejoin="round" paint-order="stroke fill" font-family="%s" font-size="%.1f" font-weight="700" dominant-baseline="hanging">%s</text>`,
-				a.Start.X, a.Start.Y+float32(i)*lineH, col, haloCSS, haloW, fontFam, fs, html.EscapeString(line))
+				a.Start.X, ly, col, haloCSS, haloW, fontFam, fs, escaped)
 		}
 	}
 }
@@ -1154,11 +1176,15 @@ func writeMeasureAnnotationSVG(sb *strings.Builder, a Annotation, w int, col str
 	ox, oy := a.Start.X, a.Start.Y
 	lx, rx := float32(a.MeasLeft), float32(a.MeasRight)
 	ty, by := float32(a.MeasTop), float32(a.MeasBottom)
+	tick := 5 * sc
 	if hasHalo {
 		writeLine(lx, oy, rx, oy, rgbaCSS(halo), 3.0*sc)
+		writeLine(lx, oy-tick, lx, oy+tick, rgbaCSS(halo), 3.0*sc)
+		writeLine(rx, oy-tick, rx, oy+tick, rgbaCSS(halo), 3.0*sc)
 		writeLine(ox, ty, ox, by, rgbaCSS(halo), 3.0*sc)
+		writeLine(ox-tick, ty, ox+tick, ty, rgbaCSS(halo), 3.0*sc)
+		writeLine(ox-tick, by, ox+tick, by, rgbaCSS(halo), 3.0*sc)
 	}
-	tick := 5 * sc
 	writeLine(lx, oy, rx, oy, col, 1.5*sc)
 	writeLine(lx, oy-tick, lx, oy+tick, col, 1.5*sc)
 	writeLine(rx, oy-tick, rx, oy+tick, col, 1.5*sc)
@@ -1167,7 +1193,7 @@ func writeMeasureAnnotationSVG(sb *strings.Builder, a Annotation, w int, col str
 	writeLine(ox-tick, by, ox+tick, by, col, 1.5*sc)
 
 	label := fmt.Sprintf("%d × %d px", a.MeasRight-a.MeasLeft+1, a.MeasBottom-a.MeasTop+1)
-	bw := (float32(len(label))*7.4 + 14) * sc
+	bw := (float32(len(label))*7.4 + 16) * sc
 	bh := 22 * sc
 	bx, pillY := ox+8*sc, oy-bh-4*sc
 	if bx+bw > float32(w) {
@@ -1176,52 +1202,111 @@ func writeMeasureAnnotationSVG(sb *strings.Builder, a Annotation, w int, col str
 	if pillY < 4*sc {
 		pillY = oy + 8*sc
 	}
-	fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="%.1f"/>`, bx, pillY, bw, bh, 6*sc, col, rgbaCSS(PillBorderColor(a.Color)), sc)
-	fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="%s" font-size="%.1f" font-weight="700" text-anchor="middle" dominant-baseline="central">%s</text>`,
+	pr := bh * 0.5
+	fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="rgba(0,0,0,0.16)"/>`, bx, pillY+1.5*sc, bw, bh, pr)
+	fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="%.1f"/>`, bx, pillY, bw, bh, pr, col, rgbaCSS(PillBorderColor(a.Color)), sc)
+	fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="%s" font-size="%.1f" font-weight="600" text-anchor="middle" dominant-baseline="central">%s</text>`,
 		bx+bw/2, pillY+bh/2, hexColor(ContrastInk(a.Color)), defaultSVGMonoFontFamily(), 11.5*sc, label)
 }
 
-// taperedArrowPoints builds the 7 vertices of a Shottr-style tapered arrow.
-func taperedArrowPoints(x0, y0, x1, y1, sw float32) ([][2]float32, bool) {
+// taperedArrowGeom holds the smooth Bezier control points of a modern sculpted tapered arrow
+// (semicircular rounded tail cap, graceful tapered shaft, swept-back chevron barbs with micro-fillets).
+type taperedArrowGeom struct {
+	tailL, tailR         [2]float32
+	tailLCtrl, tailRCtrl [2]float32
+	tailApex             [2]float32
+	neckL, neckR         [2]float32
+	wingLIn, wingL       [2]float32
+	wingLOut             [2]float32
+	tipL, tip, tipR      [2]float32
+	wingROut, wingR      [2]float32
+	wingRIn              [2]float32
+}
+
+func lerpPt2(a, b [2]float32, t float32) [2]float32 {
+	return [2]float32{a[0] + (b[0]-a[0])*t, a[1] + (b[1]-a[1])*t}
+}
+
+func computeTaperedArrow(x0, y0, x1, y1, sw float32) (taperedArrowGeom, bool) {
 	dx, dy := float64(x1-x0), float64(y1-y0)
 	length := math.Hypot(dx, dy)
 	if length < 4 {
-		return nil, false
+		return taperedArrowGeom{}, false
 	}
 	ux, uy := dx/length, dy/length
 	px, py := -uy, ux
 
-	headLen := min(length*0.42, max(16.0, float64(sw)*4.6))
-	headHalfW := headLen * 0.48
-	neckHalfW := max(2.2, float64(sw)*0.68)
-	tailHalfW := max(1.1, float64(sw)*0.24)
+	headLen := min(length*0.40, max(14.5, float64(sw)*4.2))
+	headHalfW := headLen * 0.43
+	neckHalfW := max(1.9, float64(sw)*0.58)
+	tailHalfW := max(1.0, float64(sw)*0.24)
 
-	nx, ny := float64(x0)+ux*(length-headLen*0.82), float64(y0)+uy*(length-headLen*0.82)
+	nx, ny := float64(x0)+ux*(length-headLen*0.78), float64(y0)+uy*(length-headLen*0.78)
 	baseX, baseY := float64(x0)+ux*(length-headLen), float64(y0)+uy*(length-headLen)
 
-	return [][2]float32{
-		{float32(float64(x0) + px*tailHalfW), float32(float64(y0) + py*tailHalfW)},
-		{float32(nx + px*neckHalfW), float32(ny + py*neckHalfW)},
-		{float32(baseX + px*headHalfW), float32(baseY + py*headHalfW)},
-		{x1, y1},
-		{float32(baseX - px*headHalfW), float32(baseY - py*headHalfW)},
-		{float32(nx - px*neckHalfW), float32(ny - py*neckHalfW)},
-		{float32(float64(x0) - px*tailHalfW), float32(float64(y0) - py*tailHalfW)},
+	tailL := [2]float32{float32(float64(x0) + px*tailHalfW), float32(float64(y0) + py*tailHalfW)}
+	tailR := [2]float32{float32(float64(x0) - px*tailHalfW), float32(float64(y0) - py*tailHalfW)}
+	tailApex := [2]float32{float32(float64(x0) - ux*tailHalfW), float32(float64(y0) - uy*tailHalfW)}
+	tailLCtrl := [2]float32{float32(float64(tailL[0]) - ux*tailHalfW), float32(float64(tailL[1]) - uy*tailHalfW)}
+	tailRCtrl := [2]float32{float32(float64(tailR[0]) - ux*tailHalfW), float32(float64(tailR[1]) - uy*tailHalfW)}
+
+	neckL := [2]float32{float32(nx + px*neckHalfW), float32(ny + py*neckHalfW)}
+	neckR := [2]float32{float32(nx - px*neckHalfW), float32(ny - py*neckHalfW)}
+	wingL := [2]float32{float32(baseX + px*headHalfW), float32(baseY + py*headHalfW)}
+	wingR := [2]float32{float32(baseX - px*headHalfW), float32(baseY - py*headHalfW)}
+	tip := [2]float32{x1, y1}
+
+	// Micro-fillets at wingtips & tip keep the silhouette crisp and machined without jagged spikes.
+	barbLen := max(1.0, math.Hypot(float64(wingL[0]-neckL[0]), float64(wingL[1]-neckL[1])))
+	edgeLen := max(1.0, math.Hypot(float64(tip[0]-wingL[0]), float64(tip[1]-wingL[1])))
+	wingRad := min(2.0, min(barbLen*0.32, edgeLen*0.18))
+	tipRad := min(1.3, edgeLen*0.08)
+
+	tWingIn := float32(wingRad / barbLen)
+	tWingOut := float32(wingRad / edgeLen)
+	tTip := float32(tipRad / edgeLen)
+
+	return taperedArrowGeom{
+		tailL:     tailL,
+		tailR:     tailR,
+		tailLCtrl: tailLCtrl,
+		tailRCtrl: tailRCtrl,
+		tailApex:  tailApex,
+		neckL:     neckL,
+		neckR:     neckR,
+		wingLIn:   lerpPt2(wingL, neckL, tWingIn),
+		wingL:     wingL,
+		wingLOut:  lerpPt2(wingL, tip, tWingOut),
+		tipL:      lerpPt2(tip, wingL, tTip),
+		tip:       tip,
+		tipR:      lerpPt2(tip, wingR, tTip),
+		wingROut:  lerpPt2(wingR, tip, tWingOut),
+		wingR:     wingR,
+		wingRIn:   lerpPt2(wingR, neckR, tWingIn),
 	}, true
 }
 
 func taperedArrowSVGPath(x0, y0, x1, y1, sw float32) string {
-	pts, ok := taperedArrowPoints(x0, y0, x1, y1, sw)
+	g, ok := computeTaperedArrow(x0, y0, x1, y1, sw)
 	if !ok {
 		return ""
 	}
 	var sb strings.Builder
-	sb.Grow(128)
-	fmt.Fprintf(&sb, "M%.1f %.1f", pts[0][0], pts[0][1])
-	for _, pt := range pts[1:] {
-		fmt.Fprintf(&sb, " L%.1f %.1f", pt[0], pt[1])
-	}
-	sb.WriteString(" Z")
+	sb.Grow(220)
+	fmt.Fprintf(&sb, "M%.1f %.1f L%.1f %.1f L%.1f %.1f Q%.1f %.1f %.1f %.1f L%.1f %.1f Q%.1f %.1f %.1f %.1f L%.1f %.1f Q%.1f %.1f %.1f %.1f L%.1f %.1f L%.1f %.1f Q%.1f %.1f %.1f %.1f Q%.1f %.1f %.1f %.1f Z",
+		g.tailL[0], g.tailL[1],
+		g.neckL[0], g.neckL[1],
+		g.wingLIn[0], g.wingLIn[1],
+		g.wingL[0], g.wingL[1], g.wingLOut[0], g.wingLOut[1],
+		g.tipL[0], g.tipL[1],
+		g.tip[0], g.tip[1], g.tipR[0], g.tipR[1],
+		g.wingROut[0], g.wingROut[1],
+		g.wingR[0], g.wingR[1], g.wingRIn[0], g.wingRIn[1],
+		g.neckR[0], g.neckR[1],
+		g.tailR[0], g.tailR[1],
+		g.tailRCtrl[0], g.tailRCtrl[1], g.tailApex[0], g.tailApex[1],
+		g.tailLCtrl[0], g.tailLCtrl[1], g.tailL[0], g.tailL[1],
+	)
 	return sb.String()
 }
 

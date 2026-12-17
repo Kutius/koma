@@ -48,6 +48,16 @@ type DetectOptions struct {
 	// or from compact TargetControl -> enclosing TargetContainer.
 	ExpandParent bool
 
+	// LayoutOnly restricts detection to semantic layout/content blocks (cards, panels,
+	// sidebars, dialogs, cohesive heading+bullet sections/lists, and substantial
+	// paragraphs), filtering out small single-line labels and inline controls.
+	LayoutOnly bool
+
+	// LayoutMap is an optional precomputed semantic block index built via BuildLayoutMap.
+	// When LayoutOnly is true and LayoutMap is provided, Detect queries it in microseconds
+	// instead of rebuilding the block map on every cursor movement.
+	LayoutMap *LayoutMap
+
 	// OCRWords and OCRLines are optional cached OCR boxes (in Img coordinates).
 	// Detection works without either, and refines bounds with pixels when provided.
 	OCRWords []winapi.OCRWord
@@ -107,6 +117,17 @@ func Detect(img *image.RGBA, px, py int, opts DetectOptions) Target {
 		return Target{}
 	}
 
+	if opts.LayoutOnly {
+		lm := opts.LayoutMap
+		if lm == nil {
+			lm = BuildLayoutMap(img, region, scale, opts.UIARects)
+		}
+		if t := lm.Query(px, py, opts.ExpandParent); t.Valid {
+			return t
+		}
+		return detectHollowLayoutInRegion(img, region, px, py, scale, opts.ExpandParent, opts.UIARects)
+	}
+
 	roiHalfW := max(480, int(math.Round(560*float64(scale))))
 	roiHalfH := max(260, int(math.Round(400*float64(scale))))
 	roi := image.Rect(px-roiHalfW, py-roiHalfH, px+roiHalfW+1, py+roiHalfH+1).Intersect(region)
@@ -118,7 +139,7 @@ func Detect(img *image.RGBA, px, py int, opts DetectOptions) Target {
 	surf, surfOK := estimatePatchSurf(img, roi, px, py, max(8, roundPx(11, scale)), max(4, roundPx(5, scale)), scale)
 	var controls []boxCandidate
 	if surfOK {
-		controls = detectControlHierarchy(img, region, roi, px, py, surf, scale, opts.ExpandParent)
+		controls = detectControlHierarchy(img, region, roi, px, py, surf, scale, opts.ExpandParent, opts.ExpandParent)
 	}
 
 	// Fuse optional UIA rects (trimmed to nearby pixel gradient edges).
@@ -525,7 +546,7 @@ func estimatePatchSurf(img *image.RGBA, bounds image.Rectangle, px, py, rx, ry i
 }
 
 // detectControlHierarchy discovers enclosing controls and parent containers around (px, py).
-func detectControlHierarchy(img *image.RGBA, region, roi image.Rectangle, px, py int, surf rgb, scale float32, findParent bool) []boxCandidate {
+func detectControlHierarchy(img *image.RGBA, region, roi image.Rectangle, px, py int, surf rgb, scale float32, findParent, climbFromContainer bool) []boxCandidate {
 	boxes := detectBoxesForSurface(img, region, roi, px, py, px, py, surf, scale, nil)
 
 	if !findParent {
@@ -540,7 +561,7 @@ func detectControlHierarchy(img *image.RGBA, region, roi image.Rectangle, px, py
 			inner = &boxes[i]
 		}
 	}
-	if inner == nil || inner.kind == TargetContainer {
+	if inner == nil || (inner.kind == TargetContainer && !climbFromContainer) {
 		return boxes
 	}
 
@@ -841,28 +862,44 @@ func buildActiveOffsets(img *image.RGBA, roi image.Rectangle, px, py int, horizo
 func buildSpanProbeRows(img *image.RGBA, roi image.Rectangle, px, top, bot, py int, surf rgb, scale float32, dst []int) int {
 	h := bot - top
 	midY := (top + bot) / 2
-	// For tall cards, stay within ±48*scale of py (clamped to interior) plus top/bot padding;
-	// for compact buttons/pills, sample the middle 50% band + padding rows away from text center.
-	lo := top + max(2, min(roundPx(4, scale), h/5))
-	hi := bot - 1 - max(2, min(roundPx(4, scale), h/5))
-	if h > roundPx(120, scale) {
-		lo = max(lo, py-roundPx(48, scale))
-		hi = min(hi, py+roundPx(48, scale))
-	}
-	if lo > hi {
-		lo, hi = midY, midY
+	padLo := top + max(2, min(roundPx(6, scale), h/5))
+	padHi := bot - 1 - max(2, min(roundPx(6, scale), h/5))
+	if padLo > padHi {
+		padLo, padHi = midY, midY
 	}
 
-	candidates := [9]int{
-		lo,
-		lo + (hi-lo)/8,
-		lo + (hi-lo)*2/8,
-		lo + (hi-lo)*3/8,
-		midY,
-		lo + (hi-lo)*5/8,
-		lo + (hi-lo)*6/8,
-		lo + (hi-lo)*7/8,
-		hi,
+	var candidates [9]int
+	if h > roundPx(120, scale) {
+		// On tall cards/panels, include clean top & bottom padding bands alongside the local
+		// cursor band so internal charts, tables, or images never hide the true L/R card walls.
+		lo := max(padLo, py-roundPx(48, scale))
+		hi := min(padHi, py+roundPx(48, scale))
+		if lo > hi {
+			lo, hi = midY, midY
+		}
+		candidates = [9]int{
+			padLo,
+			min(padHi, padLo+roundPx(10, scale)),
+			lo,
+			(lo + midY) / 2,
+			midY,
+			(midY + hi) / 2,
+			hi,
+			max(padLo, padHi-roundPx(10, scale)),
+			padHi,
+		}
+	} else {
+		candidates = [9]int{
+			padLo,
+			padLo + (padHi-padLo)/8,
+			padLo + (padHi-padLo)*2/8,
+			padLo + (padHi-padLo)*3/8,
+			midY,
+			padLo + (padHi-padLo)*5/8,
+			padLo + (padHi-padLo)*6/8,
+			padLo + (padHi-padLo)*7/8,
+			padHi,
+		}
 	}
 	n := 0
 	for _, y := range candidates {
@@ -2356,6 +2393,162 @@ func trimUIARectToPixelEdges(img *image.RGBA, region, rc image.Rectangle, px, py
 		return rc
 	}
 	return image.Rect(l, t, r, b).Intersect(region)
+}
+
+func isLayoutBox(rc image.Rectangle, scale float32) bool {
+	wDip := float32(rc.Dx()) / scale
+	hDip := float32(rc.Dy()) / scale
+	// Distinct card, panel, sidebar, dialog, or layout section.
+	if wDip >= 88 && hDip >= 56 && wDip*hDip >= 7500 {
+		return true
+	}
+	// Wide horizontal layout strip (header bar, navigation bar, banner).
+	if wDip >= 260 && hDip >= 40 {
+		return true
+	}
+	return false
+}
+
+// verifyLayoutEdge checks a layout box's wall across nearly its full length (capping corner
+// inset at 24 DIP instead of 26% of height) so tall internal elements like bar-chart columns
+// inside a large card cannot masquerade as card walls.
+func verifyLayoutEdge(img *image.RGBA, bounds, rc image.Rectangle, horizontalEdge bool, fixedCoord, dirIn, dirOut int, scale float32) bool {
+	w, h := rc.Dx(), rc.Dy()
+	maxCorner := roundPx(24, scale)
+	var spanStart, spanEnd int
+	if horizontalEdge {
+		inset := min(maxCorner, w/5)
+		spanStart = rc.Min.X + inset
+		spanEnd = rc.Max.X - 1 - inset
+	} else {
+		inset := min(maxCorner, h/5)
+		spanStart = rc.Min.Y + inset
+		spanEnd = rc.Max.Y - 1 - inset
+	}
+	if spanEnd-spanStart < 4 {
+		return true
+	}
+
+	const nSamples = 18
+	spanLen := spanEnd - spanStart + 1
+	samples := min(nSamples, spanLen)
+	inOffset := clampInt(roundPx(4, scale), 2, max(2, min(w, h)/4))
+	outOffset := max(2, roundPx(2, scale))
+
+	hits := 0
+	startHit, endHit := false, false
+	for i := 0; i < samples; i++ {
+		u := spanStart + i*(spanLen-1)/(samples-1)
+		inPos := fixedCoord + inOffset*dirIn
+		justOutPos := fixedCoord + dirOut
+		extPos := fixedCoord + outOffset*dirOut
+		if !inAxisBounds(horizontalEdge, bounds, fixedCoord, inPos, justOutPos, extPos) {
+			continue
+		}
+		var cEdge, cIn, cJustOut, cExt rgb
+		if horizontalEdge {
+			cEdge, cIn, cJustOut, cExt = pxAt(img, u, fixedCoord), pxAt(img, u, inPos), pxAt(img, u, justOutPos), pxAt(img, u, extPos)
+		} else {
+			cEdge, cIn, cJustOut, cExt = pxAt(img, fixedCoord, u), pxAt(img, inPos, u), pxAt(img, justOutPos, u), pxAt(img, extPos, u)
+		}
+		if (colorDistSq(cIn, cExt) < borderMinDistSq && colorDistSq(cEdge, cIn) >= borderMinDistSq && colorDistSq(cEdge, cJustOut) >= borderMinDistSq) ||
+			(colorDistSq(cEdge, cExt) >= borderMinDistSq && colorDistSq(cIn, cExt) >= borderMinDistSq) {
+			hits++
+			if i == 0 {
+				startHit = true
+			}
+			if i == samples-1 {
+				endHit = true
+			}
+		}
+	}
+	return startHit && endHit && float32(hits)/float32(samples) >= 0.90
+}
+
+func verifyLayoutPerimeter(img *image.RGBA, region, rc image.Rectangle, scale float32) bool {
+	imgB := img.Bounds()
+	isClippedL := region != imgB && rc.Min.X == region.Min.X && region.Min.X > imgB.Min.X
+	isClippedR := region != imgB && rc.Max.X == region.Max.X && region.Max.X < imgB.Max.X
+	isClippedT := region != imgB && rc.Min.Y == region.Min.Y && region.Min.Y > imgB.Min.Y
+	isClippedB := region != imgB && rc.Max.Y == region.Max.Y && region.Max.Y < imgB.Max.Y
+
+	if !isClippedL && !verifyLayoutEdge(img, imgB, rc, false, rc.Min.X, +1, -1, scale) {
+		return false
+	}
+	if !isClippedR && !verifyLayoutEdge(img, imgB, rc, false, rc.Max.X-1, -1, +1, scale) {
+		return false
+	}
+	if !isClippedT && !verifyLayoutEdge(img, imgB, rc, true, rc.Min.Y, +1, -1, scale) {
+		return false
+	}
+	if !isClippedB && !verifyLayoutEdge(img, imgB, rc, true, rc.Max.Y-1, -1, +1, scale) {
+		return false
+	}
+	return true
+}
+
+// DetectHollowLayout runs only the perimeter-verified hollow-card fallback (for 1px-bordered
+// cards whose interior color matches the page background identically), skipping LayoutMap
+// lookup so callers that already queried a cached LayoutMap avoid redundant work.
+func DetectHollowLayout(img *image.RGBA, px, py int, opts DetectOptions) Target {
+	scale := normalizeScale(opts.Scale)
+	region, ok := validRegion(img, opts.Region)
+	if !ok || !image.Pt(px, py).In(region) {
+		return Target{}
+	}
+	return detectHollowLayoutInRegion(img, region, px, py, scale, opts.ExpandParent, opts.UIARects)
+}
+
+func detectHollowLayoutInRegion(img *image.RGBA, region image.Rectangle, px, py int, scale float32, expandParent bool, uiaRects []image.Rectangle) Target {
+	roiHalfW := max(640, int(math.Round(720*float64(scale))))
+	roiHalfH := max(360, int(math.Round(520*float64(scale))))
+	roi := image.Rect(px-roiHalfW, py-roiHalfH, px+roiHalfW+1, py+roiHalfH+1).Intersect(region)
+	if roi.Empty() {
+		return Target{}
+	}
+	surf, surfOK := estimatePatchSurf(img, roi, px, py, max(8, roundPx(11, scale)), max(4, roundPx(5, scale)), scale)
+	var controls []boxCandidate
+	if surfOK {
+		controls = detectControlHierarchy(img, region, roi, px, py, surf, scale, true, expandParent)
+	}
+	if len(uiaRects) > 0 {
+		controls = fuseUIARects(img, region, px, py, scale, uiaRects, controls)
+	}
+	sortBoxesByArea(controls)
+	return arbitrateLayoutTarget(img, region, scale, expandParent, controls)
+}
+
+func arbitrateLayoutTarget(img *image.RGBA, region image.Rectangle, scale float32, expandParent bool, controls []boxCandidate) Target {
+	var innerLayout, outerLayout *boxCandidate
+	for i := range controls {
+		c := &controls[i]
+		if !isLayoutBox(c.rect, scale) {
+			continue
+		}
+		if !c.fromUIA && !verifyLayoutPerimeter(img, region, c.rect, scale) {
+			continue
+		}
+		if innerLayout == nil {
+			innerLayout = c
+			continue
+		}
+		if outerLayout == nil && c.rect != innerLayout.rect && boxContainsWithMargin(c.rect, innerLayout.rect, roundPx(2, scale)) {
+			if c.rect.Dx()*c.rect.Dy() > innerLayout.rect.Dx()*innerLayout.rect.Dy()*3/2 {
+				outerLayout = c
+				break
+			}
+		}
+	}
+	chosen := innerLayout
+	if expandParent && outerLayout != nil {
+		chosen = outerLayout
+	}
+	if chosen == nil {
+		return Target{}
+	}
+	c := *chosen
+	c.kind = TargetContainer
+	return makeBoxTarget(region, scale, c)
 }
 
 func arbitrateTarget(

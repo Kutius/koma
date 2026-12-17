@@ -626,6 +626,21 @@ func Pill(kind Kind) Surface {
 	return Surface{Kind: kind, Preset: PresetPill, Shadow: true, CursorLite: true}
 }
 
+// Composer returns a high-legibility frosted Liquid Glass surface tuned for
+// floating inline text inputs over arbitrary busy desktop screenshots.
+func Composer(kind Kind) Surface {
+	return Surface{
+		Kind:       kind,
+		Preset:     PresetLens,
+		Density:    0.82,
+		Floor:      0.78,
+		Keep:       0.84,
+		Blur:       8.5,
+		Shadow:     true,
+		CursorLite: true,
+	}
+}
+
 // BuildMaterial tracks press glow and spring-smoothed cursor rim light for an element.
 func (s Surface) BuildMaterial(e ui.Element) ui.Material {
 	if !s.CursorLite && s.Preset == PresetCard {

@@ -323,8 +323,6 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 				if glassChip(c, inks, "马赛克", false) {
 					p.activeTool = canvas.ToolPixelate
 				}
-				glassSep(c, inks)
-				p.renderMagneticSnapChip(c, subTheme)
 			case canvas.ToolCutout:
 				p.renderCutoutControls(c, subTheme)
 			case canvas.ToolLoupe:

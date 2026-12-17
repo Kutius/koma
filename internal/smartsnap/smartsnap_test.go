@@ -668,6 +668,64 @@ func TestDetectHiDPI_GradientText_And_DegenerateSafety(t *testing.T) {
 	}
 }
 
+func TestLayoutOnlySnapsCardsAndIgnoresTextAndSmallControls(t *testing.T) {
+	img := newSolidRGBA(900, 600, color.RGBA{241, 245, 249, 255})
+
+	// 1. Standalone pill button (small control outside any card) -> must be ignored in LayoutOnly.
+	pill := image.Rect(60, 80, 220, 116)
+	fillRoundedRectAA(img, pill, 18, color.RGBA{37, 99, 235, 255})
+	drawGlyphWord(img, 96, 91, 14, "Submit", color.RGBA{255, 255, 255, 255})
+
+	// 2. Standalone text line on blank background -> must be ignored in LayoutOnly.
+	drawGlyphWord(img, 60, 180, 16, "Plain paragraph line", color.RGBA{15, 23, 42, 255})
+
+	// 3. White card (300, 80)..(660, 320) containing text AND a small green button (340, 180)..(460, 214).
+	card := image.Rect(300, 80, 660, 320)
+	drawRoundedRect(img, card, 12, color.RGBA{255, 255, 255, 255}, color.RGBA{203, 213, 225, 255}, 1.0)
+	drawGlyphWord(img, 340, 120, 16, "Latency Budget", color.RGBA{15, 23, 42, 255})
+	btn := image.Rect(340, 180, 460, 214)
+	fillRoundedRectAA(img, btn, 8, color.RGBA{16, 185, 129, 255})
+	drawGlyphWord(img, 366, 190, 14, "Deploy", color.RGBA{255, 255, 255, 255})
+
+	opts := DetectOptions{LayoutOnly: true}
+
+	// Standalone pill button -> no layout snap.
+	if got := Detect(img, 140, 98, opts); got.Valid {
+		t.Fatalf("LayoutOnly should ignore standalone small pill button, got %+v", got)
+	}
+	// Standalone text line -> no layout snap.
+	if got := Detect(img, 120, 188, opts); got.Valid {
+		t.Fatalf("LayoutOnly should ignore standalone text line, got %+v", got)
+	}
+	// Hovering text INSIDE card -> snaps directly to the enclosing card (TargetContainer), NOT the text line!
+	gotTextInCard := Detect(img, 390, 128, opts)
+	if !gotTextInCard.Valid || gotTextInCard.Kind != TargetContainer {
+		t.Fatalf("LayoutOnly on text inside card: got Valid=%v Kind=%v, want TargetContainer", gotTextInCard.Valid, gotTextInCard.Kind)
+	}
+	assertRectClose(t, "LayoutOnly text inside card -> card", gotTextInCard.TightRect, card, 4)
+
+	// Hovering small button INSIDE card -> climbs out to the enclosing card, NOT the small button!
+	gotBtnInCard := Detect(img, 400, 197, opts)
+	if !gotBtnInCard.Valid || gotBtnInCard.Kind != TargetContainer {
+		t.Fatalf("LayoutOnly on small button inside card: got Valid=%v Kind=%v, want TargetContainer", gotBtnInCard.Valid, gotBtnInCard.Kind)
+	}
+	assertRectClose(t, "LayoutOnly button inside card -> card", gotBtnInCard.TightRect, card, 4)
+
+	// 4. Chart card with tall interior bars -> hovering between bars snaps to the FULL chart card,
+	//    never a phantom slice bounded by bar columns!
+	chartCard := image.Rect(100, 350, 740, 560)
+	drawRoundedRect(img, chartCard, 12, color.RGBA{30, 41, 59, 255}, color.RGBA{51, 65, 85, 255}, 1.0)
+	for i, barH := range []int{110, 140, 95, 130} {
+		bx := 200 + i*100
+		fillRoundedRectAA(img, image.Rect(bx, 530-barH, bx+40, 530), 6, color.RGBA{14, 165, 233, 255})
+	}
+	gotChart := Detect(img, 360, 460, opts)
+	if !gotChart.Valid || gotChart.Kind != TargetContainer {
+		t.Fatalf("LayoutOnly inside chart card: got Valid=%v Kind=%v, want TargetContainer", gotChart.Valid, gotChart.Kind)
+	}
+	assertRectClose(t, "LayoutOnly chart card -> full card", gotChart.TightRect, chartCard, 5)
+}
+
 func build2560x1440Scene() *image.RGBA {
 	img := newSolidRGBA(2560, 1440, color.RGBA{241, 245, 249, 255})
 

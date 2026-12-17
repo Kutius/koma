@@ -428,6 +428,23 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 			ovLight := NewTestOverlayView(a, brightBg, canvas.ToolRect)
 			ttOvLight := newGlassPreviewTester(ovLight.View, 860, 520)
 			savePreview(t, dumpDir, "v3_06_qq_overlay_light_bg.png", ttOvLight.Image())
+
+			// Annotation craft & Apple inline text composer QA previews
+			savePreview(t, dumpDir, "v3_12_annotation_showcase.png", renderModernAnnotationShowcase())
+
+			ovTxt := NewTestOverlayView(a, sample, canvas.ToolText)
+			ttOvTxt := newGlassPreviewTester(ovTxt.View, 860, 520)
+			ttOvTxt.ClickAt(280, 250)
+			if !ovTxt.TextEditing() {
+				t.Fatalf("v3_13: expected TextEditing()=true after ClickAt(280,250)")
+			}
+			ttOvTxt.Type("关键延迟指标")
+			ttOvTxt.Advance(400 * time.Millisecond)
+			savePreview(t, dumpDir, "v3_13_inline_text_composer_glass.png", ttOvTxt.Image())
+
+			_ = ttOvTxt.Click("底色")
+			ttOvTxt.Advance(250 * time.Millisecond)
+			savePreview(t, dumpDir, "v3_13b_inline_text_composer_pill.png", ttOvTxt.Image())
 		}
 
 		// Corner gear button opens Settings sheet from Studio
@@ -707,6 +724,63 @@ func renderModernMosaicShowcase() *image.RGBA {
 		{ID: 10, Kind: canvas.ToolPixelate, MosaicStyle: canvas.MosaicCrystal, Start: canvas.PointF{X: 446, Y: 314}, End: canvas.PointF{X: 770, Y: 372}, BlockSize: 14},
 	}
 	return canvas.RenderRasterEffects(base, anns)
+}
+
+func renderModernAnnotationShowcase() *image.RGBA {
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" width="880" height="440" viewBox="0 0 880 440">
+		<rect width="880" height="440" fill="#EFF2F7"/>
+		<rect x="24" y="24" width="404" height="392" rx="18" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+		<text x="48" y="60" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="17" font-weight="700">Light Surface · Modern Annotations</text>
+		<rect x="48" y="84" width="150" height="68" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+		<text x="64" y="114" fill="#334155" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">API Gateway</text>
+		<text x="64" y="136" fill="#64748B" font-family="Segoe UI, sans-serif" font-size="12">99.98% healthy</text>
+		<rect x="234" y="84" width="170" height="68" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+		<text x="250" y="114" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Latency Budget</text>
+		<text x="250" y="136" fill="#64748B" font-family="Segoe UI, sans-serif" font-size="12">Target &lt; 16.0 ms</text>
+		<text x="52" y="220" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="14">Highlighted key metric line for instant review</text>
+
+		<rect x="452" y="24" width="404" height="392" rx="18" fill="#131620" stroke="#262C3C" stroke-width="1.5"/>
+		<text x="476" y="60" fill="#F8FAFC" font-family="Segoe UI, sans-serif" font-size="17" font-weight="700">Dark Surface · Modern Annotations</text>
+		<rect x="476" y="84" width="150" height="68" rx="10" fill="#1B2030" stroke="#2D3548" stroke-width="1"/>
+		<text x="492" y="114" fill="#E2E8F0" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">API Gateway</text>
+		<text x="492" y="136" fill="#94A3B8" font-family="Segoe UI, sans-serif" font-size="12">99.98% healthy</text>
+		<rect x="662" y="84" width="170" height="68" rx="10" fill="#1B2030" stroke="#2D3548" stroke-width="1"/>
+		<text x="678" y="114" fill="#F8FAFC" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Latency Budget</text>
+		<text x="678" y="136" fill="#94A3B8" font-family="Segoe UI, sans-serif" font-size="12">Target &lt; 16.0 ms</text>
+		<text x="480" y="220" fill="#E2E8F0" font-family="Segoe UI, sans-serif" font-size="14">Highlighted key metric line for instant review</text>
+	</svg>`
+	parsed, err := ui.ParseSVG([]byte(svg))
+	if err != nil {
+		return nil
+	}
+	base := parsed.Image(880, 440, color.White)
+	for i := 3; i < len(base.Pix); i += 4 {
+		base.Pix[i] = 255
+	}
+	p := canvas.DefaultPalette
+	anns := []canvas.Annotation{
+		// Light card
+		{ID: 1, Kind: canvas.ToolRect, Start: canvas.PointF{X: 44, Y: 80}, End: canvas.PointF{X: 202, Y: 156}, Color: p[4].Color, StrokeWidth: 3, Rounded: true},
+		{ID: 2, Kind: canvas.ToolArrow, Start: canvas.PointF{X: 210, Y: 184}, End: canvas.PointF{X: 248, Y: 146}, Color: p[0].Color, StrokeWidth: 4},
+		{ID: 3, Kind: canvas.ToolCounter, Start: canvas.PointF{X: 48, Y: 84}, Color: p[4].Color, CounterNum: 1},
+		{ID: 4, Kind: canvas.ToolCounter, Start: canvas.PointF{X: 238, Y: 84}, Color: p[1].Color, CounterNum: 2},
+		{ID: 5, Kind: canvas.ToolHighlighter, Points: []canvas.PointF{{X: 52, Y: 215}, {X: 356, Y: 215}}, Color: p[2].Color, StrokeWidth: 4},
+		{ID: 6, Kind: canvas.ToolText, Start: canvas.PointF{X: 60, Y: 256}, Color: p[0].Color, Text: "关键路径 · 14.2 ms", FontSize: 16, Filled: true},
+		{ID: 7, Kind: canvas.ToolText, Start: canvas.PointF{X: 242, Y: 256}, Color: p[5].Color, Text: "Smooth Stroke", FontSize: 18, Filled: false},
+		{ID: 8, Kind: canvas.ToolRect, Start: canvas.PointF{X: 52, Y: 312}, End: canvas.PointF{X: 214, Y: 374}, Color: p[3].Color, StrokeWidth: 3, Rounded: true, Filled: true},
+		{ID: 9, Kind: canvas.ToolEllipse, Start: canvas.PointF{X: 240, Y: 312}, End: canvas.PointF{X: 396, Y: 374}, Color: p[6].Color, StrokeWidth: 3},
+		// Dark card
+		{ID: 10, Kind: canvas.ToolRect, Start: canvas.PointF{X: 472, Y: 80}, End: canvas.PointF{X: 630, Y: 156}, Color: p[4].Color, StrokeWidth: 3, Rounded: true},
+		{ID: 11, Kind: canvas.ToolArrow, Start: canvas.PointF{X: 638, Y: 184}, End: canvas.PointF{X: 676, Y: 146}, Color: p[0].Color, StrokeWidth: 4},
+		{ID: 12, Kind: canvas.ToolCounter, Start: canvas.PointF{X: 476, Y: 84}, Color: p[4].Color, CounterNum: 1},
+		{ID: 13, Kind: canvas.ToolCounter, Start: canvas.PointF{X: 666, Y: 84}, Color: p[1].Color, CounterNum: 2},
+		{ID: 14, Kind: canvas.ToolHighlighter, Points: []canvas.PointF{{X: 480, Y: 215}, {X: 784, Y: 215}}, Color: p[2].Color, StrokeWidth: 4},
+		{ID: 15, Kind: canvas.ToolText, Start: canvas.PointF{X: 488, Y: 256}, Color: p[0].Color, Text: "关键路径 · 14.2 ms", FontSize: 16, Filled: true},
+		{ID: 16, Kind: canvas.ToolText, Start: canvas.PointF{X: 670, Y: 256}, Color: p[7].Color, Text: "Smooth Stroke", FontSize: 18, Filled: false},
+		{ID: 17, Kind: canvas.ToolRect, Start: canvas.PointF{X: 480, Y: 312}, End: canvas.PointF{X: 642, Y: 374}, Color: p[3].Color, StrokeWidth: 3, Rounded: true, Filled: true},
+		{ID: 18, Kind: canvas.ToolEllipse, Start: canvas.PointF{X: 668, Y: 312}, End: canvas.PointF{X: 824, Y: 374}, Color: p[6].Color, StrokeWidth: 3},
+	}
+	return canvas.RenderComposite(base, anns)
 }
 
 func savePreview(t *testing.T, dir, name string, img *image.RGBA) {
