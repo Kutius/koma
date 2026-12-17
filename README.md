@@ -55,15 +55,15 @@
 
 ## 下载与安装
 
-前往 [Releases](https://github.com/Kutius/koma/releases) 下载：
+前往 [Releases](https://github.com/Kutius/koma/releases) 点击页面顶部「快速下载」表格或下载对应包：
 
-- **Windows 便携版**：`Koma.exe`（x64 单文件，双击即用）
-- **Windows 安装程序**：`koma-setup-<version>-amd64.exe`（x64）或 `koma-setup-<version>-arm64.exe`（ARM64），支持应用内差分自动更新
+- **Windows 安装程序（推荐）**：`Koma-<version>-Windows-x64-Setup.exe`（绝大多数 Windows 电脑）或 `Koma-<version>-Windows-ARM64-Setup.exe`（ARM64），支持应用内差分自动更新
+- **Windows 便携版**：`Koma-<version>-Windows-x64-Portable.exe`（x64 单文件，双击即用）
 - **macOS 一键安装（Apple Silicon / M 系列，推荐）**：
   ```sh
   curl -fsSL https://github.com/Kutius/koma/releases/latest/download/install.sh | sh
   ```
-- **macOS 手动安装（Apple Silicon / M 系列）**：下载 `koma-<version>-arm64.zip` 解压后拖入「应用程序」（未公证构建，若首次打开提示无法验证，可在终端执行 `xattr -cr /Applications/Koma.app`）
+- **macOS 手动安装（Apple Silicon / M 系列）**：下载 `Koma-<version>-macOS-AppleSilicon.zip` 解压后拖入「应用程序」（未公证构建，若首次打开提示无法验证，可在终端执行 `xattr -cr /Applications/Koma.app`）
 
 ## 快捷键
 

@@ -119,18 +119,39 @@ jobs:
       - name: Clean up signing certificate
         if: always()
         run: rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/certificate.pass"
-      - name: Upload portable Koma.exe and macOS .zip
+      - name: Upload portable Windows .exe, macOS .zip, and set friendly asset labels
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.draft-release.outputs.tag }}
         run: |
           set -euo pipefail
           ver="${TAG#v}"
-          (cd build/darwin-arm64 && zip -qry "koma-${ver}-arm64.zip" Koma.app)
+          portable="build/windows-amd64/Koma-${ver}-Windows-x64-Portable.exe"
+          mac_zip="build/darwin-arm64/Koma-${ver}-macOS-AppleSilicon.zip"
+          cp build/windows-amd64/Koma.exe "$portable"
+          (cd build/darwin-arm64 && zip -qry "Koma-${ver}-macOS-AppleSilicon.zip" Koma.app)
           gh release upload "$TAG" \
-            build/windows-amd64/Koma.exe \
-            "build/darwin-arm64/koma-${ver}-arm64.zip" \
+            "$portable" \
+            "$mac_zip" \
             --repo "$GITHUB_REPOSITORY" --clobber
+
+          # Keep MyGo-managed installer filenames untouched (required by install.ps1 & SHA256SUMS),
+          # while setting self-explanatory display labels in the GitHub Releases asset list.
+          # Use the list endpoint because /releases/tags/<tag> returns 404 while the release is a draft.
+          assets_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" --jq ".[] | select(.tag_name == \"${TAG}\") | .assets")"
+          set_label() {
+            local raw_name="$1"
+            local display_label="$2"
+            local asset_id
+            asset_id="$(printf '%s' "$assets_json" | jq -r --arg n "$raw_name" '.[] | select(.name == $n) | .id' | head -n1)"
+            if [ -n "$asset_id" ]; then
+              gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" \
+                -f name="$raw_name" \
+                -f label="$display_label" > /dev/null
+            fi
+          }
+          set_label "koma-setup-${ver}-amd64.exe" "Koma-${ver}-Windows-x64-Setup.exe"
+          set_label "koma-setup-${ver}-arm64.exe" "Koma-${ver}-Windows-ARM64-Setup.exe"
 
   publish:
     needs: [draft-release, build]
@@ -149,12 +170,13 @@ jobs:
           ver="${TAG#v}"
           assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
           for required in \
-            "Koma.exe" \
+            "Koma-${ver}-Windows-x64-Portable.exe" \
+            "Koma-${ver}-macOS-AppleSilicon.zip" \
             "SHA256SUMS" \
+            "install.ps1" \
             "install.sh" \
             "koma-setup-${ver}-amd64.exe" \
             "koma-setup-${ver}-arm64.exe" \
-            "koma-${ver}-arm64.zip" \
             "update-windows-amd64.json" \
             "update-windows-arm64.json" \
             "update-darwin-arm64.json"; do
@@ -170,6 +192,7 @@ jobs:
         run: |
           set -euo pipefail
           ver="${TAG#v}"
+          dl="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
           notes_file="$(mktemp)"
 
           changelog_body="$(awk -v ver="$ver" '
@@ -189,13 +212,16 @@ jobs:
             echo ""
             printf '%s\n' "$changelog_body"
             echo ""
-            echo "### 下载说明"
+            echo "### 快速下载"
             echo ""
-            echo "- **Windows 便携版（免安装）**：直接下载 \`Koma.exe\` 运行（Windows x64）。"
-            echo "- **Windows 安装程序**：下载 \`koma-setup-${ver}-amd64.exe\`（x64）或 \`koma-setup-${ver}-arm64.exe\`（ARM64）。"
-            echo "- **macOS 一键安装（Apple Silicon / M 系列，推荐）**：在终端执行 \`curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install.sh | sh\`，自动校验签名并安装到应用程序。"
-            echo "- **macOS 手动安装（Apple Silicon / M 系列）**：下载 \`koma-${ver}-arm64.zip\` 解压后拖入「应用程序」（未公证构建，若首次打开提示无法验证，可在终端执行 \`xattr -cr /Applications/Koma.app\`）。"
-            echo "- **已安装旧版本用户**：可直接通过应用内「检查更新」自动下载差分增量包升级。"
+            echo "| 平台 | 下载 | 说明 |"
+            echo "| :--- | :--- | :--- |"
+            echo "| **Windows (x64)** | [安装版（推荐）](${dl}/koma-setup-${ver}-amd64.exe) · [免安装便携版](${dl}/Koma-${ver}-Windows-x64-Portable.exe) | 绝大多数 Windows 电脑 |"
+            echo "| **Windows (ARM64)** | [安装版](${dl}/koma-setup-${ver}-arm64.exe) | 骁龙等 ARM 笔记本 |"
+            echo "| **macOS (M 系列)** | [Apple Silicon (.zip)](${dl}/Koma-${ver}-macOS-AppleSilicon.zip) | 解压后拖入「应用程序」 |"
+            echo ""
+            echo "- **macOS 一键安装（推荐）**：\`curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install.sh | sh\`（自动校验签名并安装；手动解压首次打开若提示无法验证，可执行 \`xattr -cr /Applications/Koma.app\`）。"
+            echo "- **已安装旧版本用户**：直接在应用内点「检查更新」即可自动增量升级。"
 
             is_pre=0
             if [[ "$TAG" == *-* ]]; then
