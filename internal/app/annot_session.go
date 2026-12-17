@@ -98,6 +98,7 @@ func newAnnotSession(maxBlock int, onPushUndo, onMarkDirty func()) annotSession 
 		counterSize:     14,
 		blockSize:       14,
 		loupeZoom:       2.0,
+		cutoutSeam:      cutout.SeamTear,
 		snapSession:     snapSession{magneticSnap: true},
 		nextCounter:     1,
 		selectedIdx:     -1,
@@ -1354,8 +1355,8 @@ var cutoutSeamOrder = []struct {
 	style cutout.SeamStyle
 	tip   string
 }{
-	{cutout.SeamCrease, "沿折叠处保留折痕线"},
 	{cutout.SeamTear, "沿折叠处渲染微锯齿撕线"},
+	{cutout.SeamCrease, "沿折叠处保留折痕线"},
 	{cutout.SeamNone, "无缝拼接，不绘制接缝"},
 }
 

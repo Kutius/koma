@@ -34,14 +34,14 @@ const (
 type SeamStyle uint8
 
 const (
-	SeamCrease SeamStyle = iota // "折痕" (Default): refined 3px optical paper/glass fold crease + adaptive hairline + 4px outer V-notches
-	SeamTear                    // "撕线": anti-aliased fine micro-sawtooth tear line (amplitude ~2.2px*scale, period ~8px*scale) + soft shadow
+	SeamTear   SeamStyle = iota // "撕线" (Default): anti-aliased fine micro-sawtooth tear line (amplitude ~2.2px*scale, period ~8px*scale) + soft shadow
+	SeamCrease                  // "折痕": refined 3px optical paper/glass fold crease + adaptive hairline + 4px outer V-notches
 	SeamNone                    // "无痕": pure 0px seamless pixel splice
 )
 
 var seamStyleNames = [...]string{
-	SeamCrease: "折痕",
 	SeamTear:   "撕线",
+	SeamCrease: "折痕",
 	SeamNone:   "无痕",
 }
 
@@ -50,7 +50,7 @@ func (s SeamStyle) Name() string {
 	if int(s) >= 0 && int(s) < len(seamStyleNames) {
 		return seamStyleNames[s]
 	}
-	return "折痕"
+	return "撕线"
 }
 
 // Band represents a validated interior row or column interval [Start, End) to splice out.
@@ -206,10 +206,10 @@ func Apply(src *image.RGBA, band Band, seam SeamStyle, scale float32) *image.RGB
 	switch seam {
 	case SeamNone:
 		return dst
-	case SeamTear:
-		renderTearSeam(dst, src, sb, band, cutLen, sc)
-	default:
+	case SeamCrease:
 		renderCreaseSeam(dst, band, sc)
+	default:
+		renderTearSeam(dst, src, sb, band, cutLen, sc)
 	}
 	return dst
 }

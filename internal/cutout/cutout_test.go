@@ -22,8 +22,8 @@ func TestSeamStyleNames(t *testing.T) {
 	if got := SeamNone.Name(); got != "无痕" {
 		t.Fatalf("SeamNone.Name() = %q, want 无痕", got)
 	}
-	if got := SeamStyle(99).Name(); got != "折痕" {
-		t.Fatalf("out-of-range SeamStyle.Name() = %q, want 折痕", got)
+	if got := SeamStyle(99).Name(); got != "撕线" {
+		t.Fatalf("out-of-range SeamStyle.Name() = %q, want 撕线", got)
 	}
 }
 

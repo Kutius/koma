@@ -124,6 +124,9 @@ func TestOverlayKomaCutWorkflow(t *testing.T) {
 	if ov.ActiveTool() != canvas.ToolCutout {
 		t.Fatalf("expected K shortcut to activate ToolCutout, got %v", ov.ActiveTool())
 	}
+	if ov.pane.cutoutSeam != cutout.SeamTear {
+		t.Fatalf("expected default ToolCutout seam style to be SeamTear, got %v", ov.pane.cutoutSeam)
+	}
 	for _, chip := range []string{"折痕", "撕线", "无痕", "自动", "横折", "竖折"} {
 		if _, ok := tt.Find(chip); !ok {
 			t.Fatalf("expected %q chip in ToolCutout sub-bar", chip)
