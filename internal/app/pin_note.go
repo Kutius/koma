@@ -123,8 +123,11 @@ func (a *App) registerPinWindow(pw *PinWindow, title string, x, y, w, h int) {
 		CornerRadius: 12,
 		Content:      ui.View(pw.view),
 	})
+	pw.lastWinW, pw.lastWinH = w, h
 	pw.setWindow(win)
+	pw.syncWindowConstraints()
 	configureFloatingWindow(win, false)
+	win.OnResize(pw.handleWindowResize)
 
 	a.mu.Lock()
 	a.pins = append(a.pins, pw)
@@ -365,6 +368,7 @@ func (p *PinWindow) renderColorPinView(c *ui.Context, hovered bool) {
 		}
 		pt.Stroke(r, rimCol, 11, 1.5)
 		p.drawHUDIfActive(pt, r)
+		p.scheduleResizeEndIfNeeded(pt)
 	})
 
 	// Sibling interactive color format rows
@@ -395,7 +399,7 @@ func (p *PinWindow) renderColorPinView(c *ui.Context, hovered bool) {
 		}
 	})
 
-	if hovered {
+	if hovered && !p.isActivelyResizing() {
 		p.renderSimplePinHoverBar(c, func() { p.copyTextValue(hexStr) })
 	}
 }
@@ -473,9 +477,10 @@ func (p *PinWindow) renderTextPinView(c *ui.Context, hovered bool) {
 		}
 		pt.Stroke(r, rimCol, 11, 1.5)
 		p.drawHUDIfActive(pt, r)
+		p.scheduleResizeEndIfNeeded(pt)
 	})
 
-	if hovered {
+	if hovered && !p.isActivelyResizing() {
 		p.renderSimplePinHoverBar(c, func() { p.copyTextValue(p.noteText) })
 	}
 }

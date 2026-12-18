@@ -101,6 +101,7 @@ type App struct {
 	persistHistory     bool
 	historyDataDir     string
 	windowCaptureStyle WindowCaptureStyle
+	pinLockAspectRatio bool
 
 	// Offline OCR engine selection, preferences & on-demand PP-OCRv6 model manager
 	ocrEngine       ocr.Engine
@@ -158,6 +159,7 @@ func New() *App {
 		showDockIcon:       true,
 		saveFormat:         SaveFormatPNG,
 		windowCaptureStyle: WindowCaptureRounded,
+		pinLockAspectRatio: true,
 		ocrEngine:          ocr.EngineSystem,
 		hotkeys:            hotkeys,
 		localShortcuts:     localShortcuts,

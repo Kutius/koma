@@ -3,9 +3,11 @@ package app
 import (
 	"image"
 	"image/color"
+	"math"
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 	"weak"
 
 	"github.com/egoist/mygo"
@@ -407,5 +409,173 @@ func TestPinVisibilityAndClickThroughStateTransitions(t *testing.T) {
 	a.RestoreAllPinsClickThrough()
 	if a.HasClickThroughPins() {
 		t.Fatalf("expected HasClickThroughPins() == false after final restore")
+	}
+}
+
+func TestPinAspectRatioLockLifecycleAndConstraints(t *testing.T) {
+	a := New()
+	a.skipPinNativeWindowForTest = true
+
+	// 1. Normal image pin locks aspect ratio by default and updates across rotate / collapse / expand.
+	img := makeSolidTestImage(400, 200, color.RGBA{R: 30, G: 98, B: 240, A: 255})
+	a.OpenPin(img, 0, 0, 1.0)
+	pins := a.snapshotPins()
+	if len(pins) != 1 {
+		t.Fatalf("expected 1 pin, got %d", len(pins))
+	}
+	pw := pins[0]
+	if !pw.isLockAspect() {
+		t.Fatalf("expected new image pin to lock aspect ratio by default")
+	}
+	if got := pw.effectiveAspectRatio(); math.Abs(got-2.0) > 1e-6 {
+		t.Fatalf("initial effectiveAspectRatio() = %.4f, want 2.0", got)
+	}
+	if mw, mh := pw.minWindowSize(); mw != 80 || mh != 54 {
+		t.Fatalf("normal pin minWindowSize() = (%d, %d), want (80, 54)", mw, mh)
+	}
+
+	// Rotating 90 deg CW swaps natural aspect ratio from 2.0 -> 0.5.
+	pw.transformImage(rotateRGBA90CW, "已旋转 90°")
+	if got := pw.effectiveAspectRatio(); math.Abs(got-0.5) > 1e-6 {
+		t.Fatalf("post-rotate effectiveAspectRatio() = %.4f, want 0.5", got)
+	}
+
+	// Collapsing clears aspect & min-size constraints so 36px pill height is unconstrained; expand restores both.
+	pw.toggleCollapse()
+	if got := pw.effectiveAspectRatio(); got != 0 {
+		t.Fatalf("collapsed effectiveAspectRatio() = %.4f, want 0", got)
+	}
+	if mw, mh := pw.minWindowSize(); mw != 0 || mh != 0 {
+		t.Fatalf("collapsed minWindowSize() = (%d, %d), want (0, 0)", mw, mh)
+	}
+	pw.toggleCollapse()
+	if got := pw.effectiveAspectRatio(); math.Abs(got-0.5) > 1e-6 {
+		t.Fatalf("expanded effectiveAspectRatio() = %.4f, want 0.5", got)
+	}
+
+	// 2. Context menu exposes checkbox "锁定纵横比" only on normal image pins and toggles per-pin lock.
+	findAspectItem := func(p *PinWindow) *mygo.MenuItem {
+		for _, it := range p.buildContextMenuItems() {
+			if it.Label == "锁定纵横比" {
+				return it
+			}
+		}
+		return nil
+	}
+	item := findAspectItem(pw)
+	if item == nil || item.Type != mygo.MenuItemCheckbox || !item.Checked {
+		t.Fatalf("expected checked checkbox 锁定纵横比 on normal image pin, got %+v", item)
+	}
+	item.Click(item, nil)
+	if pw.isLockAspect() || pw.effectiveAspectRatio() != 0 {
+		t.Fatalf("expected clicking checkbox to unlock aspect ratio: lock=%v ratio=%.4f", pw.isLockAspect(), pw.effectiveAspectRatio())
+	}
+	item = findAspectItem(pw)
+	if item == nil || item.Checked {
+		t.Fatalf("expected unchecked 锁定纵横比 after toggle off, got %+v", item)
+	}
+	item.Click(item, nil)
+	if !pw.isLockAspect() || math.Abs(pw.effectiveAspectRatio()-0.5) > 1e-6 {
+		t.Fatalf("expected second click to re-lock aspect ratio: lock=%v ratio=%.4f", pw.isLockAspect(), pw.effectiveAspectRatio())
+	}
+
+	// 3. Tall scroll, text, and color pins stay free-resizing and omit the checkbox.
+	tallPin := &PinWindow{
+		app: a, kind: pinKindImage, imgW: 400, imgH: 3600, baseW: 400, baseH: 800,
+		imgAspect: 9.0, tallScroll: true, lockAspect: true, scale: 1.0,
+	}
+	textPin := a.OpenTextPin("Free resize text note")
+	colorPin := a.OpenColorPin(ui.RGB(0x1E, 0x62, 0xF0))
+	for name, p := range map[string]*PinWindow{"tallScroll": tallPin, "text": textPin, "color": colorPin} {
+		if got := p.effectiveAspectRatio(); got != 0 {
+			t.Fatalf("%s pin effectiveAspectRatio() = %.4f, want 0", name, got)
+		}
+		if findAspectItem(p) != nil {
+			t.Fatalf("%s pin should not show 锁定纵横比 menu item", name)
+		}
+	}
+
+	// 4. Extreme-aspect strips never produce minWindowSize that forces width/height to jump larger than base size.
+	wideStrip := &PinWindow{
+		app: a, kind: pinKindImage, imgW: 400, imgH: 24, baseW: 400, baseH: 64,
+		imgAspect: 24.0 / 400.0, lockAspect: true, scale: 1.0,
+	}
+	mw, mh := wideStrip.minWindowSize()
+	if float64(mh)*wideStrip.effectiveAspectRatio() > wideStrip.baseW+1 {
+		t.Fatalf("wide strip minWindowSize=(%d,%d) would explode width beyond baseW=%.0f at ratio=%.2f",
+			mw, mh, wideStrip.baseW, wideStrip.effectiveAspectRatio())
+	}
+	tallStrip := &PinWindow{
+		app: a, kind: pinKindImage, imgW: 24, imgH: 400, baseW: 96, baseH: 400,
+		imgAspect: 400.0 / 24.0, lockAspect: true, scale: 1.0,
+	}
+	mw, mh = tallStrip.minWindowSize()
+	if float64(mw)/tallStrip.effectiveAspectRatio() > tallStrip.baseH+1 {
+		t.Fatalf("tall strip minWindowSize=(%d,%d) would explode height beyond baseH=%.0f at ratio=%.4f",
+			mw, mh, tallStrip.baseH, tallStrip.effectiveAspectRatio())
+	}
+}
+
+func TestPinAspectSnapBoundsAndResizeScaleSync(t *testing.T) {
+	wa := mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1040}
+
+	// Already proportional (within 2px): no-op.
+	if _, changed := computeAspectLockedBounds(mygo.Rectangle{X: 100, Y: 100, Width: 400, Height: 300}, 4.0/3.0, 80, 54, wa); changed {
+		t.Fatalf("expected proportional bounds not to snap")
+	}
+
+	// Stretched 600x200 with 4:3 image snaps cleanly to 600x450 keeping X,Y.
+	snapped, changed := computeAspectLockedBounds(mygo.Rectangle{X: 120, Y: 140, Width: 600, Height: 200}, 4.0/3.0, 80, 54, wa)
+	if !changed || snapped.X != 120 || snapped.Y != 140 || snapped.Width != 600 || snapped.Height != 450 {
+		t.Fatalf("stretched snap = (%+v, %v), want ({120 140 600 450}, true)", snapped, changed)
+	}
+
+	// Near bottom edge: snapping taller clamps Y inside work area so bottom never clips off-screen.
+	nearBottom, changed := computeAspectLockedBounds(mygo.Rectangle{X: 200, Y: 800, Width: 600, Height: 200}, 4.0/3.0, 80, 54, wa)
+	if !changed || nearBottom.Y+nearBottom.Height > wa.Y+wa.Height {
+		t.Fatalf("near-bottom snap exceeded work area: %+v (wa=%+v)", nearBottom, wa)
+	}
+
+	// Edge-resize scale sync keeps subsequent wheel zoom seamless instead of jumping back to 100%.
+	pw := &PinWindow{
+		kind:       pinKindImage,
+		imgW:       400,
+		imgH:       300,
+		baseW:      400,
+		baseH:      300,
+		imgAspect:  0.75,
+		scale:      1.0,
+		lockAspect: true,
+	}
+	pw.syncScaleFromSize(800, 600)
+	if math.Abs(pw.scale-2.0) > 1e-6 {
+		t.Fatalf("after edge resize to 800x600, scale = %.3f, want 2.0", pw.scale)
+	}
+	pw.applyZoom(1.1)
+	if math.Abs(pw.scale-2.2) > 1e-4 {
+		t.Fatalf("after wheel zoom up from 2.0, scale = %.4f, want 2.2", pw.scale)
+	}
+	if pw.hudText != "220%" {
+		t.Fatalf("after wheel zoom, hudText = %q, want 220%%", pw.hudText)
+	}
+
+	// Manual drag above 400% must not shrink backward when scrolling up, and steps down smoothly when scrolling down.
+	pw.syncScaleFromSize(2000, 1500) // 5.0
+	pw.applyZoom(1.1)
+	if math.Abs(pw.scale-5.0) > 1e-4 {
+		t.Fatalf("scrolling up at 500%% must not shrink scale, got %.4f", pw.scale)
+	}
+	pw.applyZoom(1.0 / 1.1)
+	if pw.scale >= 5.0 || pw.scale < 4.4 {
+		t.Fatalf("scrolling down from 500%% should step smoothly, got %.4f", pw.scale)
+	}
+
+	// Active resize suppresses hover bar temporarily and restores after window expires.
+	if !pw.isActivelyResizing() {
+		t.Fatalf("expected applyZoom to mark active resize window")
+	}
+	pw.resizingUntil = time.Now().Add(-time.Millisecond)
+	if pw.isActivelyResizing() {
+		t.Fatalf("expected expired resize window to clear active resize state")
 	}
 }

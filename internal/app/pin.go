@@ -39,10 +39,14 @@ type PinWindow struct {
 	scrollY         float32
 	scale           float64
 	opacity         float64
+	lockAspect      bool
 	clickThrough    bool
 	hidden          bool
 	collapsed       bool
 	savedBounds     mygo.Rectangle
+	lastWinW        int
+	lastWinH        int
+	resizingUntil   time.Time
 	viewW           float32
 	viewH           float32
 	mouseX          float32
@@ -122,6 +126,7 @@ func (a *App) OpenPinWithPNG(img *image.RGBA, pngBytes []byte, x, y int, scaleFa
 		tallScroll:   place.tallScroll,
 		scale:        1.0,
 		opacity:      1.0,
+		lockAspect:   a.PinLockAspectRatio(),
 	}
 	a.registerPinWindow(pw, "Koma 贴图", place.x, place.y, place.winW, place.winH)
 	pw.startQRScanAsync()
@@ -148,6 +153,201 @@ func (p *PinWindow) isClickThrough() bool {
 	v := p.clickThrough
 	p.app.mu.Unlock()
 	return v
+}
+
+func (p *PinWindow) isLockAspect() bool {
+	if p.app == nil {
+		return p.lockAspect
+	}
+	p.app.mu.Lock()
+	v := p.lockAspect
+	p.app.mu.Unlock()
+	return v
+}
+
+// imageAspectRatio returns width/height for normal image pins, or 0 for pins
+// whose content reflows or scrolls independently of window proportions.
+func (p *PinWindow) imageAspectRatio() float64 {
+	if p.kind != pinKindImage || p.tallScroll {
+		return 0
+	}
+	if p.imgW > 0 && p.imgH > 0 {
+		return float64(p.imgW) / float64(p.imgH)
+	}
+	if p.baseW > 0 && p.baseH > 0 {
+		return p.baseW / p.baseH
+	}
+	return 0
+}
+
+// effectiveAspectRatio returns the interactive resize aspect ratio (width/height)
+// currently enforced on the native window, or 0 for unconstrained resizing.
+func (p *PinWindow) effectiveAspectRatio() float64 {
+	if p.collapsed || !p.isLockAspect() {
+		return 0
+	}
+	return p.imageAspectRatio()
+}
+
+// minWindowSize computes safe minimum interactive resize bounds that prevent
+// Windows' default track width from breaking aspect ratio at small sizes while
+// never forcing extreme-aspect strips to jump larger than their natural size.
+func (p *PinWindow) minWindowSize() (int, int) {
+	if p.collapsed {
+		return 0, 0
+	}
+	if p.kind != pinKindImage || p.tallScroll {
+		return 80, 54
+	}
+	minW, minH := 80, 54
+	if p.baseW > 0 {
+		minW = min(minW, max(24, int(math.Floor(p.baseW))))
+	}
+	if p.baseH > 0 {
+		minH = min(minH, max(24, int(math.Floor(p.baseH))))
+	}
+	if ratio := p.effectiveAspectRatio(); ratio > 0 {
+		natW := max(minW, int(math.Round(p.baseW)))
+		natH := max(minH, int(math.Round(p.baseH)))
+		if float64(minH)*ratio > float64(natW) {
+			minH = max(16, int(math.Floor(float64(minW)/ratio)))
+		}
+		if float64(minW)/ratio > float64(natH) {
+			minW = max(16, int(math.Floor(float64(minH)*ratio)))
+		}
+	}
+	return minW, minH
+}
+
+func (p *PinWindow) syncWindowConstraints() {
+	w := p.window()
+	if w == nil {
+		return
+	}
+	minW, minH := p.minWindowSize()
+	w.SetMinimumSize(minW, minH)
+	w.SetAspectRatio(p.effectiveAspectRatio())
+}
+
+func computeAspectLockedBounds(cur mygo.Rectangle, ratio float64, minW, minH int, workArea mygo.Rectangle) (mygo.Rectangle, bool) {
+	if cur.Width <= 0 || cur.Height <= 0 || ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+		return cur, false
+	}
+	w := max(minW, cur.Width)
+	h := int(math.Round(float64(w) / ratio))
+	if minH > 0 && h < minH {
+		h = minH
+		w = max(minW, int(math.Round(float64(h)*ratio)))
+	}
+	if w <= 0 || h <= 0 {
+		return cur, false
+	}
+	dw := w - cur.Width
+	if dw < 0 {
+		dw = -dw
+	}
+	dh := h - cur.Height
+	if dh < 0 {
+		dh = -dh
+	}
+	if dw <= 2 && dh <= 2 {
+		return cur, false
+	}
+	x, y := cur.X, cur.Y
+	if workArea.Width > 0 && workArea.Height > 0 {
+		maxX := workArea.X + max(0, workArea.Width-w)
+		maxY := workArea.Y + max(0, workArea.Height-h)
+		x = winapi.ClampInt(x, workArea.X, maxX)
+		y = winapi.ClampInt(y, workArea.Y, maxY)
+	}
+	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}, true
+}
+
+func (p *PinWindow) setLockAspect(on bool) {
+	if p.kind != pinKindImage || p.tallScroll {
+		return
+	}
+	if p.app != nil {
+		p.app.mu.Lock()
+		p.lockAspect = on
+		p.app.mu.Unlock()
+	} else {
+		p.lockAspect = on
+	}
+	p.syncWindowConstraints()
+	if on {
+		p.setHUD("已锁定纵横比")
+		snapped := false
+		if w := p.window(); w != nil && !p.collapsed {
+			if ratio := p.imageAspectRatio(); ratio > 0 {
+				cur := w.Bounds()
+				minW, minH := p.minWindowSize()
+				wa := displayWorkArea(displayForPoint(cur.X+cur.Width/2, cur.Y+cur.Height/2, true))
+				if next, changed := computeAspectLockedBounds(cur, ratio, minW, minH, wa); changed {
+					p.lastWinW, p.lastWinH = next.Width, next.Height
+					w.SetBounds(next)
+					p.syncScaleFromSize(next.Width, next.Height)
+					snapped = true
+				}
+			}
+		}
+		if !snapped {
+			if w := p.window(); w != nil {
+				w.Update(func() {})
+			}
+		}
+		return
+	}
+	p.flashHUD("已解锁自由缩放")
+}
+
+func (p *PinWindow) syncScaleFromSize(w, h int) {
+	if p.collapsed || p.kind != pinKindImage || p.baseW <= 0 || w <= 0 || h <= 0 {
+		return
+	}
+	if math.Abs(float64(w)-p.baseW*p.scale) <= 1.5 {
+		return
+	}
+	next := float64(w) / p.baseW
+	if next > 0 && !math.IsNaN(next) && !math.IsInf(next, 0) {
+		p.scale = next
+	}
+}
+
+func (p *PinWindow) markResizing() {
+	p.resizingUntil = time.Now().Add(220 * time.Millisecond)
+}
+
+func (p *PinWindow) isActivelyResizing() bool {
+	return !p.resizingUntil.IsZero() && time.Now().Before(p.resizingUntil)
+}
+
+func (p *PinWindow) scheduleResizeEndIfNeeded(pt *ui.Painter) {
+	if p.resizingUntil.IsZero() {
+		return
+	}
+	if rem := time.Until(p.resizingUntil); rem > 0 {
+		pt.After(rem + 16*time.Millisecond)
+	} else {
+		p.resizingUntil = time.Time{}
+	}
+}
+
+func (p *PinWindow) handleWindowResize() {
+	w := p.window()
+	if w == nil || p.collapsed {
+		return
+	}
+	b := w.Bounds()
+	if b.Width <= 0 || b.Height <= 0 {
+		return
+	}
+	if b.Width == p.lastWinW && b.Height == p.lastWinH {
+		return
+	}
+	p.lastWinW, p.lastWinH = b.Width, b.Height
+	p.syncScaleFromSize(b.Width, b.Height)
+	p.markResizing()
 }
 
 func (p *PinWindow) releaseResources() {
@@ -242,16 +442,21 @@ func (p *PinWindow) toggleCollapse() {
 		if p.win != nil && p.savedBounds.Width > 0 && p.savedBounds.Height > 0 {
 			cur := p.win.Bounds()
 			wa := displayWorkArea(displayForPoint(cur.X+cur.Width/2, cur.Y+cur.Height/2, true))
-			p.win.SetBounds(computeExpandedPinBounds(cur, p.savedBounds, wa))
+			next := computeExpandedPinBounds(cur, p.savedBounds, wa)
+			p.lastWinW, p.lastWinH = next.Width, next.Height
+			p.win.SetBounds(next)
 		}
+		p.syncWindowConstraints()
 		return
 	}
 	p.exitLiveOCR()
 	p.collapsed = true
+	p.syncWindowConstraints()
 	if p.win != nil {
 		b := p.win.Bounds()
 		p.savedBounds = b
 		cw := winapi.ClampInt(b.Width, 180, 260)
+		p.lastWinW, p.lastWinH = cw, 36
 		p.win.SetBounds(mygo.Rectangle{X: b.X, Y: b.Y, Width: cw, Height: 36})
 	}
 }
@@ -409,15 +614,20 @@ func (p *PinWindow) setClickThrough(on bool) {
 	}
 }
 
-func (p *PinWindow) recenterToScale() {
+func (p *PinWindow) recenterToScale() bool {
 	if p.win == nil {
-		return
+		return false
 	}
 	b := p.win.Bounds()
 	nw := max(80, int(math.Round(p.baseW*p.scale)))
 	nh := max(54, int(math.Round(p.baseH*p.scale)))
+	if nw == b.Width && nh == b.Height {
+		return false
+	}
 	cx, cy := b.X+b.Width/2, b.Y+b.Height/2
+	p.lastWinW, p.lastWinH = nw, nh
 	p.win.SetBounds(mygo.Rectangle{X: cx - nw/2, Y: cy - nh/2, Width: nw, Height: nh})
+	return true
 }
 
 func (p *PinWindow) withDecodedImage(fn func(*image.RGBA)) {
@@ -453,14 +663,21 @@ func (p *PinWindow) transformImage(fn func(*image.RGBA) *image.RGBA, hudLabel st
 	iw, ih := dst.Bounds().Dx(), dst.Bounds().Dy()
 	p.imgW, p.imgH = iw, ih
 	newAspect := float64(ih) / math.Max(1, float64(iw))
+	p.scrollY = 0
+	p.setHUD(hudLabel)
+	resized := false
 	if math.Abs(newAspect-p.imgAspect) > 0.01 {
 		p.baseW, p.baseH = p.baseH, p.baseW
 		p.imgAspect = newAspect
-		p.recenterToScale()
+		p.syncWindowConstraints()
+		resized = p.recenterToScale()
+	} else {
+		p.syncWindowConstraints()
 	}
-	p.scrollY = 0
 	p.startQRScanAsync()
-	p.flashHUD(hudLabel)
+	if !resized && p.win != nil {
+		p.win.Update(func() {})
+	}
 }
 
 func (p *PinWindow) resetTransform() {
@@ -473,22 +690,25 @@ func (p *PinWindow) resetTransform() {
 	if p.kind == pinKindText {
 		p.noteFontSize = 13.5
 	}
+	p.setHUD("已重置为 100%")
+	resized := false
 	if p.win != nil {
 		p.win.SetOpacity(1.0)
 		b := p.win.Bounds()
-		p.win.SetBounds(mygo.Rectangle{X: b.X, Y: b.Y, Width: int(math.Round(p.baseW)), Height: int(math.Round(p.baseH))})
+		nw, nh := int(math.Round(p.baseW)), int(math.Round(p.baseH))
+		if nw != b.Width || nh != b.Height {
+			p.lastWinW, p.lastWinH = nw, nh
+			p.win.SetBounds(mygo.Rectangle{X: b.X, Y: b.Y, Width: nw, Height: nh})
+			resized = true
+		}
 	}
-	p.flashHUD("已重置为 100%")
+	p.syncWindowConstraints()
+	if !resized && p.win != nil {
+		p.win.Update(func() {})
+	}
 }
 
-func (p *PinWindow) popupContextMenu() {
-	if p.onContextMenu != nil {
-		p.onContextMenu()
-		return
-	}
-	if p.win == nil {
-		return
-	}
+func (p *PinWindow) buildContextMenuItems() []*mygo.MenuItem {
 	clickThroughLabel := "开启鼠标穿透"
 	if p.isClickThrough() {
 		clickThroughLabel = "关闭鼠标穿透"
@@ -539,6 +759,17 @@ func (p *PinWindow) popupContextMenu() {
 			mygo.Separator(),
 			trayItem("向右旋转 90°", "", func() { p.transformImage(rotateRGBA90CW, "已旋转 90°") }),
 			trayItem("水平翻转", "", func() { p.transformImage(flipRGBAHorizontal, "已水平翻转") }),
+		)
+		if !p.tallScroll {
+			locked := p.isLockAspect()
+			items = append(items, &mygo.MenuItem{
+				Label:   "锁定纵横比",
+				Type:    mygo.MenuItemCheckbox,
+				Checked: locked,
+				Click:   func(*mygo.MenuItem, *mygo.Window) { p.setLockAspect(!locked) },
+			})
+		}
+		items = append(items,
 			trayItem(collapseLabel, "H", p.toggleCollapse),
 			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.isClickThrough()) }),
 			trayItem("重置缩放与透明度", "0", p.resetTransform),
@@ -554,7 +785,18 @@ func (p *PinWindow) popupContextMenu() {
 		}),
 		trayItem("关闭全部贴图", "", p.app.CloseAllPins),
 	)
-	menu := mygo.NewMenu(items)
+	return items
+}
+
+func (p *PinWindow) popupContextMenu() {
+	if p.onContextMenu != nil {
+		p.onContextMenu()
+		return
+	}
+	if p.win == nil {
+		return
+	}
+	menu := mygo.NewMenu(p.buildContextMenuItems())
 	menu.Popup(p.win)
 }
 
@@ -704,10 +946,14 @@ func (a *App) CloseAllPins() {
 	}
 }
 
-func (p *PinWindow) flashHUD(text string) {
+func (p *PinWindow) setHUD(text string) {
 	p.hudText = text
 	p.hudHasSwatch = false
 	p.hudUntil = time.Now().Add(1300 * time.Millisecond)
+}
+
+func (p *PinWindow) flashHUD(text string) {
+	p.setHUD(text)
 	if p.win != nil {
 		p.win.Update(func() {})
 	}
@@ -725,13 +971,18 @@ func (p *PinWindow) flashHUDColor(text string, col ui.Color) {
 }
 
 func (p *PinWindow) applyZoom(factor float64) {
-	next := math.Max(0.25, math.Min(4.0, p.scale*factor))
+	minScale := math.Min(0.25, p.scale)
+	maxScale := math.Max(4.0, p.scale)
+	next := math.Max(minScale, math.Min(maxScale, p.scale*factor))
 	if math.Abs(next-p.scale) < 0.005 {
 		return
 	}
 	p.scale = next
-	p.recenterToScale()
-	p.flashHUD(fmt.Sprintf("%d%%", int(math.Round(p.scale*100))))
+	p.markResizing()
+	p.setHUD(fmt.Sprintf("%d%%", int(math.Round(p.scale*100))))
+	if !p.recenterToScale() && p.win != nil {
+		p.win.Update(func() {})
+	}
 }
 
 // stepScrollWheel normalizes both discrete mouse wheels and high-resolution
@@ -973,6 +1224,7 @@ func (p *PinWindow) view(c *ui.Context) {
 			pt.Stroke(r, rimCol, 11, 1.5)
 			pt.Stroke(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, ui.RGBA(255, 255, 255, 0.26), 10, 1)
 			p.drawHUDIfActive(pt, r)
+			p.scheduleResizeEndIfNeeded(pt)
 		})
 
 		// Conditionally mounted SIBLING Live Text layer (never mixes with DragWindow!)
@@ -1073,7 +1325,8 @@ func (p *PinWindow) view(c *ui.Context) {
 		}
 
 		// Sibling floating Glasswork action pill (isolated from DragWindow card!)
-		if hovered || p.liveOCR.Active {
+		// Suppress backdrop-blur glass bar during active resize/zoom so each frame stays a pure textured quad.
+		if (hovered && !p.isActivelyResizing()) || p.liveOCR.Active {
 			qrRes, hasQR := p.qrSnapshot()
 			bar := ui.Row(c.Key("pin-action-bar")).
 				Absolute().Top(10).Right(10).

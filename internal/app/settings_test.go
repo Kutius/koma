@@ -2,6 +2,7 @@ package app
 
 import (
 	"image"
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
@@ -1224,6 +1225,76 @@ func TestEditorCopyAndHistoryRoundTripPreservesRetinaDPI(t *testing.T) {
 	a.editor.loadOwnedImage(img, copied, "from-history")
 	if math.Abs(float64(a.editor.displayScale)-2.0) > 0.02 {
 		t.Fatalf("reopened displayScale = %.3f, want 2.0", a.editor.displayScale)
+	}
+}
+
+func TestPinLockAspectRatioSettingPersistencePropagationAndUI(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "pin_aspect.json")
+
+	// 1. Defaults to true and propagates live to open normal image pins (leaving text/color/tallScroll untouched).
+	a := New()
+	a.SetSettingsPath(cfgPath)
+	a.skipPinNativeWindowForTest = true
+	if !a.PinLockAspectRatio() {
+		t.Fatalf("expected PinLockAspectRatio() to default to true")
+	}
+	img := makeSolidTestImage(400, 200, color.RGBA{R: 30, G: 98, B: 240, A: 255})
+	a.OpenPin(img, 0, 0, 1.0)
+	textPin := a.OpenTextPin("keep free")
+	pins := a.snapshotPins()
+	imgPin := pins[0]
+	if !imgPin.isLockAspect() {
+		t.Fatalf("expected open image pin to inherit PinLockAspectRatio=true")
+	}
+
+	// Toggle off via headless Settings UI switch and verify persistence + live propagation.
+	ed := NewEditorState(a)
+	ed.OpenSettings()
+	tt := newFastUITester(ed.View, 1220, 780)
+	if err := tt.Click("贴图锁定纵横比"); err != nil {
+		t.Fatalf("click 贴图锁定纵横比 switch failed: %v", err)
+	}
+	if a.PinLockAspectRatio() {
+		t.Fatalf("expected PinLockAspectRatio() == false after toggling off")
+	}
+	if imgPin.isLockAspect() || imgPin.effectiveAspectRatio() != 0 {
+		t.Fatalf("expected open image pin to unlock immediately when setting turned off")
+	}
+	if textPin.effectiveAspectRatio() != 0 {
+		t.Fatalf("expected text pin to remain unconstrained")
+	}
+
+	// Reload persisted explicit false.
+	b := New()
+	b.SetSettingsPath(cfgPath)
+	if err := b.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings failed: %v", err)
+	}
+	if b.PinLockAspectRatio() {
+		t.Fatalf("expected reloaded PinLockAspectRatio() == false")
+	}
+
+	// Toggle back on via Settings UI switch.
+	if err := tt.Click("贴图锁定纵横比"); err != nil {
+		t.Fatalf("second click 贴图锁定纵横比 failed: %v", err)
+	}
+	if !a.PinLockAspectRatio() || !imgPin.isLockAspect() {
+		t.Fatalf("expected toggling back on to restore lock on app & open image pin")
+	}
+
+	// 2. Legacy settings.json without pin_lock_aspect_ratio defaults to true.
+	legacyPath := filepath.Join(dir, "legacy.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"save_format": "png"}`), 0o644); err != nil {
+		t.Fatalf("write legacy settings: %v", err)
+	}
+	leg := New()
+	leg.SetSettingsPath(legacyPath)
+	if err := leg.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings(legacy) failed: %v", err)
+	}
+	if !leg.PinLockAspectRatio() {
+		t.Fatalf("expected legacy settings.json without pin_lock_aspect_ratio to default to true")
 	}
 }
 

@@ -56,6 +56,7 @@ type settingsSheetState struct {
 	autoCheckUpdatesToggle bool
 	quickSaveToggle        bool
 	persistHistoryToggle   bool
+	pinLockAspectToggle    bool
 	themeSelect            syncedSelect[ThemeMode]
 	formatSelect           syncedSelect[string]
 	winStyleSelect         syncedSelect[WindowCaptureStyle]
@@ -132,6 +133,7 @@ func (e *EditorState) OpenSettingsTab(tab settingsTab) {
 	e.autoCheckUpdatesToggle = e.app.AutomaticUpdateChecks()
 	e.quickSaveToggle = e.app.QuickSave()
 	e.persistHistoryToggle = e.app.PersistHistory()
+	e.pinLockAspectToggle = e.app.PinLockAspectRatio()
 	e.ocrAutoCopyToggle = e.app.OCRAutoCopy()
 	e.redactKeywordsInput = e.app.RedactKeywords()
 	e.settingsHasCrashLog = e.app.HasCrashLog()
@@ -526,7 +528,7 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 
 func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 	// Balanced 2-column macOS Tahoe grouped inset layout:
-	// Left: 常规 (3) + 字体 (2) + 更新与诊断 (3)  |  Right: 截图与保存 (4) + 文字识别 (4)
+	// Left: 常规 (3) + 字体 (2) + 更新与诊断 (3)  |  Right: 截图与保存 (5) + 文字识别 (4)
 	ui.Row(c.Key("settings-general-columns")).Gap(20).AlignItems(ui.Start).Children(func() {
 		// Left column: General + Fonts + Updates
 		ui.Column(c).Width(352).Gap(14).Children(func() {
@@ -744,6 +746,18 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 						}, func(st WindowCaptureStyle) {
 							e.winStyleSelect.synced = st
 							e.app.SetWindowCaptureStyle(st)
+						})
+					settingsInsetDivider(c, tk)
+
+					e.renderLiquidSwitchRowTip(c, tk, "settings-pin-lock-aspect", "贴图锁定纵横比",
+						"开启后拖动图片贴图边缘缩放时保持原始比例，避免拉伸变形（右键菜单也可单张临时切换）",
+						&e.pinLockAspectToggle, func(on bool) {
+							e.app.SetPinLockAspectRatio(on)
+							if on {
+								e.SetToast("已开启贴图锁定纵横比")
+							} else {
+								e.SetToast("已关闭贴图锁定纵横比，可自由拉伸缩放")
+							}
 						})
 					settingsInsetDivider(c, tk)
 

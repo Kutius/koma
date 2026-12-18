@@ -86,6 +86,7 @@ type persistedSettings struct {
 	QuickSave          *bool             `json:"quick_save,omitempty"`
 	PersistHistory     *bool             `json:"persist_history,omitempty"`
 	WindowCaptureStyle *string           `json:"window_capture_style,omitempty"`
+	PinLockAspectRatio *bool             `json:"pin_lock_aspect_ratio,omitempty"`
 	OCREngine          *string           `json:"ocr_engine,omitempty"`
 	OCRAutoCopy        *bool             `json:"ocr_auto_copy,omitempty"`
 	ShortcutOCR        *string           `json:"shortcut_ocr,omitempty"` // legacy read-only fallback
@@ -204,6 +205,9 @@ func (a *App) LoadSettings() error {
 	if ps.WindowCaptureStyle != nil {
 		a.windowCaptureStyle = normalizeWindowCaptureStyle(*ps.WindowCaptureStyle)
 	}
+	if ps.PinLockAspectRatio != nil {
+		a.pinLockAspectRatio = *ps.PinLockAspectRatio
+	}
 	if ps.OCREngine != nil {
 		a.ocrEngine = ocr.NormalizeEngine(*ps.OCREngine)
 	}
@@ -255,6 +259,7 @@ func (a *App) SaveSettings() error {
 	quickSave := a.quickSave
 	persistHistory := a.persistHistory
 	winCapStyle := string(normalizeWindowCaptureStyle(string(a.windowCaptureStyle)))
+	pinLockAspect := a.pinLockAspectRatio
 	ocrEng := string(ocr.NormalizeEngine(string(a.ocrEngine)))
 	ocrAutoCopy := a.ocrAutoCopy
 	redactKw := a.redactKeywords
@@ -279,6 +284,7 @@ func (a *App) SaveSettings() error {
 		QuickSave:          &quickSave,
 		PersistHistory:     &persistHistory,
 		WindowCaptureStyle: &winCapStyle,
+		PinLockAspectRatio: &pinLockAspect,
 		OCREngine:          &ocrEng,
 		OCRAutoCopy:        &ocrAutoCopy,
 		LocalShortcuts:     localOverrides,
@@ -320,6 +326,35 @@ func (a *App) SetWindowCaptureStyle(style WindowCaptureStyle) {
 	a.mu.Lock()
 	a.windowCaptureStyle = style
 	a.mu.Unlock()
+	_ = a.SaveSettings()
+}
+
+// PinLockAspectRatio reports whether dragging an image pin's edges preserves its aspect ratio.
+func (a *App) PinLockAspectRatio() bool {
+	if a == nil {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pinLockAspectRatio
+}
+
+// SetPinLockAspectRatio updates and persists the default aspect-ratio lock for image pins,
+// and immediately synchronizes all currently open normal image pins.
+func (a *App) SetPinLockAspectRatio(on bool) {
+	a.mu.Lock()
+	a.pinLockAspectRatio = on
+	pins := make([]*PinWindow, 0, len(a.pins))
+	for _, p := range a.pins {
+		if p.kind == pinKindImage && !p.tallScroll {
+			p.lockAspect = on
+			pins = append(pins, p)
+		}
+	}
+	a.mu.Unlock()
+	for _, p := range pins {
+		p.syncWindowConstraints()
+	}
 	_ = a.SaveSettings()
 }
 
