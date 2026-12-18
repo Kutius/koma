@@ -1558,8 +1558,9 @@ func (p *overlayPane) commitCopy(viewW, viewH float32) {
 		return
 	}
 	app := p.session.app
+	scale := p.effectiveScale(viewW)
 	p.session.closeAll()
-	pngBytes, err := canvas.EncodePNG(finalImg)
+	pngBytes, err := canvas.EncodePNGWithScale(finalImg, scale)
 	if err == nil {
 		_ = app.writeClipboardImage(pngBytes)
 	}
@@ -1614,7 +1615,7 @@ func (p *overlayPane) commitPin(viewW, viewH float32) {
 	}
 	app := p.session.app
 	p.session.closeAll()
-	pngBytes, _ := canvas.EncodePNG(finalImg)
+	pngBytes, _ := canvas.EncodePNGWithScale(finalImg, scale)
 	app.AddHistoryEntryWithPNG(finalImg, pngBytes, "桌面贴图")
 	app.OpenPinWithPNG(finalImg, pngBytes, pinX, pinY, scale)
 }
@@ -1627,9 +1628,11 @@ func (p *overlayPane) commitSave(viewW, viewH float32) {
 		return
 	}
 	app := p.session.app
+	scale := p.effectiveScale(viewW)
 	p.session.closeAll()
-	app.AddHistoryEntry(finalImg, "已保存截图")
-	go app.SaveImagePreferred(finalImg, nil, nil)
+	pngBytes, _ := canvas.EncodePNGWithScale(finalImg, scale)
+	app.AddHistoryEntryWithPNG(finalImg, pngBytes, "已保存截图")
+	go app.SaveImagePreferred(finalImg, pngBytes, nil)
 }
 
 func (p *overlayPane) commitSaveHDR(viewW, viewH float32) {

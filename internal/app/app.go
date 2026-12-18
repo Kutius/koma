@@ -89,6 +89,10 @@ type App struct {
 	uiFont             string
 	annotationFont     string
 	openAtLogin        bool
+	showMenuBarIcon    bool
+	showDockIcon       bool
+	startupReady       bool
+	pendingOpenFile    string
 	hotkeysPaused      bool
 	delayCountdown     int
 	saveDir            string
@@ -150,6 +154,8 @@ func New() *App {
 	a := &App{
 		themeMode:          ThemeModeSystem,
 		autoCheckUpdates:   true,
+		showMenuBarIcon:    true,
+		showDockIcon:       true,
 		saveFormat:         SaveFormatPNG,
 		windowCaptureStyle: WindowCaptureRounded,
 		ocrEngine:          ocr.EngineSystem,
@@ -226,15 +232,32 @@ func (a *App) resolveDarkLocked() bool {
 // Run starts the Koma desktop application lifecycle.
 func (a *App) Run() error {
 	mygo.App.SetName("Koma")
+	mygo.App.SetOpenFileExtensions("png", "jpg", "jpeg")
+	if !mygo.App.RequestSingleInstanceLock() {
+		return nil
+	}
+	a.initSettingsPath()
+	_ = a.LoadSettings()
+	a.applyPreRunPlatformOptions()
 	_ = a.InitDiagnosticLogs()
 	a.setupUpdater()
 
-	// Stay resident in the system tray when windows close so hotkeys stay instant.
+	// Launching Koma a second time focuses/reopens Studio (essential when both
+	// menu bar and Dock icons are hidden on macOS, and prevents duplicate hotkeys).
+	mygo.App.OnSecondInstance(func(_ []string, _ string) {
+		if a.shouldShowEditorOnSecondInstance() {
+			a.ShowEditor()
+		}
+	})
+	// Support Finder "Open With -> Koma", dragging images onto the Dock icon, and CLI file args.
+	mygo.App.OnOpenFile(func(path string) {
+		a.handleOpenFile(path)
+	})
+
+	// Stay resident in the background when windows close so hotkeys stay instant.
 	mygo.App.OnWindowAllClosed(func() {})
 
 	mygo.App.WhenReady(func() {
-		a.initSettingsPath()
-		_ = a.LoadSettings()
 		_ = a.LoadPersistedHistory()
 		a.SyncOpenAtLogin()
 		a.SyncUpdaterState()
@@ -245,12 +268,22 @@ func (a *App) Run() error {
 		mygo.Theme.OnUpdated(func() {
 			a.RefreshSystemTheme()
 		})
-		// Open Studio (hidden when launched silently at Windows login) so MyGo's
-		// shared D3D11 device, shaders, and DirectWrite fonts stay warm while Koma
-		// rests in the system tray for instant hotkeys and instant Studio reopen.
-		startHidden := mygo.App.WasOpenedAtLogin()
+		a.mu.Lock()
+		hasPendingFile := a.pendingOpenFile != ""
+		a.mu.Unlock()
+		// Open Studio (hidden when launched silently at login unless opening a file) so
+		// MyGo's shared GPU device and fonts stay warm while Koma rests silently for instant hotkeys.
+		startHidden := mygo.App.WasOpenedAtLogin() && !hasPendingFile
 		a.LogEvent("ready", "displays=%d startHidden=%v ocrEngine=%s", len(mygo.Screen.Displays()), startHidden, a.OCREngine())
 		a.openEditorWindow(startHidden)
+		a.mu.Lock()
+		a.startupReady = true
+		pendingFile := a.pendingOpenFile
+		a.pendingOpenFile = ""
+		a.mu.Unlock()
+		if pendingFile != "" {
+			go a.LoadFilePath(pendingFile)
+		}
 	})
 
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
@@ -280,6 +313,25 @@ func trayItem(label, acc string, fn func()) *mygo.MenuItem {
 	}
 }
 
+func (a *App) appendPinMenuItems(items []*mygo.MenuItem, leadingSep bool) []*mygo.MenuItem {
+	if !a.HasPins() {
+		return items
+	}
+	if leadingSep {
+		items = append(items, mygo.Separator())
+	}
+	if a.HasClickThroughPins() {
+		items = append(items, trayItem("关闭全部贴图鼠标穿透", "", a.RestoreAllPinsClickThrough))
+	}
+	if a.AllPinsHidden() {
+		items = append(items, trayItem("显示全部贴图", "", func() { a.SetAllPinsVisible(true) }))
+	} else {
+		items = append(items, trayItem("隐藏全部贴图", "", func() { a.SetAllPinsVisible(false) }))
+	}
+	items = append(items, trayItem("关闭全部贴图", "", a.CloseAllPins))
+	return items
+}
+
 func (a *App) buildTrayMenu() *mygo.Menu {
 	items := []*mygo.MenuItem{
 		trayItem("区域截图", a.Hotkey(HotkeyArea), func() { a.StartAreaCapture(true) }),
@@ -296,27 +348,62 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 		trayItem("从剪贴板贴图", a.Hotkey(HotkeyPin), a.PinFromClipboard),
 	)
 
-	if a.HasPins() {
-		if a.HasClickThroughPins() {
-			items = append(items, trayItem("关闭全部贴图鼠标穿透", "", a.RestoreAllPinsClickThrough))
-		}
-		if a.AllPinsHidden() {
-			items = append(items, trayItem("显示全部贴图", "", func() { a.SetAllPinsVisible(true) }))
-		} else {
-			items = append(items, trayItem("隐藏全部贴图", "", func() { a.SetAllPinsVisible(false) }))
-		}
-		items = append(items, trayItem("关闭全部贴图", "", a.CloseAllPins))
+	items = a.appendPinMenuItems(items, false)
+
+	settingsAcc, quitAcc := "", ""
+	if isMacOS {
+		settingsAcc = "Cmd+,"
+		quitAcc = "Cmd+Q"
 	}
 
 	items = append(items,
 		mygo.Separator(),
 		trayItem("打开 Koma", "", a.ShowEditor),
-		trayItem("设置…", "", a.ShowSettings),
+		trayItem("设置…", settingsAcc, a.ShowSettings),
 		trayItem(a.trayUpdateLabel(), "", a.CheckForUpdates),
 		mygo.Separator(),
-		trayItem("退出 Koma", "", a.Quit),
+		trayItem("退出 Koma", quitAcc, a.Quit),
 	)
 	return mygo.NewMenu(items)
+}
+
+func (a *App) handleOpenFile(path string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	a.mu.Lock()
+	ready := a.startupReady
+	if !ready {
+		a.pendingOpenFile = path
+	}
+	a.mu.Unlock()
+	if ready {
+		go a.LoadFilePath(path)
+	}
+}
+
+func (a *App) shouldShowEditorOnSecondInstance() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.quitting && a.activeOverlay == nil && a.activeScroll == nil
+}
+
+// shouldReopenEditorOnActivate reports whether macOS app reactivation (Dock click,
+// Spotlight, or Finder reopen) should surface Studio. Reopens Studio whenever it is
+// hidden and no active capture overlay/scroll session is running — even if floating
+// Pin windows are visible on screen.
+func (a *App) shouldReopenEditorOnActivate(hasVisibleWindows bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.quitting || a.activeOverlay != nil || a.activeScroll != nil {
+		return false
+	}
+	return !hasVisibleWindows || a.editorWin == nil || a.editorHidden
+}
+
+func (a *App) shouldKeepResidentOnCloseLocked() bool {
+	return isMacOS || a.tray != nil
 }
 
 func (a *App) trayTooltip() string {
@@ -392,10 +479,10 @@ func (a *App) openEditorWindow(startHidden bool) *mygo.Window {
 	w.OnClose(func(e *mygo.CloseEvent) {
 		a.mu.Lock()
 		quitting := a.quitting
-		hasTray := a.tray != nil
+		keepResident := a.shouldKeepResidentOnCloseLocked()
 		isCurrent := a.editorWin == w
 		a.mu.Unlock()
-		if !quitting && hasTray && isCurrent {
+		if !quitting && keepResident && isCurrent {
 			e.PreventDefault()
 			w.Hide()
 			a.mu.Lock()
@@ -836,7 +923,7 @@ func (a *App) OpenImageInEditorWithAnnotationsScale(img *image.RGBA, anns []canv
 	if displayScale <= 0 {
 		displayScale = 1
 	}
-	pngBytes, _ := canvas.EncodePNG(img)
+	pngBytes, _ := canvas.EncodePNGWithScale(img, float64(displayScale))
 	a.AddHistoryEntryWithPNG(img, pngBytes, title)
 	w := a.ensureEditorWindow()
 	a.mu.Lock()
@@ -972,7 +1059,7 @@ func (a *App) PasteFromClipboard() bool {
 		a.NotifyToast("无法解析剪贴板图片")
 		return false
 	}
-	a.OpenImageInEditor(rgba, "剪贴板图片")
+	a.OpenImageInEditorWithAnnotationsScale(rgba, nil, "剪贴板图片", float32(canvas.ReadPNGScale(data)))
 	a.NotifyToast(fmt.Sprintf("已载入剪贴板图片 (%d × %d)", rgba.Bounds().Dx(), rgba.Bounds().Dy()))
 	return true
 }
@@ -988,7 +1075,11 @@ func (a *App) PinFromClipboard() {
 	}
 	if len(data) > 0 {
 		if rgba := decodeImageRGBA(data); rgba != nil {
-			a.OpenPin(rgba, 0, 0, 0)
+			var pngBytes []byte
+			if sc := canvas.ReadPNGScale(data); sc > 1.05 {
+				pngBytes, _ = canvas.EncodePNGWithScale(rgba, sc)
+			}
+			a.OpenPinWithPNG(rgba, pngBytes, 0, 0, 0)
 			return
 		}
 	}
@@ -1046,17 +1137,23 @@ func (a *App) LoadFilePath(path string) {
 		a.NotifyToast("不支持的图片格式")
 		return
 	}
-	a.OpenImageInEditor(rgba, filepath.Base(path))
+	a.OpenImageInEditorWithAnnotationsScale(rgba, nil, filepath.Base(path), float32(canvas.ReadPNGScale(raw)))
 }
 
 // SaveImagePreferred saves img either silently to EffectiveSaveDir (when QuickSave
 // is enabled) or via the native Save dialog pre-seeded with the user's preferred folder & format.
 func (a *App) SaveImagePreferred(img *image.RGBA, pngBytes []byte, parent *mygo.Window) {
+	a.SaveImagePreferredWithScale(img, pngBytes, 1, parent)
+}
+
+// SaveImagePreferredWithScale saves img like SaveImagePreferred, lazily embedding Retina/HiDPI
+// PNG pHYs metadata from scale only when encoding PNG output (so the Save dialog opens immediately).
+func (a *App) SaveImagePreferredWithScale(img *image.RGBA, pngBytes []byte, scale float64, parent *mygo.Window) {
 	if img == nil {
 		return
 	}
 	if a.QuickSave() {
-		path, err := a.QuickSaveImage(img, pngBytes)
+		path, err := a.QuickSaveImageWithScale(img, pngBytes, scale)
 		if err != nil {
 			a.NotifyToast("快速保存失败")
 			return
@@ -1064,7 +1161,7 @@ func (a *App) SaveImagePreferred(img *image.RGBA, pngBytes []byte, parent *mygo.
 		a.NotifyToast("已快速保存 " + filepath.Base(path))
 		return
 	}
-	a.SaveImageWithDialogPNG(img, pngBytes, parent)
+	a.SaveImageWithDialogPNGScale(img, pngBytes, scale, parent)
 }
 
 func uniqueSavePath(dir, suffix, ext string) string {
@@ -1087,19 +1184,24 @@ func (a *App) defaultSavePath(suffix, ext string) string {
 	return name
 }
 
-func encodeImageBytes(img *image.RGBA, pngBytes []byte, asJPEG bool) ([]byte, error) {
+func encodeImageBytes(img *image.RGBA, pngBytes []byte, scale float64, asJPEG bool) ([]byte, error) {
 	if asJPEG {
 		return canvas.EncodeJPEG(img, 93)
 	}
 	if len(pngBytes) > 0 {
 		return pngBytes, nil
 	}
-	return canvas.EncodePNG(img)
+	return canvas.EncodePNGWithScale(img, scale)
 }
 
 // QuickSaveImage encodes and writes img directly into EffectiveSaveDir using the
 // configured SaveFormat without prompting for a dialog, returning the written path.
 func (a *App) QuickSaveImage(img *image.RGBA, pngBytes []byte) (string, error) {
+	return a.QuickSaveImageWithScale(img, pngBytes, 1)
+}
+
+// QuickSaveImageWithScale writes img directly to EffectiveSaveDir, embedding PNG DPI metadata from scale.
+func (a *App) QuickSaveImageWithScale(img *image.RGBA, pngBytes []byte, scale float64) (string, error) {
 	if img == nil {
 		return "", fmt.Errorf("koma: nil image")
 	}
@@ -1113,7 +1215,7 @@ func (a *App) QuickSaveImage(img *image.RGBA, pngBytes []byte) (string, error) {
 		ext = ".jpg"
 	}
 	savePath := uniqueSavePath(dir, "", ext)
-	encoded, err := encodeImageBytes(img, pngBytes, isJPEG)
+	encoded, err := encodeImageBytes(img, pngBytes, scale, isJPEG)
 	if err != nil {
 		return "", err
 	}
@@ -1126,6 +1228,11 @@ func (a *App) QuickSaveImage(img *image.RGBA, pngBytes []byte) (string, error) {
 // SaveImageWithDialogPNG opens a native Save dialog and writes PNG (reusing
 // pre-encoded pngBytes when provided to avoid duplicate encoding) or JPEG.
 func (a *App) SaveImageWithDialogPNG(img *image.RGBA, pngBytes []byte, parent *mygo.Window) {
+	a.SaveImageWithDialogPNGScale(img, pngBytes, 1, parent)
+}
+
+// SaveImageWithDialogPNGScale opens a native Save dialog and lazily encodes PNG with scale DPI if needed.
+func (a *App) SaveImageWithDialogPNGScale(img *image.RGBA, pngBytes []byte, scale float64, parent *mygo.Window) {
 	if img == nil {
 		return
 	}
@@ -1150,7 +1257,7 @@ func (a *App) SaveImageWithDialogPNG(img *image.RGBA, pngBytes []byte, parent *m
 		savePath += ext
 	}
 	chosenExt := strings.ToLower(filepath.Ext(savePath))
-	encoded, err := encodeImageBytes(img, pngBytes, chosenExt == ".jpg" || chosenExt == ".jpeg")
+	encoded, err := encodeImageBytes(img, pngBytes, scale, chosenExt == ".jpg" || chosenExt == ".jpeg")
 	if err != nil {
 		a.NotifyToast("图片编码失败")
 		return

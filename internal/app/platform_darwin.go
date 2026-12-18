@@ -3,6 +3,8 @@
 package app
 
 import (
+	"time"
+
 	"github.com/ebitengine/purego/objc"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -152,15 +154,23 @@ func configureFloatingWindowBounds(w *mygo.Window, aboveMenuBar bool, bounds myg
 	})
 }
 
+func (a *App) applyPreRunPlatformOptions() {
+	if !a.ShowDockIcon() {
+		mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+	}
+}
+
 func (a *App) setupPlatformAppIntegration() {
 	// Prime main-thread display metadata cache (NSScreen color/HDR/name info)
 	// so background capture goroutines never touch AppKit off the main thread.
 	winapi.RefreshDisplayMetadata()
 
-	// Clicking the Dock icon or Cmd+Tabbing to Koma while Studio is hidden reopens Studio.
+	// Initial Dock visibility is already applied before App.Run() by applyPreRunPlatformOptions.
+	// Clicking the Dock icon or reopening Koma from Spotlight/Applications reopens
+	// Studio whenever Studio is hidden (even if floating Pin windows are visible).
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
 		winapi.RefreshDisplayMetadata()
-		if !hasVisibleWindows {
+		if a.shouldReopenEditorOnActivate(hasVisibleWindows) {
 			a.ShowEditor()
 		}
 	})
@@ -168,6 +178,16 @@ func (a *App) setupPlatformAppIntegration() {
 }
 
 func (a *App) setupPlatformTray() {
+	if !a.ShowMenuBarIcon() || !mygo.App.IsReady() {
+		return
+	}
+	a.mu.Lock()
+	if a.tray != nil {
+		a.mu.Unlock()
+		return
+	}
+	a.mu.Unlock()
+
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:             "koma-tray",
 		Icon:           icons.TrayTemplatePNG(36),
@@ -177,9 +197,58 @@ func (a *App) setupPlatformTray() {
 	})
 	if err == nil {
 		a.mu.Lock()
+		if a.tray != nil || !a.showMenuBarIcon {
+			a.mu.Unlock()
+			tray.Destroy()
+			return
+		}
 		a.tray = tray
 		a.mu.Unlock()
 	}
+}
+
+func (a *App) syncPlatformTrayVisibility() {
+	if !mygo.App.IsReady() {
+		return
+	}
+	if a.ShowMenuBarIcon() {
+		a.setupPlatformTray()
+		return
+	}
+	a.mu.Lock()
+	tray := a.tray
+	a.tray = nil
+	a.mu.Unlock()
+	if tray != nil {
+		tray.Destroy()
+	}
+}
+
+func (a *App) syncPlatformDockVisibility() {
+	if !mygo.App.IsReady() {
+		return
+	}
+	show := a.ShowDockIcon()
+	if show {
+		mygo.App.Dock.Show()
+		a.refreshPlatformMenus()
+		return
+	}
+	mygo.App.Dock.Hide()
+	// Switching from Regular to Accessory lets WindowServer deactivate Koma asynchronously
+	// on the next event turn; defer refocus briefly so the Settings window stays active.
+	time.AfterFunc(80*time.Millisecond, func() {
+		a.mu.Lock()
+		w := a.editorWin
+		visible := w != nil && !a.editorHidden && !a.quitting
+		a.mu.Unlock()
+		if visible {
+			mygo.RunOnMain(func() {
+				w.Show()
+				w.Focus()
+			})
+		}
+	})
 }
 
 func (a *App) refreshPlatformMenus() {
@@ -254,27 +323,47 @@ func (a *App) refreshPlatformMenus() {
 		},
 		{
 			Label: "窗口",
-			Submenu: []*mygo.MenuItem{
-				{Role: mygo.RoleClose, Label: "关闭窗口"},
-				{Role: mygo.RoleMinimize, Label: "最小化"},
-				{Role: mygo.RoleZoom, Label: "缩放"},
-				mygo.Separator(),
-				trayItem("打开 Koma 工作台", "", a.ShowEditor),
-				{Role: mygo.RoleFront, Label: "前置全部窗口"},
-			},
+			Submenu: func() []*mygo.MenuItem {
+				items := []*mygo.MenuItem{
+					{Role: mygo.RoleClose, Label: "关闭窗口"},
+					{Role: mygo.RoleMinimize, Label: "最小化"},
+					{Role: mygo.RoleZoom, Label: "缩放"},
+					mygo.Separator(),
+					trayItem("打开 Koma 工作台", "", a.ShowEditor),
+				}
+				items = a.appendPinMenuItems(items, true)
+				items = append(items,
+					mygo.Separator(),
+					&mygo.MenuItem{Role: mygo.RoleFront, Label: "前置全部窗口"},
+				)
+				return items
+			}(),
 		},
 	})
 	mygo.App.SetMenu(appMenu)
 
-	// Native macOS Dock right-click menu
+	// Native macOS Dock right-click menu (full capture, pin recovery & Settings access
+	// so hiding the menu bar icon never strands click-through pins or Settings).
 	dockItems := []*mygo.MenuItem{
 		trayItem("区域截图", "", func() { a.StartAreaCapture(true) }),
+	}
+	if a.HasLastCaptureRegion() {
+		dockItems = append(dockItems, trayItem("重复上次区域", "", func() { a.RepeatLastAreaCapture(true) }))
+	}
+	dockItems = append(dockItems,
 		trayItem("滚动长截图", "", func() { a.StartLongCapture(true) }),
 		trayItem("文字识别", "", func() { a.StartOCRCapture(true) }),
 		trayItem("全屏截图", "", func() { a.CaptureFullscreen(true) }),
+		trayItem("延时截图 (3 秒)", "", func() { a.StartDelayedCapture(3) }),
 		mygo.Separator(),
 		trayItem("从剪贴板贴图", "", a.PinFromClipboard),
-	}
+	)
+	dockItems = a.appendPinMenuItems(dockItems, true)
+	dockItems = append(dockItems,
+		mygo.Separator(),
+		trayItem("打开 Koma", "", a.ShowEditor),
+		trayItem("设置…", "", a.ShowSettings),
+	)
 	mygo.App.Dock.SetMenu(mygo.NewMenu(dockItems))
 }
 

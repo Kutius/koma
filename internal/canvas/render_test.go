@@ -1,9 +1,12 @@
 package canvas
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
+	"image/png"
 	"math"
 	"strings"
 	"testing"
@@ -403,6 +406,79 @@ func TestCornerRadiusLiveAndExportParity(t *testing.T) {
 	// Outer corner (21, 21) is inside bounding rect [20,140]x[20,60] but outside r=20 pill arc -> must be dimmed!
 	if px := out.RGBAAt(21, 21); px.R >= 120 {
 		t.Fatalf("pixel outside rounded spotlight pill corner (21,21) must be dimmed, got %+v", px)
+	}
+}
+
+func TestEncodePNGWithScaleRetinaPhysChunk(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 32, 24))
+	img.SetRGBA(5, 6, color.RGBA{12, 128, 240, 255})
+
+	// 1x, NaN, and Inf scales must not inject a pHYs chunk.
+	for _, sc := range []float64{0, 1.0, 1.04, math.NaN(), math.Inf(1)} {
+		raw, err := EncodePNGWithScale(img, sc)
+		if err != nil {
+			t.Fatalf("EncodePNGWithScale(%v) failed: %v", sc, err)
+		}
+		if bytes.Contains(raw, []byte("pHYs")) {
+			t.Fatalf("did not expect pHYs chunk for scale=%v", sc)
+		}
+		if got := ReadPNGScale(raw); got != 1.0 {
+			t.Fatalf("ReadPNGScale(scale=%v) = %v, want 1.0", sc, got)
+		}
+	}
+
+	// Explicit DPI round-trip across macOS (144 DPI = 2x@72) and Windows (120/144/192 DPI = 1.25x/1.5x/2x@96).
+	for _, tc := range []struct {
+		dpi     float64
+		wantPPU uint32
+	}{
+		{120.0, 4724},
+		{144.0, 5669},
+		{192.0, 7559},
+	} {
+		b, err := EncodePNGWithDPI(img, tc.dpi)
+		if err != nil {
+			t.Fatalf("EncodePNGWithDPI(%v) failed: %v", tc.dpi, err)
+		}
+		idx := bytes.Index(b, []byte("pHYs"))
+		if idx < 4 || idx+13 > len(b) {
+			t.Fatalf("expected pHYs chunk for dpi=%v", tc.dpi)
+		}
+		xPPU := binary.BigEndian.Uint32(b[idx+4 : idx+8])
+		yPPU := binary.BigEndian.Uint32(b[idx+8 : idx+12])
+		unit := b[idx+12]
+		if xPPU != tc.wantPPU || yPPU != tc.wantPPU || unit != 1 {
+			t.Fatalf("dpi=%v pHYs=(%d,%d,unit=%d), want (%d,%d,unit=1)", tc.dpi, xPPU, yPPU, unit, tc.wantPPU, tc.wantPPU)
+		}
+		if gotDPI := ReadPNGDPI(b); math.Abs(gotDPI-tc.dpi) > 0.1 {
+			t.Fatalf("ReadPNGDPI(dpi=%v) = %.3f", tc.dpi, gotDPI)
+		}
+		decoded, err := png.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("png.Decode failed for dpi=%v: %v", tc.dpi, err)
+		}
+		r, g, bl, a := decoded.At(5, 6).RGBA()
+		if uint8(r>>8) != 12 || uint8(g>>8) != 128 || uint8(bl>>8) != 240 || uint8(a>>8) != 255 {
+			t.Fatalf("decoded pixel mismatch: (%d,%d,%d,%d)", r>>8, g>>8, bl>>8, a>>8)
+		}
+	}
+
+	// Platform-relative EncodePNGWithScale -> ReadPNGScale round-trip and upper clamp.
+	for _, sc := range []float64{1.25, 1.5, 2.0} {
+		b, err := EncodePNGWithScale(img, sc)
+		if err != nil {
+			t.Fatalf("EncodePNGWithScale(%v) failed: %v", sc, err)
+		}
+		if got := ReadPNGScale(b); math.Abs(got-sc) > 0.02 {
+			t.Fatalf("ReadPNGScale(EncodePNGWithScale(%v)) = %.3f", sc, got)
+		}
+	}
+	clamped, err := EncodePNGWithScale(img, 100.0)
+	if err != nil {
+		t.Fatalf("EncodePNGWithScale(100) failed: %v", err)
+	}
+	if got := ReadPNGScale(clamped); math.Abs(got-8.0) > 0.02 {
+		t.Fatalf("expected extreme scale clamped to 8.0, got %.3f", got)
 	}
 }
 

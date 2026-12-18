@@ -152,6 +152,8 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 	histCount := len(e.app.history)
 	countdown := e.app.delayCountdown
 	e.app.mu.Unlock()
+	hasClickThroughPins := e.app.HasClickThroughPins()
+	allPinsHidden := e.app.AllPinsHidden()
 
 	topBtn := func(ic icons.IconPair, label, tip string, active bool) bool {
 		return glassToolBtnSized(c, tk.inks, 30, 17, ic, label, tip, active, false, "")
@@ -210,6 +212,38 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 			})
 		} else if e.baseImg != nil && topBtn(icons.CaptureDelay, "延时截图", FormatHotkeyTooltip("延时 3 秒截图", e.app.Hotkey(HotkeyDelay)), false) {
 			e.app.StartDelayedCapture(3)
+		}
+		if hasClickThroughPins {
+			glassSep(c, tk.inks)
+			pill := ui.Row(c.Key("studio-restore-clickthrough")).
+				Height(26).Padding(0, 9, 0, 9).Radius(13).AlignItems(ui.Center).Shrink(0).
+				Background(ui.Hex("#FF9500").Alpha(0.18)).Border(1, ui.Hex("#FF9500").Alpha(0.32)).
+				Role(ui.RoleButton).Label("关闭全部贴图鼠标穿透").
+				Cursor(ui.CursorPointer)
+			glasswork.AttachTooltip(c, pill, "恢复所有鼠标穿透贴图的点击交互")
+			glasswork.ApplyLiquidButton(pill, glasswork.CompactButtonOpts())
+			pill.Children(func() {
+				ui.Text(c, "恢复穿透").FontSize(11.5).FontWeight(600).TextColor(ui.Hex("#FF9500")).SingleLine()
+			})
+			if pill.Clicked() {
+				e.app.RestoreAllPinsClickThrough()
+			}
+		}
+		if allPinsHidden {
+			glassSep(c, tk.inks)
+			pill := ui.Row(c.Key("studio-show-pins")).
+				Height(26).Padding(0, 9, 0, 9).Radius(13).AlignItems(ui.Center).Shrink(0).
+				Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder).
+				Role(ui.RoleButton).Label("显示全部贴图").
+				Cursor(ui.CursorPointer)
+			glasswork.AttachTooltip(c, pill, "重新显示所有已隐藏的桌面贴图")
+			glasswork.ApplyLiquidButton(pill, glasswork.CompactButtonOpts())
+			pill.Children(func() {
+				ui.Text(c, "显示贴图").FontSize(11.5).FontWeight(600).TextColor(tk.inks.Accent).SingleLine()
+			})
+			if pill.Clicked() {
+				e.app.SetAllPinsVisible(true)
+			}
 		}
 	})
 

@@ -51,6 +51,8 @@ type settingsSheetState struct {
 	settingsTab            settingsTab
 	settingsHasCrashLog    bool
 	openAtLoginToggle      bool
+	showMenuBarIconToggle  bool
+	showDockIconToggle     bool
 	autoCheckUpdatesToggle bool
 	quickSaveToggle        bool
 	persistHistoryToggle   bool
@@ -125,6 +127,8 @@ func (e *EditorState) OpenSettingsTab(tab settingsTab) {
 	e.app.SyncOpenAtLogin()
 	e.app.SyncUpdaterState()
 	e.openAtLoginToggle = e.app.OpenAtLogin()
+	e.showMenuBarIconToggle = e.app.ShowMenuBarIcon()
+	e.showDockIconToggle = e.app.ShowDockIcon()
 	e.autoCheckUpdatesToggle = e.app.AutomaticUpdateChecks()
 	e.quickSaveToggle = e.app.QuickSave()
 	e.persistHistoryToggle = e.app.PersistHistory()
@@ -545,6 +549,36 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 							}
 						})
 					settingsInsetDivider(c, tk)
+
+					if isMacOS {
+						e.renderLiquidSwitchRowTip(c, tk, "settings-show-menubar", "显示菜单栏图标",
+							"在顶部菜单栏显示 Koma 图标。关闭后仍可通过全局快捷键、程序坞或聚焦搜索随时打开",
+							&e.showMenuBarIconToggle, func(on bool) {
+								e.app.SetShowMenuBarIcon(on)
+								if on {
+									e.SetToast("已显示菜单栏图标")
+								} else if e.app.ShowDockIcon() {
+									e.SetToast("已隐藏菜单栏图标，可从程序坞或聚焦搜索打开 Koma")
+								} else {
+									e.SetToast("已隐藏菜单栏与程序坞图标，可从聚焦搜索或「应用程序」打开 Koma")
+								}
+							})
+						settingsInsetDivider(c, tk)
+
+						e.renderLiquidSwitchRowTip(c, tk, "settings-show-dock", "显示程序坞图标",
+							"在程序坞与 ⌘Tab 应用切换器中显示 Koma。关闭后可保持程序坞简洁",
+							&e.showDockIconToggle, func(on bool) {
+								e.app.SetShowDockIcon(on)
+								if on {
+									e.SetToast("已显示程序坞图标")
+								} else if e.app.ShowMenuBarIcon() {
+									e.SetToast("已隐藏程序坞图标，Koma 将仅驻留菜单栏")
+								} else {
+									e.SetToast("已隐藏程序坞与菜单栏图标，可从聚焦搜索或「应用程序」打开 Koma")
+								}
+							})
+						settingsInsetDivider(c, tk)
+					}
 
 					settingsSelectRow(c, tk, "settings-theme-row", "settings-theme-select",
 						"外观", "选择外观", "跟随系统或切换浅色/深色外观",

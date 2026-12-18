@@ -368,8 +368,9 @@ func (s *scrollSession) finishAsync(fn func(*App, *image.RGBA)) {
 }
 
 func (s *scrollSession) finishCopy() {
+	scale := s.display.ScaleFactor
 	s.finishAsync(func(app *App, img *image.RGBA) {
-		pngBytes, err := canvas.EncodePNG(img)
+		pngBytes, err := canvas.EncodePNGWithScale(img, scale)
 		if err == nil {
 			_ = app.writeClipboardImage(pngBytes)
 		}
@@ -396,15 +397,16 @@ func (s *scrollSession) finishPin() {
 	pinX := s.display.Bounds.X + int(math.Round(float64(s.selDip.X)))
 	pinY := s.display.Bounds.Y + int(math.Round(float64(s.selDip.Y)))
 	s.finishAsync(func(app *App, img *image.RGBA) {
-		pngBytes, _ := canvas.EncodePNG(img)
+		pngBytes, _ := canvas.EncodePNGWithScale(img, scale)
 		app.AddHistoryEntryWithPNG(img, pngBytes, "长截图贴图")
 		app.OpenPinWithPNG(img, pngBytes, pinX, pinY, scale)
 	})
 }
 
 func (s *scrollSession) finishSave() {
+	scale := s.display.ScaleFactor
 	s.finishAsync(func(app *App, img *image.RGBA) {
-		pngBytes, _ := canvas.EncodePNG(img)
+		pngBytes, _ := canvas.EncodePNGWithScale(img, scale)
 		app.AddHistoryEntryWithPNG(img, pngBytes, "长截图")
 		app.SaveImagePreferred(img, pngBytes, nil)
 	})

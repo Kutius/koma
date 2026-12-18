@@ -15,7 +15,15 @@
       "LSApplicationCategoryType": "public.app-category.productivity",
       "NSHighResolutionCapable": true,
       "NSScreenCaptureUsageDescription": "Koma 需要屏幕录制权限以截取屏幕画面、窗口与长截图。",
-      "NSAccessibilityUsageDescription": "Koma 需要辅助功能权限以吸附窗口内部控件及支持自动滚动长截图。"
+      "NSAccessibilityUsageDescription": "Koma 需要辅助功能权限以吸附窗口内部控件及支持自动滚动长截图。",
+      "CFBundleDocumentTypes": [
+        {
+          "CFBundleTypeName": "Image",
+          "CFBundleTypeRole": "Editor",
+          "LSHandlerRank": "Alternate",
+          "LSItemContentTypes": ["public.png", "public.jpeg"]
+        }
+      ]
     }
   },
   "windows": {

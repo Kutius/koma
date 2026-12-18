@@ -256,7 +256,7 @@ func (e *EditorState) loadOwnedImage(img *image.RGBA, pngBytes []byte, title str
 	}
 	e.cancelTextEdit()
 	e.resetDocumentState(true)
-	e.displayScale = 1
+	e.displayScale = float32(canvas.ReadPNGScale(pngBytes))
 	e.baseImg = img
 	e.basePNG = pngBytes
 	e.fitPending = true
@@ -425,7 +425,7 @@ func (e *EditorState) copyComposite() {
 		e.SetToast("当前没有可复制的截图")
 		return
 	}
-	pngBytes, err := canvas.EncodePNG(comp)
+	pngBytes, err := canvas.EncodePNGWithScale(comp, float64(e.pxScale()))
 	if err != nil {
 		e.SetToast("图片编码失败")
 		return
@@ -442,10 +442,11 @@ func (e *EditorState) saveComposite() {
 	if comp == nil {
 		return
 	}
+	scale := float64(e.pxScale())
 	e.app.mu.Lock()
 	parent := e.app.editorWin
 	e.app.mu.Unlock()
-	go e.app.SaveImagePreferred(comp, nil, parent)
+	go e.app.SaveImagePreferredWithScale(comp, nil, scale, parent)
 }
 
 func (e *EditorState) pinComposite() {
@@ -453,7 +454,8 @@ func (e *EditorState) pinComposite() {
 	if comp == nil {
 		return
 	}
-	e.app.OpenPin(comp, 0, 0, 0)
+	pngBytes, _ := canvas.EncodePNGWithScale(comp, float64(e.pxScale()))
+	e.app.OpenPinWithPNG(comp, pngBytes, 0, 0, 0)
 	e.SetToast("已贴图至桌面顶层")
 }
 
@@ -707,6 +709,7 @@ func (e *EditorState) View(c *ui.Context) {
 						Radius(20).
 						Material(tk.glass).
 						AlignItems(ui.Center).
+						PassThrough().
 						Transition(glasswork.PanelTransition(0, -12)).
 						Children(func() {
 							ui.Icon(c, icons.Check.Active).Size(16, 16).TextColor(tk.inks.Accent)

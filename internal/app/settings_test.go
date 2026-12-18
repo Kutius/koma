@@ -1,12 +1,17 @@
 package app
 
 import (
+	"image"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"koma/internal/canvas"
 )
 
 func TestSettingsPersistenceAndClearedHotkeys(t *testing.T) {
@@ -995,6 +1000,230 @@ func TestSettingsOCRControlsHeadless(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Fatalf("expected Settings sheet to display %q, got texts: %q", want, tt.Texts())
 		}
+	}
+}
+
+func TestMenuBarAndDockVisibilityPersistenceAndUI(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "visibility.json")
+	a := New()
+	a.SetSettingsPath(cfgPath)
+
+	if !a.ShowMenuBarIcon() || !a.ShowDockIcon() {
+		t.Fatalf("expected ShowMenuBarIcon and ShowDockIcon initially true, got menuBar=%v dock=%v",
+			a.ShowMenuBarIcon(), a.ShowDockIcon())
+	}
+
+	a.SetShowMenuBarIcon(false)
+	a.SetShowDockIcon(false)
+
+	reloaded := New()
+	reloaded.SetSettingsPath(cfgPath)
+	if err := reloaded.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings failed: %v", err)
+	}
+	if reloaded.ShowMenuBarIcon() {
+		t.Fatalf("expected reloaded ShowMenuBarIcon == false")
+	}
+	if reloaded.ShowDockIcon() {
+		t.Fatalf("expected reloaded ShowDockIcon == false")
+	}
+
+	a2 := New()
+	a2.SetSettingsPath(filepath.Join(t.TempDir(), "ui_visibility.json"))
+	a2.editor.OpenSettings()
+	tt := newFastUITester(a2.editor.View, 1220, 780)
+	if !isMacOS {
+		if tt.HasText("显示菜单栏图标") || tt.HasText("显示程序坞图标") {
+			t.Fatalf("did not expect macOS-only icon toggles on non-macOS Settings")
+		}
+		return
+	}
+	if !tt.HasText("显示菜单栏图标") || !tt.HasText("显示程序坞图标") {
+		t.Fatalf("expected macOS Settings sheet to show menu bar & Dock toggles, got: %q", tt.Texts())
+	}
+	if err := tt.Click("显示菜单栏图标"); err != nil {
+		t.Fatalf("click 显示菜单栏图标 failed: %v", err)
+	}
+	if a2.ShowMenuBarIcon() {
+		t.Fatalf("expected ShowMenuBarIcon() == false after toggle")
+	}
+	if !strings.Contains(a2.editor.toastMsg, "程序坞") {
+		t.Fatalf("expected recovery hint toast when hiding menu bar icon, got %q", a2.editor.toastMsg)
+	}
+	if err := tt.Click("显示程序坞图标"); err != nil {
+		t.Fatalf("click 显示程序坞图标 failed: %v", err)
+	}
+	if a2.ShowDockIcon() {
+		t.Fatalf("expected ShowDockIcon() == false after toggle")
+	}
+	if !strings.Contains(a2.editor.toastMsg, "聚焦搜索") {
+		t.Fatalf("expected Spotlight recovery toast when both icons hidden, got %q", a2.editor.toastMsg)
+	}
+}
+
+func TestMacOSReopenAndResidentCloseInvariants(t *testing.T) {
+	a := New()
+
+	// Studio hidden while a floating Pin window is visible (hasVisibleWindows=true):
+	// reopening Koma from Dock or Spotlight must still surface Studio.
+	a.mu.Lock()
+	a.editorWin = &mygo.Window{}
+	a.editorHidden = true
+	a.mu.Unlock()
+	if !a.shouldReopenEditorOnActivate(true) {
+		t.Fatalf("expected shouldReopenEditorOnActivate(true) == true when Studio is hidden behind pins")
+	}
+
+	// Studio visible: no reopen needed.
+	a.mu.Lock()
+	a.editorHidden = false
+	a.mu.Unlock()
+	if a.shouldReopenEditorOnActivate(true) {
+		t.Fatalf("expected shouldReopenEditorOnActivate(true) == false when Studio is already visible")
+	}
+
+	// Active capture overlay must never be interrupted by activate or second-instance.
+	a.mu.Lock()
+	a.editorHidden = true
+	a.activeOverlay = &overlaySession{}
+	a.mu.Unlock()
+	if a.shouldReopenEditorOnActivate(false) {
+		t.Fatalf("expected shouldReopenEditorOnActivate(false) == false during active overlay")
+	}
+	if a.shouldShowEditorOnSecondInstance() {
+		t.Fatalf("expected shouldShowEditorOnSecondInstance() == false during active overlay")
+	}
+	a.mu.Lock()
+	a.activeOverlay = nil
+	a.mu.Unlock()
+	if !a.shouldShowEditorOnSecondInstance() {
+		t.Fatalf("expected shouldShowEditorOnSecondInstance() == true when idle")
+	}
+
+	// On macOS, hiding the menu bar icon (tray == nil) must still keep Koma resident on close.
+	a.mu.Lock()
+	a.tray = nil
+	keepResident := a.shouldKeepResidentOnCloseLocked()
+	a.mu.Unlock()
+	if isMacOS && !keepResident {
+		t.Fatalf("expected macOS to keep Studio resident on close even when menu bar icon is hidden")
+	}
+
+	// File opened before startupReady is queued; once startupReady is true, handleOpenFile
+	// dispatches immediately even if editorWin was closed/nil.
+	a.mu.Lock()
+	a.startupReady = false
+	a.editorWin = nil
+	a.mu.Unlock()
+	a.handleOpenFile("/tmp/sample.png")
+	a.mu.Lock()
+	gotPending := a.pendingOpenFile
+	a.pendingOpenFile = ""
+	a.startupReady = true
+	a.mu.Unlock()
+	if gotPending != "/tmp/sample.png" {
+		t.Fatalf("pendingOpenFile = %q, want /tmp/sample.png", gotPending)
+	}
+	// Passing a nonexistent path after startupReady must not get stuck in pendingOpenFile.
+	a.handleOpenFile(filepath.Join(t.TempDir(), "missing.png"))
+	a.mu.Lock()
+	stillPending := a.pendingOpenFile
+	a.mu.Unlock()
+	if stillPending != "" {
+		t.Fatalf("expected empty pendingOpenFile after startupReady, got %q", stillPending)
+	}
+}
+
+func TestStudioPinRecoveryControlsWhenBothIconsHidden(t *testing.T) {
+	a := New()
+	a.skipPinNativeWindowForTest = true
+	a.SetShowMenuBarIcon(false)
+	a.SetShowDockIcon(false)
+
+	if isMacOS && strings.Contains(a.clickThroughRecoveryHint(), "菜单栏") {
+		t.Fatalf("clickThroughRecoveryHint should not mention hidden menu bar, got %q", a.clickThroughRecoveryHint())
+	}
+
+	img := image.NewRGBA(image.Rect(0, 0, 80, 60))
+	a.OpenPin(img, 0, 0, 0)
+	a.mu.Lock()
+	pin := a.pins[0]
+	pin.clickThrough = true
+	pin.hidden = true
+	a.mu.Unlock()
+
+	tt := newFastUITester(a.editor.View, 1220, 780)
+	if !tt.HasText("恢复穿透") || !tt.HasText("显示贴图") {
+		t.Fatalf("expected Studio top chrome to expose pin recovery controls, got: %q", tt.Texts())
+	}
+	if err := tt.Click("关闭全部贴图鼠标穿透"); err != nil {
+		t.Fatalf("click 关闭全部贴图鼠标穿透 failed: %v", err)
+	}
+	if a.HasClickThroughPins() {
+		t.Fatalf("expected HasClickThroughPins() == false after clicking recovery pill")
+	}
+	if err := tt.Click("显示全部贴图"); err != nil {
+		t.Fatalf("click 显示全部贴图 failed: %v", err)
+	}
+	if a.AllPinsHidden() {
+		t.Fatalf("expected AllPinsHidden() == false after clicking recovery pill")
+	}
+}
+
+func TestPinTransformPreservesTrueDisplayScale(t *testing.T) {
+	// Small 2x Retina icon (40x40 px) gets clamped up to baseW=96 by computePinPlacement,
+	// so imgW/baseW would be 0.42; transformImage must preserve true displayScale (2.0).
+	img := image.NewRGBA(image.Rect(0, 0, 40, 40))
+	pngBytes, err := canvas.EncodePNGWithScale(img, 2.0)
+	if err != nil {
+		t.Fatalf("EncodePNGWithScale failed: %v", err)
+	}
+	a := New()
+	a.skipPinNativeWindowForTest = true
+	a.OpenPinWithPNG(img, pngBytes, 0, 0, 0)
+	a.mu.Lock()
+	pw := a.pins[0]
+	a.mu.Unlock()
+	if math.Abs(pw.displayScale-2.0) > 0.02 {
+		t.Fatalf("pin displayScale = %.3f, want 2.0", pw.displayScale)
+	}
+	pw.transformImage(rotateRGBA90CW, "已旋转 90°")
+	if got := canvas.ReadPNGScale(pw.pngBytes); math.Abs(got-2.0) > 0.02 {
+		t.Fatalf("post-rotate pin PNG scale = %.3f, want 2.0 (baseW=%.1f)", got, pw.baseW)
+	}
+}
+
+func TestEditorCopyAndHistoryRoundTripPreservesRetinaDPI(t *testing.T) {
+	a := New()
+	a.SetSaveDir(t.TempDir())
+	var copied []byte
+	a.clipboardImageHook = func(b []byte) { copied = append([]byte(nil), b...) }
+	img := image.NewRGBA(image.Rect(0, 0, 64, 48))
+	a.editor.loadOwnedImage(img, nil, "retina")
+	a.editor.displayScale = 2.0
+
+	a.editor.copyComposite()
+	if got := canvas.ReadPNGScale(copied); math.Abs(got-2.0) > 0.02 {
+		t.Fatalf("copied PNG scale = %.3f, want 2.0", got)
+	}
+
+	// QuickSaveImageWithScale writes pHYs lazily and preserves scale.
+	savedPath, err := a.QuickSaveImageWithScale(img, nil, 2.0)
+	if err != nil {
+		t.Fatalf("QuickSaveImageWithScale failed: %v", err)
+	}
+	diskBytes, err := os.ReadFile(savedPath)
+	if err != nil {
+		t.Fatalf("ReadFile saved PNG failed: %v", err)
+	}
+	if got := canvas.ReadPNGScale(diskBytes); math.Abs(got-2.0) > 0.02 {
+		t.Fatalf("saved PNG scale = %.3f, want 2.0", got)
+	}
+
+	// Reopening from History / disk PNG bytes restores displayScale automatically.
+	a.editor.loadOwnedImage(img, copied, "from-history")
+	if math.Abs(float64(a.editor.displayScale)-2.0) > 0.02 {
+		t.Fatalf("reopened displayScale = %.3f, want 2.0", a.editor.displayScale)
 	}
 }
 

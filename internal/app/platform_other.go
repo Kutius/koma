@@ -64,7 +64,10 @@ func macTrafficLightPosition() *mygo.Point                             { return 
 func configureOverlayWindow(*mygo.Window, mygo.Rectangle)              {}
 func configureFloatingWindow(*mygo.Window, bool)                       {}
 func configureFloatingWindowBounds(*mygo.Window, bool, mygo.Rectangle) {}
+func (a *App) applyPreRunPlatformOptions()                             {}
 func (a *App) setupPlatformAppIntegration()                            {}
+func (a *App) syncPlatformTrayVisibility()                             {}
+func (a *App) syncPlatformDockVisibility()                             {}
 func (a *App) refreshPlatformMenus()                                   {}
 func (a *App) handleScreenCapturePermissionDenied()                    {}
 func openScreenCaptureSettings()                                       {}

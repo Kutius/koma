@@ -2,7 +2,9 @@ package canvas
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"html"
 	"image"
 	"image/color"
@@ -178,6 +180,109 @@ func EncodePNG(img image.Image) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func platformBaseDPI() float64 {
+	if runtime.GOOS == "darwin" {
+		return 72.0
+	}
+	return 96.0
+}
+
+// EncodePNGWithDPI encodes img to PNG and embeds a standard PNG pHYs chunk with the given
+// pixels-per-inch resolution when dpi is finite and within [1, 4800].
+func EncodePNGWithDPI(img image.Image, dpi float64) ([]byte, error) {
+	raw, err := EncodePNG(img)
+	if err != nil || math.IsNaN(dpi) || math.IsInf(dpi, 0) || dpi < 1 || dpi > 4800 {
+		return raw, err
+	}
+	// Standard PNG signature (8) + IHDR chunk (4 len + 4 type + 13 data + 4 crc = 25) = 33 bytes.
+	const ihdrEnd = 8 + 4 + 4 + 13 + 4
+	if len(raw) < ihdrEnd || string(raw[12:16]) != "IHDR" {
+		return raw, nil
+	}
+	ppu := uint32(math.Round(dpi / 0.0254))
+	if ppu == 0 {
+		return raw, nil
+	}
+	// pHYs chunk: 4-byte length (9), 4-byte type ("pHYs"), 9-byte payload (X ppu, Y ppu, unit=1 meter), 4-byte CRC.
+	var chunk [21]byte
+	binary.BigEndian.PutUint32(chunk[0:4], 9)
+	copy(chunk[4:8], "pHYs")
+	binary.BigEndian.PutUint32(chunk[8:12], ppu)
+	binary.BigEndian.PutUint32(chunk[12:16], ppu)
+	chunk[16] = 1 // meter
+	binary.BigEndian.PutUint32(chunk[17:21], crc32.ChecksumIEEE(chunk[4:17]))
+
+	out := make([]byte, 0, len(raw)+len(chunk))
+	out = append(out, raw[:ihdrEnd]...)
+	out = append(out, chunk[:]...)
+	out = append(out, raw[ihdrEnd:]...)
+	return out, nil
+}
+
+// EncodePNGWithScale encodes img to PNG and, for HiDPI / Retina displays (scale > 1.05),
+// embeds a standard PNG pHYs DPI metadata chunk using the platform's logical DPI baseline
+// (72 DPI on macOS -> 144 DPI / 5669 px/m on 2x Retina; 96 DPI on Windows -> 144 DPI at 150%,
+// 192 DPI at 200%) so apps display the screenshot at true 1:1 size while keeping full sharpness.
+func EncodePNGWithScale(img image.Image, scale float64) ([]byte, error) {
+	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale <= 1.05 {
+		return EncodePNG(img)
+	}
+	if scale > 8.0 {
+		scale = 8.0
+	}
+	return EncodePNGWithDPI(img, platformBaseDPI()*scale)
+}
+
+var pngMagic = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+
+// ReadPNGDPI extracts the horizontal DPI from a PNG pHYs chunk (meter unit), returning 0 if absent.
+func ReadPNGDPI(raw []byte) float64 {
+	if len(raw) < 33 || !bytes.Equal(raw[:8], pngMagic) {
+		return 0
+	}
+	pos := 8
+	for pos+12 <= len(raw) {
+		length := int(binary.BigEndian.Uint32(raw[pos : pos+4]))
+		typ := string(raw[pos+4 : pos+8])
+		dataStart := pos + 8
+		dataEnd := dataStart + length
+		if length < 0 || dataEnd+4 > len(raw) {
+			break
+		}
+		if typ == "pHYs" && length == 9 {
+			if raw[dataStart+8] == 1 {
+				ppu := binary.BigEndian.Uint32(raw[dataStart : dataStart+4])
+				if ppu > 0 {
+					return float64(ppu) * 0.0254
+				}
+			}
+			return 0
+		}
+		if typ == "IDAT" || typ == "IEND" {
+			break
+		}
+		pos = dataEnd + 4
+	}
+	return 0
+}
+
+// ReadPNGScale infers the display scale factor from a PNG's pHYs chunk relative to the
+// platform's logical DPI baseline, returning 1.0 when absent or near 1x.
+func ReadPNGScale(raw []byte) float64 {
+	dpi := ReadPNGDPI(raw)
+	if dpi <= 0 {
+		return 1.0
+	}
+	scale := dpi / platformBaseDPI()
+	if scale <= 1.05 {
+		return 1.0
+	}
+	if scale > 8.0 {
+		return 8.0
+	}
+	return scale
 }
 
 // EncodeJPEG encodes img to high-quality JPEG bytes.

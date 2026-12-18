@@ -29,6 +29,7 @@ type PinWindow struct {
 	bmp             *ui.Bitmap
 	imgW            int
 	imgH            int
+	displayScale    float64
 	drawnFrames     int
 	pixelsReleased  bool
 	baseW           float64
@@ -83,7 +84,7 @@ func (a *App) OpenPinWithPNG(img *image.RGBA, pngBytes []byte, x, y int, scaleFa
 	}
 	if len(pngBytes) == 0 {
 		var err error
-		pngBytes, err = canvas.EncodePNG(img)
+		pngBytes, err = canvas.EncodePNGWithScale(img, scaleFactor)
 		if err != nil {
 			return
 		}
@@ -91,8 +92,14 @@ func (a *App) OpenPinWithPNG(img *image.RGBA, pngBytes []byte, x, y int, scaleFa
 	iw, ih := img.Bounds().Dx(), img.Bounds().Dy()
 	imgAspect := float64(ih) / math.Max(1, float64(iw))
 	hasPos := !(x == 0 && y == 0 && scaleFactor <= 0)
+	placeScale := scaleFactor
+	if placeScale <= 0 {
+		if inferred := canvas.ReadPNGScale(pngBytes); inferred > 1.05 {
+			placeScale = inferred
+		}
+	}
 	targetDisp := displayForPoint(x, y, hasPos)
-	place := computePinPlacement(iw, ih, x, y, hasPos, scaleFactor, targetDisp)
+	place := computePinPlacement(iw, ih, x, y, hasPos, placeScale, targetDisp)
 
 	bmp, err := ui.DecodeBitmap(pngBytes)
 	if err != nil || bmp == nil {
@@ -100,18 +107,19 @@ func (a *App) OpenPinWithPNG(img *image.RGBA, pngBytes []byte, x, y int, scaleFa
 	}
 
 	pw := &PinWindow{
-		app:        a,
-		kind:       pinKindImage,
-		pngBytes:   pngBytes,
-		bmp:        bmp,
-		imgW:       iw,
-		imgH:       ih,
-		baseW:      place.baseW,
-		baseH:      place.baseH,
-		imgAspect:  imgAspect,
-		tallScroll: place.tallScroll,
-		scale:      1.0,
-		opacity:    1.0,
+		app:          a,
+		kind:         pinKindImage,
+		pngBytes:     pngBytes,
+		bmp:          bmp,
+		imgW:         iw,
+		imgH:         ih,
+		displayScale: place.scale,
+		baseW:        place.baseW,
+		baseH:        place.baseH,
+		imgAspect:    imgAspect,
+		tallScroll:   place.tallScroll,
+		scale:        1.0,
+		opacity:      1.0,
 	}
 	a.registerPinWindow(pw, "Koma 贴图", place.x, place.y, place.winW, place.winH)
 	pw.startQRScanAsync()
@@ -390,8 +398,9 @@ func (p *PinWindow) setClickThrough(on bool) {
 	}
 	if p.app != nil {
 		p.app.refreshTrayMenu()
+		p.app.invalidateEditor()
 		if on {
-			p.app.NotifyToast("已开启鼠标穿透，可在" + traySurfaceName + "菜单关闭")
+			p.app.NotifyToast(p.app.clickThroughRecoveryHint())
 		} else {
 			p.flashHUD("已恢复贴图交互")
 		}
@@ -424,7 +433,7 @@ func (p *PinWindow) transformImage(fn func(*image.RGBA) *image.RGBA, hudLabel st
 	if dst == nil {
 		return
 	}
-	encoded, err := canvas.EncodePNG(dst)
+	encoded, err := canvas.EncodePNGWithScale(dst, p.displayScale)
 	if err != nil {
 		return
 	}
@@ -520,7 +529,11 @@ func (p *PinWindow) popupContextMenu() {
 			trayItem("保存图片", primaryModAcc+"+S", p.saveImage),
 			trayItem(ocrLabel, p.app.LocalShortcut(LocalActionOCR), p.toggleLiveOCR),
 			trayItem("复制光标处色值", "C", func() { p.pickColorAtHover() }),
-			trayItem("在工作台编辑", "", func() { p.withDecodedImage(func(img *image.RGBA) { p.app.OpenImageInEditor(img, "贴图编辑") }) }),
+			trayItem("在工作台编辑", "", func() {
+				p.withDecodedImage(func(img *image.RGBA) {
+					p.app.OpenImageInEditorWithAnnotationsScale(img, nil, "贴图编辑", float32(p.displayScale))
+				})
+			}),
 			mygo.Separator(),
 			trayItem("向右旋转 90°", "", func() { p.transformImage(rotateRGBA90CW, "已旋转 90°") }),
 			trayItem("水平翻转", "", func() { p.transformImage(flipRGBAHorizontal, "已水平翻转") }),
@@ -640,6 +653,7 @@ func (a *App) SetAllPinsVisible(visible bool) {
 		}
 	}
 	a.refreshTrayMenu()
+	a.invalidateEditor()
 }
 
 // RestoreAllPinsClickThrough re-enables mouse interaction on every click-through pin.
@@ -659,7 +673,18 @@ func (a *App) RestoreAllPinsClickThrough() {
 		w.SetIgnoreMouseEvents(false)
 	}
 	a.refreshTrayMenu()
+	a.invalidateEditor()
 	a.NotifyToast("已恢复全部贴图交互")
+}
+
+func (a *App) clickThroughRecoveryHint() string {
+	if !isMacOS || a.ShowMenuBarIcon() {
+		return "已开启鼠标穿透，可在" + traySurfaceName + "菜单或工作台顶部关闭"
+	}
+	if a.ShowDockIcon() {
+		return "已开启鼠标穿透，可在程序坞菜单或工作台顶部关闭"
+	}
+	return "已开启鼠标穿透，可在工作台顶部关闭"
 }
 
 // CloseAllPins closes all open desktop pin windows.
@@ -1065,7 +1090,9 @@ func (p *PinWindow) view(c *ui.Context) {
 					p.toggleLiveOCR()
 				}
 				if glassMiniBtn(c, inks, icons.Pen, "在工作台编辑", false, false) {
-					p.withDecodedImage(func(img *image.RGBA) { p.app.OpenImageInEditor(img, "贴图编辑") })
+					p.withDecodedImage(func(img *image.RGBA) {
+						p.app.OpenImageInEditorWithAnnotationsScale(img, nil, "贴图编辑", float32(p.displayScale))
+					})
 				}
 				if glassMiniBtn(c, inks, icons.Collapse, "收起为标题条 (H)", false, false) {
 					p.toggleCollapse()

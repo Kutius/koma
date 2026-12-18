@@ -93,6 +93,8 @@ type persistedSettings struct {
 	RedactKeywords     *string           `json:"redact_keywords,omitempty"`
 	UIFont             *string           `json:"ui_font,omitempty"`
 	AnnotationFont     *string           `json:"annotation_font,omitempty"`
+	ShowMenuBarIcon    *bool             `json:"show_menu_bar_icon,omitempty"`
+	ShowDockIcon       *bool             `json:"show_dock_icon,omitempty"`
 }
 
 func (ps *persistedSettings) hotkeyField(action HotkeyAction) **string {
@@ -233,6 +235,12 @@ func (a *App) LoadSettings() error {
 	if ps.AnnotationFont != nil {
 		a.annotationFont = strings.TrimSpace(*ps.AnnotationFont)
 	}
+	if ps.ShowMenuBarIcon != nil {
+		a.showMenuBarIcon = *ps.ShowMenuBarIcon
+	}
+	if ps.ShowDockIcon != nil {
+		a.showDockIcon = *ps.ShowDockIcon
+	}
 	a.mu.Unlock()
 	return nil
 }
@@ -252,6 +260,8 @@ func (a *App) SaveSettings() error {
 	redactKw := a.redactKeywords
 	uiFont := a.uiFont
 	annotFont := a.annotationFont
+	showMenuBarIcon := a.showMenuBarIcon
+	showDockIcon := a.showDockIcon
 	var localOverrides map[string]string
 	for _, m := range localActionOrder {
 		val := a.localShortcuts[m.Action]
@@ -275,6 +285,8 @@ func (a *App) SaveSettings() error {
 		RedactKeywords:     &redactKw,
 		UIFont:             &uiFont,
 		AnnotationFont:     &annotFont,
+		ShowMenuBarIcon:    &showMenuBarIcon,
+		ShowDockIcon:       &showDockIcon,
 	}
 	for _, m := range hotkeyOrder {
 		val := a.hotkeys[m.Action]
@@ -536,4 +548,43 @@ func (a *App) SetOpenAtLogin(enabled bool) error {
 	a.openAtLogin = enabled
 	a.mu.Unlock()
 	return nil
+}
+
+// ShowMenuBarIcon reports whether the macOS menu bar status icon should be visible.
+func (a *App) ShowMenuBarIcon() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.showMenuBarIcon
+}
+
+// SetShowMenuBarIcon toggles the macOS menu bar status icon immediately and persists it.
+func (a *App) SetShowMenuBarIcon(show bool) {
+	a.mu.Lock()
+	changed := a.showMenuBarIcon != show
+	a.showMenuBarIcon = show
+	a.mu.Unlock()
+	if changed {
+		a.syncPlatformTrayVisibility()
+		_ = a.SaveSettings()
+	}
+}
+
+// ShowDockIcon reports whether Koma should appear in the macOS Dock and Cmd+Tab switcher.
+func (a *App) ShowDockIcon() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.showDockIcon
+}
+
+// SetShowDockIcon toggles Koma's macOS Dock icon (Regular vs Accessory activation policy)
+// immediately and persists the preference.
+func (a *App) SetShowDockIcon(show bool) {
+	a.mu.Lock()
+	changed := a.showDockIcon != show
+	a.showDockIcon = show
+	a.mu.Unlock()
+	if changed {
+		a.syncPlatformDockVisibility()
+		_ = a.SaveSettings()
+	}
 }
