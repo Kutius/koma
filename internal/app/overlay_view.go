@@ -310,13 +310,14 @@ func (p *overlayPane) handlePreSelectionShortcuts(c *ui.Context, viewW, viewH fl
 			px, py := target.dipToPx(target.mouseX, target.mouseY, tw, th)
 			if r, g, b, ok := winapi.ColorAt(target.capture.Image, px, py); ok {
 				colStr := FormatPickedColor(r, g, b, target.currentColorFmt())
+				pickedCol := ui.RGB(r, g, b)
 				app := p.sessionApp()
 				p.armKeyClose(c, ui.KeyC, func() {
+					p.session.closeAll()
 					app.writeClipboardText(colStr)
 					if app != nil {
-						app.NotifyToast("已复制色值 " + colStr)
+						app.ShowGlobalToastColor("已复制色值 "+colStr, pickedCol)
 					}
-					p.session.closeAll()
 				})
 				if p.session.isClosed() {
 					return true
@@ -396,6 +397,21 @@ func (p *overlayPane) handleSelectionShortcuts(c *ui.Context, viewW, viewH float
 	}
 	if matchPrimaryShortcut(c, ui.KeyD) && p.selectedAnn() != nil {
 		p.duplicateSelectedAnn(16, 16)
+	}
+	if (p.eyedropperActive || p.dragMode != dragNone) && p.mouseInside && p.capture.Image != nil && c.Shortcut(0, ui.KeyC) {
+		px, py := p.dipToPx(p.mouseX, p.mouseY, viewW, viewH)
+		if r, g, b, ok := p.sampleOverlayColorAt(px, py, viewW, viewH); ok {
+			colStr := FormatPickedColor(r, g, b, p.currentColorFmt())
+			app.writeClipboardText(colStr)
+			if p.eyedropperActive {
+				p.cancelEyedropper()
+			}
+			p.setRedactNotice("已复制色值 " + colStr)
+			if app != nil {
+				app.ShowGlobalToastColor("已复制色值 "+colStr, ui.RGB(r, g, b))
+			}
+		}
+		return false
 	}
 	if c.Shortcut(0, ui.KeyI) && p.activeTool != canvas.ToolSelect && p.activeTool != canvas.ToolCutout && !p.liveOCR.Active {
 		p.toggleEyedropper()
@@ -555,7 +571,7 @@ func (p *overlayPane) handleOverlaySurfaceInput(ev ui.InputEvent, viewW, viewH f
 		return false
 
 	case ui.InputKeyDown:
-		if !p.hasSelection && !otherHasSelection && !ev.Repeat && (ev.Code == ui.CodeShiftLeft || ev.Code == ui.CodeShiftRight) {
+		if ((!p.hasSelection && !otherHasSelection) || p.eyedropperActive) && !ev.Repeat && (ev.Code == ui.CodeShiftLeft || ev.Code == ui.CodeShiftRight) {
 			p.session.cycleColorFmt(p)
 			return true
 		}
@@ -690,7 +706,7 @@ func (p *overlayPane) handleOverlayPointerMove(ev ui.InputEvent, viewW, viewH fl
 			for i := range p.annotations {
 				p.annotations[i].Translate(adx, ady)
 			}
-			p.lastLoupeSX = -1
+			p.loupe.invalidate()
 		}
 	}
 	if p.dragMode != dragCreate {

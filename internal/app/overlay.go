@@ -89,10 +89,7 @@ type overlayPane struct {
 	capture winapi.MonitorCapture
 	bmp     *ui.Bitmap
 
-	loupeRGBA   *image.RGBA
-	loupeBmp    *ui.Bitmap
-	lastLoupeSX int
-	lastLoupeSY int
+	loupe pixelLoupeCache
 
 	selEffectRect image.Rectangle
 	selEffectBmp  *ui.Bitmap
@@ -558,8 +555,7 @@ func (p *overlayPane) releaseBuffers() {
 	p.bmp = nil
 	p.splicedImg = nil
 	p.splicedBmp = nil
-	p.loupeRGBA = nil
-	p.loupeBmp = nil
+	p.loupe.release()
 	p.selEffectBmp = nil
 	p.capture.Image = nil
 	p.capture.HDR = nil
@@ -1051,8 +1047,7 @@ func newOverlayPane(session *overlaySession, d mygo.Display, cap winapi.MonitorC
 		display:        d,
 		capture:        cap,
 		bmp:            ui.NewBitmap(cap.Image),
-		lastLoupeSX:    -1,
-		lastLoupeSY:    -1,
+		loupe:          newPixelLoupeCache(),
 		localWins:      local,
 		hoveredWinIdx:  -1,
 		lastMeasurePxX: -1,
@@ -1124,7 +1119,7 @@ func (p *overlayPane) nudgeSelection(dxPx, dyPx int, resizeEnd, resizeStart bool
 				p.annotations[i].Translate(adx, ady)
 			}
 			p.invalidateSnapHover()
-			p.lastLoupeSX = -1
+			p.loupe.invalidate()
 		}
 	}
 	p.effectDirty = true
@@ -1298,8 +1293,7 @@ func (p *overlayPane) applyCutout(viewW, viewH float32, band cutout.Band) {
 	p.clearRedactCache()
 	p.resetQRState()
 	p.invalidateSnapHover()
-	p.lastLoupeSX = -1
-	p.lastLoupeSY = -1
+	p.loupe.invalidate()
 	p.selectedIdx = -1
 	p.effectDirty = true
 	p.setRedactNotice(fmt.Sprintf("已抽帧折叠为 %d × %d", nextW, nextH))
@@ -1487,8 +1481,7 @@ func (p *overlayPane) applyHistoryStep(from, to *[]overlayUndoEntry) {
 		p.clearRedactCache()
 		p.resetQRState()
 		p.invalidateSnapHover()
-		p.lastLoupeSX = -1
-		p.lastLoupeSY = -1
+		p.loupe.invalidate()
 	}
 	p.cutoutDragging = false
 	p.selectedIdx = -1

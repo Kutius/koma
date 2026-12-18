@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"koma/internal/canvas"
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 )
@@ -64,9 +65,11 @@ func (b *hudBase) Active() bool {
 // toast window shown when Studio is closed to the tray.
 type globalToastHUD struct {
 	hudBase
-	msg   string
-	seq   uint64
-	timer *time.Timer
+	msg       string
+	swatch    ui.Color
+	hasSwatch bool
+	seq       uint64
+	timer     *time.Timer
 }
 
 func newGlobalToastHUD(a *App) *globalToastHUD {
@@ -81,11 +84,22 @@ func (h *globalToastHUD) stopTimerLocked() {
 }
 
 func (h *globalToastHUD) Show(msg string) {
+	h.showWithSwatch(msg, ui.Color{}, false)
+}
+
+func (h *globalToastHUD) ShowColor(msg string, col ui.Color) {
+	col.A = 255
+	h.showWithSwatch(msg, col, true)
+}
+
+func (h *globalToastHUD) showWithSwatch(msg string, col ui.Color, hasSwatch bool) {
 	if msg == "" || !mygo.App.IsReady() {
 		return
 	}
 	h.mu.Lock()
 	h.msg = msg
+	h.swatch = col
+	h.hasSwatch = hasSwatch
 	h.seq++
 	seq := h.seq
 	h.mu.Unlock()
@@ -180,6 +194,8 @@ func (h *globalToastHUD) view(c *ui.Context) {
 
 	h.mu.Lock()
 	msg := h.msg
+	swatch := h.swatch
+	hasSwatch := h.hasSwatch
 	h.mu.Unlock()
 
 	kind, fg := glasswork.KindDark, ui.Hex("#F5F5F7")
@@ -193,7 +209,11 @@ func (h *globalToastHUD) view(c *ui.Context) {
 			Radius(20).Material(glasswork.Pill(kind)).AlignItems(ui.Center).
 			Transition(glasswork.ToolbarAppearTransition(8)).
 			Children(func() {
-				ui.Icon(c, icons.Check.Active).Size(15.5, 15.5).TextColor(ui.Hex("#34C759")).Shrink(0)
+				if hasSwatch {
+					ui.Box(c).Size(12, 12).Radius(4).Background(swatch).Border(1, canvas.PillBorderColor(swatch)).Shrink(0)
+				} else {
+					ui.Icon(c, icons.Check.Active).Size(15.5, 15.5).TextColor(ui.Hex("#34C759")).Shrink(0)
+				}
 				ui.Text(c, msg).FontSize(12.5).FontWeight(600).TextColor(fg).SingleLine()
 			})
 	})

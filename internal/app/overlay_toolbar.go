@@ -11,7 +11,6 @@ import (
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/ocr"
-	"koma/internal/winapi"
 )
 
 func (p *overlayPane) renderInlineTextEditor(c *ui.Context, viewW, viewH float32) {
@@ -394,196 +393,48 @@ func (p *overlayPane) renderLiveOCRSelectionPill(c *ui.Context, viewW, viewH flo
 }
 
 func (p *overlayPane) drawGlassworkLoupe(pt *ui.Painter, r ui.Rect) {
-	const (
-		gridCells = 13
-		cellSize  = 11
-		gridDim   = gridCells * cellSize // 143 DIPs
-		pad       = 6                    // Tight Linear-style frame padding
-		row1H     = 26                   // Color swatch + value readout
-		row2H     = 23                   // Restrained Linear keycap strip
-		cardW     = gridDim + pad*2      // 155 DIPs
-		cardH     = pad + gridDim + row1H + 1 + row2H
-		cardR     = 10
-		gridR     = 6
-	)
-
-	lx := p.mouseX + 24
-	ly := p.mouseY + 24
-	if lx+cardW > r.W-12 {
-		lx = p.mouseX - cardW - 24
-	}
-	if ly+cardH > r.H-12 {
-		ly = p.mouseY - cardH - 24
-	}
-	lx = clamp32(lx, 12, r.W-cardW-12)
-	ly = clamp32(ly, 12, r.H-cardH-12)
-
-	card := ui.Rect{X: lx, Y: ly, W: cardW, H: cardH}
-	if !p.hasLoupeKnd || math.Abs(float64(lx-p.lastLoupeAdX)) >= 20 || math.Abs(float64(ly-p.lastLoupeAdY)) >= 20 {
+	card := computeLoupeCardRect(p.mouseX, p.mouseY, r.W, r.H)
+	if !p.hasLoupeKnd || math.Abs(float64(card.X-p.lastLoupeAdX)) >= 20 || math.Abs(float64(card.Y-p.lastLoupeAdY)) >= 20 {
 		_, p.loupeInks = p.adaptGlassForRect(card, r.W, r.H, &p.loupeKind, &p.hasLoupeKnd)
-		p.lastLoupeAdX, p.lastLoupeAdY = lx, ly
+		p.lastLoupeAdX, p.lastLoupeAdY = card.X, card.Y
 	}
 	inks := p.loupeInks
 	isDark := p.loupeKind == glasswork.KindDark
 
-	// Linear-inspired precision surface: crisp 1px structural hairline, disciplined
-	// geometry, zero bubbly glow or coordinate/format clutter.
-	var (
-		bgCol       ui.Color
-		footerBg    ui.Color
-		borderCol   ui.Color
-		dividerCol  ui.Color
-		kbdBg       ui.Color
-		kbdBorder   ui.Color
-		kbdText     ui.Color
-		hintText    ui.Color
-		primaryText ui.Color
-	)
-	if isDark {
-		pt.Shadow(card, cardR, 0, 12, 28, 0, ui.RGBA(0, 0, 0, 0.48))
-		pt.Shadow(card, cardR, 0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.30))
-		bgCol = ui.RGBA(20, 21, 24, 0.95)
-		footerBg = ui.RGBA(255, 255, 255, 0.028)
-		borderCol = ui.RGBA(255, 255, 255, 0.115)
-		dividerCol = ui.RGBA(255, 255, 255, 0.08)
-		kbdBg = ui.RGBA(255, 255, 255, 0.065)
-		kbdBorder = ui.RGBA(255, 255, 255, 0.14)
-		kbdText = ui.RGBA(238, 239, 242, 0.90)
-		hintText = ui.RGBA(168, 171, 178, 0.78)
-		primaryText = ui.RGBA(244, 245, 247, 0.96)
-	} else {
-		pt.Shadow(card, cardR, 0, 10, 24, 0, ui.RGBA(15, 18, 26, 0.12))
-		pt.Shadow(card, cardR, 0, 2, 6, 0, ui.RGBA(15, 18, 26, 0.06))
-		bgCol = ui.RGBA(252, 252, 253, 0.97)
-		footerBg = ui.RGBA(15, 18, 26, 0.026)
-		borderCol = ui.RGBA(15, 18, 26, 0.105)
-		dividerCol = ui.RGBA(15, 18, 26, 0.075)
-		kbdBg = ui.RGBA(255, 255, 255, 0.92)
-		kbdBorder = ui.RGBA(15, 18, 26, 0.14)
-		kbdText = ui.RGBA(28, 30, 34, 0.88)
-		hintText = ui.RGBA(96, 100, 110, 0.85)
-		primaryText = ui.RGBA(20, 21, 24, 0.95)
-	}
-
-	dividerY := ly + pad + gridDim + row1H
-	pt.Clip(card, cardR, func() {
-		pt.Fill(card, bgCol, cardR)
-		pt.Fill(ui.Rect{X: lx, Y: dividerY, W: cardW, H: cardH - (dividerY - ly)}, footerBg, 0)
-		pt.Line(lx, dividerY+0.5, lx+cardW, dividerY+0.5, 1, dividerCol)
-	})
-	pt.Stroke(card, borderCol, cardR, 1)
-
 	px, py := p.dipToPx(p.mouseX, p.mouseY, r.W, r.H)
 	iw, ih := p.capture.Image.Bounds().Dx(), p.capture.Image.Bounds().Dy()
-
-	half := gridCells / 2
-	sx := winapi.ClampInt(px-half, 0, max(0, iw-gridCells))
-	sy := winapi.ClampInt(py-half, 0, max(0, ih-gridCells))
-	dstGrid := ui.Rect{X: lx + pad, Y: ly + pad, W: gridDim, H: gridDim}
-
-	if p.loupeRGBA == nil {
-		p.loupeRGBA = image.NewRGBA(image.Rect(0, 0, gridCells, gridCells))
+	var selPx image.Rectangle
+	if p.splicedImg != nil && p.hasSelection {
+		selPx = p.selectionPxRect(r.W, r.H)
 	}
-	if p.loupeBmp == nil || sx != p.lastLoupeSX || sy != p.lastLoupeSY {
-		var selPx image.Rectangle
-		if p.splicedImg != nil && p.hasSelection {
-			selPx = p.selectionPxRect(r.W, r.H)
-		}
-		for row := 0; row < gridCells; row++ {
-			srcY := winapi.ClampInt(sy+row, 0, ih-1)
-			dOff := row * p.loupeRGBA.Stride
-			for col := 0; col < gridCells; col++ {
-				srcX := winapi.ClampInt(sx+col, 0, iw-1)
-				if p.splicedImg != nil && p.hasSelection && image.Pt(srcX, srcY).In(selPx) {
-					sOff := (srcY-selPx.Min.Y)*p.splicedImg.Stride + (srcX-selPx.Min.X)*4
-					copy(p.loupeRGBA.Pix[dOff+col*4:dOff+col*4+4], p.splicedImg.Pix[sOff:sOff+4])
-				} else {
-					sOff := srcY*p.capture.Image.Stride + srcX*4
-					copy(p.loupeRGBA.Pix[dOff+col*4:dOff+col*4+4], p.capture.Image.Pix[sOff:sOff+4])
-				}
-			}
-		}
-		if p.loupeBmp == nil {
-			p.loupeBmp = ui.NewBitmap(p.loupeRGBA).Pixelated()
-		} else {
-			p.loupeBmp.Update(p.loupeRGBA)
-		}
-		p.lastLoupeSX, p.lastLoupeSY = sx, sy
-	}
-
-	pt.Clip(dstGrid, gridR, func() {
-		pt.Image(p.loupeBmp, dstGrid, ui.FillBox)
-		gridLine := ui.RGBA(255, 255, 255, 0.12)
-		for i := 1; i < gridCells; i++ {
-			off := float32(i * cellSize)
-			pt.Line(dstGrid.X+off, dstGrid.Y, dstGrid.X+off, dstGrid.Y+gridDim, 0.75, gridLine)
-			pt.Line(dstGrid.X, dstGrid.Y+off, dstGrid.X+gridDim, dstGrid.Y+off, 0.75, gridLine)
-		}
-		cxCell := px - sx
-		cyCell := py - sy
-		// Quiet neutral optical axis guides leading to the exact sampled pixel
-		axisTint := ui.RGBA(255, 255, 255, 0.10)
-		pt.Fill(ui.Rect{X: dstGrid.X + float32(cxCell*cellSize), Y: dstGrid.Y, W: cellSize, H: gridDim}, axisTint, 0)
-		pt.Fill(ui.Rect{X: dstGrid.X, Y: dstGrid.Y + float32(cyCell*cellSize), W: gridDim, H: cellSize}, axisTint, 0)
-
-		cellR := ui.Rect{
-			X: dstGrid.X + float32(cxCell*cellSize),
-			Y: dstGrid.Y + float32(cyCell*cellSize),
-			W: cellSize,
-			H: cellSize,
-		}
-		pt.Stroke(ui.Rect{X: cellR.X - 1, Y: cellR.Y - 1, W: cellR.W + 2, H: cellR.H + 2}, ui.RGBA(255, 255, 255, 0.92), 2, 1.1)
-		pt.Stroke(cellR, inks.Accent, 1.5, 1.6)
-	})
-	pt.Stroke(dstGrid, borderCol, gridR, 1)
-
 	cr, cg, cb, _ := p.sampleOverlayColorAt(px, py, r.W, r.H)
-	colStr := FormatPickedColor(cr, cg, cb, p.currentColorFmt())
 
-	// Row 1: Rounded-square swatch + pure color value (zero coordinates, zero format label)
-	colSize := float32(11.5)
-	if len(colStr) > 14 {
-		colSize = 9.2
-	} else if len(colStr) > 9 {
-		colSize = 10.0
-	}
-	colSpan := ui.Span{Text: colStr, Size: colSize, Weight: 600, Color: primaryText}
-	_, colTH := pt.MeasureText(0, colSpan)
-	row1MidY := dstGrid.Y + gridDim + row1H*0.5
-	swatchR := ui.Rect{X: lx + 9, Y: row1MidY - 5, W: 10, H: 10}
-	pt.Fill(swatchR, ui.RGB(cr, cg, cb), 3)
-	pt.Stroke(swatchR, borderCol, 3, 1)
-	pt.RichText(lx+25, row1MidY-colTH*0.5-0.5, 0, colSpan)
-
-	// Row 2: Restrained Linear micro keycap strip — [C] 复制  (left)  [Shift] 切换 (right)
-	row2MidY := dividerY + 1 + row2H*0.5
-	drawMicroKbd := func(x float32, keyLabel string) float32 {
-		ks := ui.Span{Text: keyLabel, Size: 8.8, Weight: 600, Color: kbdText}
-		kw, kh := pt.MeasureText(0, ks)
-		boxW := max(14, kw+7)
-		boxH := float32(14)
-		kr := ui.Rect{X: x, Y: row2MidY - boxH*0.5, W: boxW, H: boxH}
-		pt.Fill(kr, kbdBg, 3.5)
-		pt.Stroke(kr, kbdBorder, 3.5, 1)
-		pt.RichText(x+(boxW-kw)*0.5, row2MidY-kh*0.5-0.4, 0, ks)
-		return boxW
-	}
-
-	cW := drawMicroKbd(lx+9, "C")
-	copySpan := ui.Span{Text: "复制", Size: 9.2, Weight: 500, Color: hintText}
-	_, copyH := pt.MeasureText(0, copySpan)
-	pt.RichText(lx+9+cW+4.5, row2MidY-copyH*0.5-0.4, 0, copySpan)
-
-	if !p.hasSelection {
-		switchSpan := ui.Span{Text: "切换", Size: 9.2, Weight: 500, Color: hintText}
-		swW, swH := pt.MeasureText(0, switchSpan)
-		shiftSpan := ui.Span{Text: "Shift", Size: 8.8, Weight: 600, Color: kbdText}
-		shTextW, _ := pt.MeasureText(0, shiftSpan)
-		shBoxW := max(26, shTextW+7)
-		rightStartX := lx + cardW - 9 - swW - 4.5 - shBoxW
-		drawMicroKbd(rightStartX, "Shift")
-		pt.RichText(rightStartX+shBoxW+4.5, row2MidY-swH*0.5-0.4, 0, switchSpan)
-	}
+	drawPixelLoupeCard(pt, &p.loupe, pixelLoupeDrawSpec{
+		card: card,
+		px:   px,
+		py:   py,
+		imgW: iw,
+		imgH: ih,
+		samplePixel: func(x, y int) (uint8, uint8, uint8, uint8) {
+			if p.splicedImg != nil && p.hasSelection && image.Pt(x, y).In(selPx) {
+				off := (y-selPx.Min.Y)*p.splicedImg.Stride + (x-selPx.Min.X)*4
+				pix := p.splicedImg.Pix[off : off+4]
+				return pix[0], pix[1], pix[2], pix[3]
+			}
+			off := y*p.capture.Image.Stride + x*4
+			pix := p.capture.Image.Pix[off : off+4]
+			return pix[0], pix[1], pix[2], pix[3]
+		},
+		cr:            cr,
+		cg:            cg,
+		cb:            cb,
+		colorFmt:      p.currentColorFmt(),
+		isDark:        isDark,
+		accent:        inks.Accent,
+		leftKey:       "C",
+		leftLabel:     "复制",
+		showShiftHint: !p.hasSelection || p.eyedropperActive,
+	})
 }
 
 func clamp32(v, lo, hi float32) float32 {

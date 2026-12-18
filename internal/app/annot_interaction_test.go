@@ -2,6 +2,7 @@ package app
 
 import (
 	"image"
+	"image/color"
 	"math"
 	"testing"
 
@@ -478,5 +479,147 @@ func TestOverlayRetina2xTextAnnotationSizeParity(t *testing.T) {
 	a.editor.syncPropsFromAnnotation(a.editor.annotations[0])
 	if math.Abs(a.editor.fontSize-26) > 0.01 {
 		t.Fatalf("Studio syncPropsFromAnnotation should restore logical fontSize=26, got %.1f", a.editor.fontSize)
+	}
+}
+
+func TestOverlayColorCopyShowsGlobalSwatchToast(t *testing.T) {
+	a := New()
+	var copied string
+	a.clipboardWriteHook = func(txt string) { copied = txt }
+	img := makeSolidTestImage(860, 520, color.RGBA{R: 220, G: 112, B: 44, A: 255})
+
+	// 1. Pre-selection overlay: press C copies color, closes overlay, and records swatch toast
+	// on toastHUD even when Studio is not hidden (e.g. open in the background).
+	hPre := NewTestOverlayView(a, img, canvas.ToolSelect)
+	hPre.pane.hasSelection = false
+	ttPre := newFastUITester(hPre.View, 860, 520)
+	ttPre.Move(300, 200)
+	ttPre.Key(0, ui.KeyC)
+	if copied != "#DC702C" {
+		t.Fatalf("expected pre-selection C to copy #DC702C, got %q", copied)
+	}
+	if !hPre.pane.session.isClosed() {
+		t.Fatalf("expected pre-selection C to close overlay session")
+	}
+
+	// 2. Post-selection overlay with eyedropper active: Shift cycles format, C copies color
+	// without closing overlay and shows inline notice.
+	copied = ""
+	hSel := NewTestOverlayView(a, img, canvas.ToolRect)
+	ttSel := newFastUITester(hSel.View, 860, 520)
+	ttSel.Move(300, 200)
+	ttSel.Key(0, ui.KeyI)
+	if !hSel.pane.eyedropperActive {
+		t.Fatalf("expected I to activate overlay eyedropper")
+	}
+	hSel.pane.session.cycleColorFmt(hSel.pane) // HEX -> RGB
+	ttSel.Key(0, ui.KeyC)
+	if copied != "rgb(220, 112, 44)" {
+		t.Fatalf("expected eyedropper C to copy rgb(220, 112, 44), got %q", copied)
+	}
+	if hSel.pane.eyedropperActive {
+		t.Fatalf("expected eyedropper to deactivate after C copy")
+	}
+	if hSel.pane.session.isClosed() {
+		t.Fatalf("expected post-selection eyedropper C to keep overlay open")
+	}
+	if hSel.pane.redactNotice == "" {
+		t.Fatalf("expected overlay badge notice after eyedropper C copy")
+	}
+
+	// 3. Global toast HUD with swatch renders cleanly with transparent corners.
+	toast := newGlobalToastHUD(a)
+	toast.msg = "已复制色值 #DC702C"
+	toast.swatch = ui.RGB(220, 112, 44)
+	toast.hasSwatch = true
+	ttToast := newFastUITester(toast.view, 380, 68)
+	if got := ttToast.Image().RGBAAt(0, 0).A; got != 0 {
+		t.Fatalf("swatch globalToastHUD corner alpha=%d, want 0", got)
+	}
+}
+
+func TestStudioEyedropperLoupeAndColorFormatAndRelease(t *testing.T) {
+	a := New()
+	var copied string
+	a.clipboardWriteHook = func(txt string) { copied = txt }
+	img := makeTwoToneTestImage(800, 500)
+	a.editor.LoadImage(img, "loupe-test")
+	a.editor.selectTool(canvas.ToolRect)
+
+	tt := newFastUITester(a.editor.View, 1000, 700)
+	tt.Frame()
+
+	// Activate eyedropper via I and hover inside the right half (RGB 220,112,44)
+	tt.Key(0, ui.KeyI)
+	if !a.editor.eyedropperActive {
+		t.Fatalf("expected I to activate Studio eyedropper")
+	}
+	vx := a.editor.panX + 520*a.editor.zoom
+	vy := a.editor.panY + 250*a.editor.zoom
+	tt.Move(vx, vy)
+	tt.Frame()
+
+	if !a.editor.hoverValid {
+		t.Fatalf("expected hoverValid after moving over Studio image")
+	}
+	if a.editor.loupe.bmp == nil || a.editor.loupe.rgba == nil {
+		t.Fatalf("expected Studio eyedropper to render and populate 13x13 pixel loupe bitmap")
+	}
+
+	// Switch color format to RGB and press C to copy in RGB format with swatch toast
+	a.editor.colorFmt = ColorFormatRGB
+	tt.Key(0, ui.KeyC)
+	if copied != "rgb(220, 112, 44)" {
+		t.Fatalf("expected copied RGB string rgb(220, 112, 44), got %q", copied)
+	}
+	if !a.editor.toastHasSwatch || a.editor.toastSwatch != ui.RGB(220, 112, 44) {
+		t.Fatalf("expected swatch toast for RGB(220,112,44), got has=%v col=%v msg=%q",
+			a.editor.toastHasSwatch, a.editor.toastSwatch, a.editor.toastMsg)
+	}
+	if a.editor.tool != canvas.ToolRect {
+		t.Fatalf("pressing C while eyedropper active should copy color rather than switching to ToolCrop, got tool=%v", a.editor.tool)
+	}
+
+	// Parking for tray must release loupe buffers cleanly.
+	a.editor.ParkForTray()
+	if a.editor.loupe.bmp != nil || a.editor.loupe.rgba != nil {
+		t.Fatalf("expected ParkForTray to release Studio loupe cache")
+	}
+}
+
+func TestPinColorHUDShowsSwatchAndClearsOnPlainFlash(t *testing.T) {
+	a := New()
+	var copied string
+	a.clipboardWriteHook = func(txt string) { copied = txt }
+	img := makeSolidTestImage(120, 80, color.RGBA{R: 220, G: 112, B: 44, A: 255})
+	pngBytes, err := canvas.EncodePNG(img)
+	if err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	pw := &PinWindow{
+		app:         a,
+		kind:        pinKindImage,
+		pngBytes:    pngBytes,
+		imgW:        120,
+		imgH:        80,
+		viewW:       120,
+		viewH:       80,
+		mouseX:      60,
+		mouseY:      40,
+		mouseInside: true,
+	}
+	if !pw.pickColorAtHover() {
+		t.Fatalf("expected pickColorAtHover to succeed")
+	}
+	if copied != "#DC702C" {
+		t.Fatalf("expected copied HEX #DC702C, got %q", copied)
+	}
+	if !pw.hudHasSwatch || pw.hudSwatch != ui.RGB(220, 112, 44) {
+		t.Fatalf("expected Pin color HUD swatch RGB(220,112,44), got has=%v col=%v text=%q",
+			pw.hudHasSwatch, pw.hudSwatch, pw.hudText)
+	}
+	pw.flashHUD("已复制到剪贴板")
+	if pw.hudHasSwatch {
+		t.Fatalf("expected plain flashHUD to clear hudHasSwatch")
 	}
 }

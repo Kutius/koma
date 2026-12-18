@@ -89,3 +89,60 @@ func TestQuickSaveAndSettingsSavePreferences(t *testing.T) {
 		t.Fatalf("expected non-empty saved JPEG at %q, err=%v", outPath, err)
 	}
 }
+
+func TestStudioCropAspectRatioPresets(t *testing.T) {
+	a := New()
+	img := makeTwoToneTestImage(800, 500)
+	a.editor.LoadImage(img, "crop-ratio-test")
+	a.editor.selectTool(canvas.ToolCrop)
+
+	if !a.editor.hasContextualControls() {
+		t.Fatalf("expected ToolCrop contextual ratio bar visible before dragging")
+	}
+
+	tt := newFastUITester(a.editor.View, 1000, 700)
+	tt.Frame()
+
+	// 1. Clicking 16:9 with no active crop frames a centered 16:9 box inside image bounds.
+	a.editor.setCropAspect(cropAspect16x9)
+	if !a.editor.hasCrop {
+		t.Fatalf("expected setCropAspect(16:9) to activate centered crop frame")
+	}
+	w := a.editor.cropX1 - a.editor.cropX0
+	h := a.editor.cropY1 - a.editor.cropY0
+	if math.Abs(float64(w/h-16.0/9.0)) > 0.02 {
+		t.Fatalf("expected 16:9 crop ratio, got %.3f (%.1fx%.1f)", w/h, w, h)
+	}
+	if a.editor.cropX0 < 0 || a.editor.cropY0 < 0 || a.editor.cropX1 > 800 || a.editor.cropY1 > 500 {
+		t.Fatalf("16:9 crop out of bounds: (%.1f,%.1f)-(%.1f,%.1f)", a.editor.cropX0, a.editor.cropY0, a.editor.cropX1, a.editor.cropY1)
+	}
+
+	// 2. Switching to 1:1 snaps existing crop box centered to 1:1.
+	a.editor.setCropAspect(cropAspect1x1)
+	w = a.editor.cropX1 - a.editor.cropX0
+	h = a.editor.cropY1 - a.editor.cropY0
+	if math.Abs(float64(w/h-1.0)) > 0.02 {
+		t.Fatalf("expected 1:1 crop ratio after preset snap, got %.3f (%.1fx%.1f)", w/h, w, h)
+	}
+
+	// 3. Resizing an edge (E) while locked to 1:1 keeps 1:1 ratio and stays within image bounds.
+	a.editor.cropOrigX0, a.editor.cropOrigY0 = a.editor.cropX0, a.editor.cropY0
+	a.editor.cropOrigX1, a.editor.cropOrigY1 = a.editor.cropX1, a.editor.cropY1
+	a.editor.cropDragMode = dragResizeE
+	a.editor.updateCropDrag(a.editor.cropOrigX0+260, (a.editor.cropOrigY0+a.editor.cropOrigY1)*0.5, 800, 500, false, false)
+	w = a.editor.cropX1 - a.editor.cropX0
+	h = a.editor.cropY1 - a.editor.cropY0
+	if math.Abs(float64(w/h-1.0)) > 0.02 {
+		t.Fatalf("expected edge resize under 1:1 preset to maintain square ratio, got %.3f (%.1fx%.1f)", w/h, w, h)
+	}
+
+	// 4. Switching back to Free unlocks arbitrary aspect ratio on drag.
+	a.editor.setCropAspect(cropAspectFree)
+	a.editor.cropOrigX0, a.editor.cropOrigY0, a.editor.cropOrigX1, a.editor.cropOrigY1 = 100, 100, 300, 300
+	a.editor.cropDragMode = dragResizeE
+	a.editor.updateCropDrag(450, 200, 800, 500, false, false)
+	if math.Abs(float64((a.editor.cropX1-a.editor.cropX0)-350)) > 1 || math.Abs(float64((a.editor.cropY1-a.editor.cropY0)-200)) > 1 {
+		t.Fatalf("expected free edge resize to allow non-square 350x200, got %.1fx%.1f",
+			a.editor.cropX1-a.editor.cropX0, a.editor.cropY1-a.editor.cropY0)
+	}
+}

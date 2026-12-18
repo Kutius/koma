@@ -549,10 +549,8 @@ func (e *EditorState) hasContextualControls() bool {
 	switch e.tool {
 	case canvas.ToolSelect:
 		return len(e.annotations) > 0
-	case canvas.ToolSpotlight, canvas.ToolCutout:
+	case canvas.ToolSpotlight, canvas.ToolCutout, canvas.ToolCrop:
 		return true
-	case canvas.ToolCrop:
-		return e.hasCrop
 	default:
 		return true
 	}
@@ -634,16 +632,26 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 							ContentTransition(glasswork.ContentNumeric)
 
 					case canvas.ToolCrop:
-						w := int(math.Abs(float64(e.cropX1 - e.cropX0)))
-						h := int(math.Abs(float64(e.cropY1 - e.cropY0)))
-						ui.Textf(c, "%d × %d", w, h).
-							FontSize(12).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0).
-							ContentTransition(glasswork.ContentNumeric)
-						if glassChip(c, tk.inks, "裁剪", true) {
-							e.applyCrop()
-						}
-						if glassChip(c, tk.inks, "取消", false) {
-							e.hasCrop = false
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+							for _, p := range cropAspectOrder {
+								if glassChipScopedTip(c, tk.inks, p.label(), p.tip(), e.cropAspect == p, "studio-crop-aspect") {
+									e.setCropAspect(p)
+								}
+							}
+						})
+						if e.hasCrop {
+							glassSep(c, tk.inks)
+							w := int(math.Round(math.Abs(float64(e.cropX1 - e.cropX0))))
+							h := int(math.Round(math.Abs(float64(e.cropY1 - e.cropY0))))
+							ui.Textf(c, "%d × %d", w, h).
+								FontSize(12).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0).
+								ContentTransition(glasswork.ContentNumeric)
+							if glassChipTip(c, tk.inks, "裁剪", "应用裁剪 (Enter)", true) {
+								e.applyCrop()
+							}
+							if glassChipTip(c, tk.inks, "取消", "清除裁剪框 (Esc)", false) {
+								e.hasCrop = false
+							}
 						}
 
 					case canvas.ToolCutout:
@@ -754,20 +762,23 @@ func (e *EditorState) renderFloatingCornerPills(c *ui.Context, tk appleTokens) {
 		ui.Textf(c, "%d × %d", bw, bh).FontSize(11.5).FontWeight(600).TextColor(tk.textSecondary).SingleLine()
 
 		if e.hoverValid {
-			hex := fmt.Sprintf("#%02X%02X%02X", e.hoverR, e.hoverG, e.hoverB)
+			colStr := FormatPickedColor(e.hoverR, e.hoverG, e.hoverB, e.colorFmt)
 			chip := ui.Row(c).Gap(5).Padding(2, 6, 2, 4).Radius(10).AlignItems(ui.Center).
-				Role(ui.RoleButton).Label(hex).
-				Cursor(ui.CursorPointer).Tooltip("点击复制 " + hex)
+				Role(ui.RoleButton).Label(colStr).
+				Cursor(ui.CursorPointer).Tooltip("点击复制 " + colStr + "（右键切换 HEX / RGB / HSL）")
 			if chip.Hovered() {
 				chip.Background(tk.hoverFill)
 			}
 			chip.Children(func() {
 				ui.Box(c).Size(10, 10).Radius(5).Background(ui.RGB(e.hoverR, e.hoverG, e.hoverB)).Border(1, tk.hairline)
-				ui.Text(c, hex).FontSize(11).FontWeight(600).TextColor(tk.textPrimary).SingleLine()
+				ui.Text(c, colStr).FontSize(11).FontWeight(600).TextColor(tk.textPrimary).SingleLine()
 			})
 			if chip.Clicked() {
-				e.app.writeClipboardText(hex)
-				e.SetToast("已复制色值 " + hex)
+				e.app.writeClipboardText(colStr)
+				e.SetToastColor("已复制色值 "+colStr, ui.RGB(e.hoverR, e.hoverG, e.hoverB))
+			}
+			if chip.RightClicked() {
+				e.colorFmt = (e.colorFmt + 1) % 3
 			}
 		}
 	})

@@ -517,14 +517,28 @@ func (p *PinWindow) drawHUDIfActive(pt *ui.Painter, r ui.Rect) {
 	if p.hudText != "" && time.Now().Before(p.hudUntil) {
 		span := ui.Span{Text: p.hudText, Size: 12, Weight: 600, Color: ui.Hex("#FFFFFF")}
 		tw, th := pt.MeasureText(0, span)
+		swatchExtra := float32(0)
+		if p.hudHasSwatch {
+			swatchExtra = 18
+		}
+		pillW := tw + 24 + swatchExtra
+		pillH := th + 12
 		pill := ui.Rect{
-			X: r.X + (r.W-(tw+24))/2,
+			X: r.X + (r.W-pillW)/2,
 			Y: r.Y + r.H - th - 18,
-			W: tw + 24,
-			H: th + 12,
+			W: pillW,
+			H: pillH,
 		}
 		glasswork.Paint(pt, pill, pill.H/2, glasswork.Pill(glasswork.KindDark))
-		pt.RichText(pill.X+12, pill.Y+6, 0, span)
+		textX := pill.X + 12
+		if p.hudHasSwatch {
+			const swDim float32 = 11
+			swR := ui.Rect{X: pill.X + 11, Y: pill.Y + (pillH-swDim)*0.5, W: swDim, H: swDim}
+			pt.Fill(swR, p.hudSwatch, 3.5)
+			pt.Stroke(swR, ui.RGBA(255, 255, 255, 0.28), 3.5, 1)
+			textX += swatchExtra
+		}
+		pt.RichText(textX, pill.Y+6, 0, span)
 		pt.After(200 * time.Millisecond)
 	}
 }

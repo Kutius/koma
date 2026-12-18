@@ -1331,14 +1331,15 @@ func (a *App) SaveHDRPreferred(hdr *winapi.HDRFrame, parent *mygo.Window) {
 	a.NotifyToast("已保存无损 HDR 原图 " + filepath.Base(savePath))
 }
 
-// NotifyToast shows a calm floating Liquid Glass toast inside Studio, or falls
-// back to a transient global Liquid Glass HUD pill when Studio is closed in tray.
+// NotifyToast shows a calm floating Liquid Glass toast inside Studio when Studio
+// is visible and focused, or falls back to the transient global Liquid Glass HUD
+// pill on the active monitor when Studio is hidden or in the background.
 func (a *App) NotifyToast(msg string) {
 	a.mu.Lock()
 	w := a.editorWin
 	hidden := a.editorHidden
 	a.mu.Unlock()
-	if w != nil && !hidden {
+	if w != nil && !hidden && w.IsFocused() {
 		w.Update(func() {
 			a.editor.SetToast(msg)
 		})
@@ -1346,6 +1347,18 @@ func (a *App) NotifyToast(msg string) {
 	}
 	if a.toastHUD != nil {
 		a.toastHUD.Show(msg)
+	}
+}
+
+// ShowGlobalToastColor displays a transient global Liquid Glass HUD pill with a
+// live color swatch on the active monitor (used by overlay color picking so feedback
+// is always visible regardless of whether Studio is open in the background).
+func (a *App) ShowGlobalToastColor(msg string, col ui.Color) {
+	if a == nil {
+		return
+	}
+	if a.toastHUD != nil {
+		a.toastHUD.ShowColor(msg, col)
 	}
 }
 

@@ -45,6 +45,7 @@ type EditorState struct {
 	panLastY float32
 
 	hasCrop        bool
+	cropAspect     cropAspectPreset
 	cropX0         float32
 	cropY0         float32
 	cropX1         float32
@@ -65,20 +66,26 @@ type EditorState struct {
 	lastViewH  float32
 
 	hoverValid  bool
+	hoverViewX  float32
+	hoverViewY  float32
 	hoverImgX   int
 	hoverImgY   int
 	hoverR      uint8
 	hoverG      uint8
 	hoverB      uint8
+	colorFmt    int
+	loupe       pixelLoupeCache
 	liveMeasure winapi.MeasureResult
 	lastMeasX   int
 	lastMeasY   int
 
 	historyOpen bool
 	settingsSheetState
-	toastMsg   string
-	toastUntil time.Time
-	brandBmp   *ui.Bitmap
+	toastMsg       string
+	toastUntil     time.Time
+	toastSwatch    ui.Color
+	toastHasSwatch bool
+	brandBmp       *ui.Bitmap
 }
 
 // NewEditorState creates an initialized Glasswork Liquid Glass Studio editor.
@@ -89,6 +96,7 @@ func NewEditorState(a *App) *EditorState {
 		tool:               canvas.ToolArrow,
 		measureSens:        28,
 		zoom:               1.0,
+		loupe:              newPixelLoupeCache(),
 		lastMeasX:          -1,
 		lastMeasY:          -1,
 		settingsSheetState: newSettingsSheetState(),
@@ -242,10 +250,12 @@ func (e *EditorState) resetDocumentState(clearAnnotations bool) {
 	e.drawing = false
 	e.cutoutDragging = false
 	e.hasCrop = false
+	e.loupe.invalidate()
 	if clearAnnotations {
 		e.annotations = nil
 		e.nextCounter = 1
 		e.magneticSnap = true
+		e.cropAspect = cropAspectFree
 	}
 }
 
@@ -271,6 +281,7 @@ func (e *EditorState) ClearDocument() {
 	e.baseImg = nil
 	e.basePNG = nil
 	e.rasterBmp = nil
+	e.loupe.release()
 	reclaimMemoryAsync()
 }
 
@@ -287,6 +298,7 @@ func (e *EditorState) ParkForTray() {
 	e.resetDocumentState(false)
 	e.baseImg = nil
 	e.rasterBmp = nil
+	e.loupe.release()
 }
 
 // RestoreFromTray inflates the parked compressed PNG back into baseImg when Studio reopens.
@@ -307,6 +319,16 @@ func (e *EditorState) RestoreFromTray() {
 // SetToast displays a floating Glasswork confirmation pill.
 func (e *EditorState) SetToast(msg string) {
 	e.toastMsg = msg
+	e.toastHasSwatch = false
+	e.toastUntil = time.Now().Add(2200 * time.Millisecond)
+}
+
+// SetToastColor displays a floating Glasswork confirmation pill with a live color swatch.
+func (e *EditorState) SetToastColor(msg string, col ui.Color) {
+	col.A = 255
+	e.toastMsg = msg
+	e.toastSwatch = col
+	e.toastHasSwatch = true
 	e.toastUntil = time.Now().Add(2200 * time.Millisecond)
 }
 
@@ -652,6 +674,12 @@ func (e *EditorState) View(c *ui.Context) {
 	}
 
 	root := ui.Box(c).Fill().Background(tk.canvasBg)
+	root.ObserveInput(func(ev ui.InputEvent) {
+		if e.baseImg != nil && e.eyedropperActive && !e.settingsOpen && !c.FocusTakesText() &&
+			ev.Kind == ui.InputKeyDown && !ev.Repeat && (ev.Code == ui.CodeShiftLeft || ev.Code == ui.CodeShiftRight) {
+			e.colorFmt = (e.colorFmt + 1) % 3
+		}
+	})
 	if files := root.DroppedFiles(); len(files) > 0 {
 		go e.app.LoadFilePath(files[0])
 	}
@@ -712,7 +740,11 @@ func (e *EditorState) View(c *ui.Context) {
 						PassThrough().
 						Transition(glasswork.PanelTransition(0, -12)).
 						Children(func() {
-							ui.Icon(c, icons.Check.Active).Size(16, 16).TextColor(tk.inks.Accent)
+							if e.toastHasSwatch {
+								ui.Box(c).Size(12, 12).Radius(4).Background(e.toastSwatch).Border(1, tk.hairline).Shrink(0)
+							} else {
+								ui.Icon(c, icons.Check.Active).Size(16, 16).TextColor(tk.inks.Accent)
+							}
 							ui.Text(c, e.toastMsg).FontSize(12.5).FontWeight(600).TextColor(tk.textPrimary)
 						})
 				})
@@ -847,6 +879,12 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 	}
 	if matchPrimaryShortcut(c, ui.KeyD) && e.selectedAnn() != nil {
 		e.duplicateSelectedAnn(16, 16)
+		return
+	}
+	if e.eyedropperActive && e.hoverValid && c.Shortcut(0, ui.KeyC) {
+		colStr := FormatPickedColor(e.hoverR, e.hoverG, e.hoverB, e.colorFmt)
+		e.app.writeClipboardText(colStr)
+		e.SetToastColor("已复制色值 "+colStr, ui.RGB(e.hoverR, e.hoverG, e.hoverB))
 		return
 	}
 	if c.Shortcut(0, ui.KeyI) && !e.liveOCR.Active && e.tool != canvas.ToolSelect && e.tool != canvas.ToolCrop && e.tool != canvas.ToolCutout {

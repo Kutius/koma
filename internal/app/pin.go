@@ -51,6 +51,8 @@ type PinWindow struct {
 	colorFmt        int
 	hudText         string
 	hudUntil        time.Time
+	hudSwatch       ui.Color
+	hudHasSwatch    bool
 	onContextMenu   func()
 	rootHandle      ui.Handle
 	pendingEscClose bool
@@ -364,7 +366,7 @@ func (p *PinWindow) pickColorAtHover() bool {
 	}
 	colStr := FormatPickedColor(r, g, b, p.colorFmt)
 	p.app.writeClipboardText(colStr)
-	p.flashHUD("已复制色值 " + colStr)
+	p.flashHUDColor("已复制色值 "+colStr, ui.RGB(r, g, b))
 	return true
 }
 
@@ -704,6 +706,18 @@ func (a *App) CloseAllPins() {
 
 func (p *PinWindow) flashHUD(text string) {
 	p.hudText = text
+	p.hudHasSwatch = false
+	p.hudUntil = time.Now().Add(1300 * time.Millisecond)
+	if p.win != nil {
+		p.win.Update(func() {})
+	}
+}
+
+func (p *PinWindow) flashHUDColor(text string, col ui.Color) {
+	col.A = 255
+	p.hudText = text
+	p.hudSwatch = col
+	p.hudHasSwatch = true
 	p.hudUntil = time.Now().Add(1300 * time.Millisecond)
 	if p.win != nil {
 		p.win.Update(func() {})

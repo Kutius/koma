@@ -62,10 +62,10 @@ func glassToolBtnScoped(c *ui.Context, inks glasswork.InkColors, ic icons.IconPa
 // glassToolBtnSizedDisabled renders a muted placeholder when disabled or glassToolBtnSized when enabled.
 func glassToolBtnSizedDisabled(c *ui.Context, inks glasswork.InkColors, size, iconSize float32, ic icons.IconPair, label, tip string, disabled bool) bool {
 	if disabled {
-		disBox := ui.Box(c).Size(30, 30).Center().Radius(15).Opacity(0.32)
+		disBox := ui.Box(c).Size(size, size).Center().Radius(size / 2).Opacity(0.32)
 		glasswork.AttachTooltipDisabled(c, disBox, tip)
 		disBox.Children(func() {
-			ui.Icon(c, ic.Idle).Size(16.5, 16.5).TextColor(inks.Primary)
+			ui.Icon(c, ic.Idle).Size(iconSize, iconSize).TextColor(inks.Primary)
 		})
 		return false
 	}

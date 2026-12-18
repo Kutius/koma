@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -246,8 +245,9 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			if e.eyedropperActive {
 				px, py := int(math.Floor(float64(ix))), int(math.Floor(float64(iy)))
 				if r, g, b, ok := winapi.ColorAt(e.baseImg, px, py); ok {
-					e.setCustomColor(ui.RGB(r, g, b))
-					e.SetToast(fmt.Sprintf("已吸取色值 #%02X%02X%02X", r, g, b))
+					col := ui.RGB(r, g, b)
+					e.setCustomColor(col)
+					e.SetToastColor("已吸取色值 "+FormatPickedColor(r, g, b, e.colorFmt), col)
 				} else {
 					e.cancelEyedropper()
 				}
@@ -373,6 +373,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			px, py := int(math.Floor(float64(ix))), int(math.Floor(float64(iy)))
 			if r, g, b, ok := winapi.ColorAt(e.baseImg, px, py); ok {
 				e.hoverValid = true
+				e.hoverViewX, e.hoverViewY = ev.X, ev.Y
 				e.hoverImgX, e.hoverImgY = px, py
 				e.hoverR, e.hoverG, e.hoverB = r, g, b
 				if !e.liveOCR.Active && e.tool == canvas.ToolMeasure && (px != e.lastMeasX || py != e.lastMeasY) {
@@ -559,6 +560,30 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 					}
 				}
 			}
+			if e.eyedropperActive && e.hoverValid && e.baseImg != nil {
+				card := computeLoupeCardRect(r.X+e.hoverViewX, r.Y+e.hoverViewY, r.W, r.H)
+				drawPixelLoupeCard(pt, &e.loupe, pixelLoupeDrawSpec{
+					card: card,
+					px:   e.hoverImgX,
+					py:   e.hoverImgY,
+					imgW: e.baseImg.Bounds().Dx(),
+					imgH: e.baseImg.Bounds().Dy(),
+					samplePixel: func(x, y int) (uint8, uint8, uint8, uint8) {
+						off := y*e.baseImg.Stride + x*4
+						pix := e.baseImg.Pix[off : off+4]
+						return pix[0], pix[1], pix[2], pix[3]
+					},
+					cr:            e.hoverR,
+					cg:            e.hoverG,
+					cb:            e.hoverB,
+					colorFmt:      e.colorFmt,
+					isDark:        tk.dark,
+					accent:        tk.accent,
+					leftKey:       "C",
+					leftLabel:     "复制",
+					showShiftHint: true,
+				})
+			}
 		})
 	})
 }
@@ -623,10 +648,86 @@ func (e *EditorState) hitCropHandle(ix, iy, tol float32) dragMode {
 }
 
 func (e *EditorState) updateCropDrag(ix, iy, bw, bh float32, shift, alt bool) {
-	e.cropX0, e.cropY0, e.cropX1, e.cropY1 = applyRect8Drag(
+	e.cropX0, e.cropY0, e.cropX1, e.cropY1 = applyRect8DragWithAspect(
 		e.cropDragMode,
 		e.cropOrigX0, e.cropOrigY0, e.cropOrigX1, e.cropOrigY1,
 		e.cropDragStartX, e.cropDragStartY, ix, iy,
-		bw, bh, shift, alt,
+		bw, bh, shift, alt, e.cropAspect.ratio(),
 	)
+}
+
+type cropAspectPreset int
+
+const (
+	cropAspectFree cropAspectPreset = iota
+	cropAspect1x1
+	cropAspect16x9
+	cropAspect4x3
+)
+
+var cropAspectOrder = []cropAspectPreset{
+	cropAspectFree,
+	cropAspect1x1,
+	cropAspect16x9,
+	cropAspect4x3,
+}
+
+func (p cropAspectPreset) label() string {
+	switch p {
+	case cropAspect1x1:
+		return "1:1"
+	case cropAspect16x9:
+		return "16:9"
+	case cropAspect4x3:
+		return "4:3"
+	default:
+		return "自由"
+	}
+}
+
+func (p cropAspectPreset) tip() string {
+	switch p {
+	case cropAspect1x1:
+		return "锁定 1:1 正方形比例"
+	case cropAspect16x9:
+		return "锁定 16:9 宽屏比例"
+	case cropAspect4x3:
+		return "锁定 4:3 标准比例"
+	default:
+		return "自由比例裁剪（按住 Shift 锁定正方形）"
+	}
+}
+
+func (p cropAspectPreset) ratio() float32 {
+	switch p {
+	case cropAspect1x1:
+		return 1.0
+	case cropAspect16x9:
+		return 16.0 / 9.0
+	case cropAspect4x3:
+		return 4.0 / 3.0
+	default:
+		return 0
+	}
+}
+
+func (e *EditorState) setCropAspect(preset cropAspectPreset) {
+	e.cropAspect = preset
+	ratio := preset.ratio()
+	if ratio <= 0 || e.baseImg == nil {
+		return
+	}
+	bw := float32(e.baseImg.Bounds().Dx())
+	bh := float32(e.baseImg.Bounds().Dy())
+	if bw < 8 || bh < 8 {
+		return
+	}
+	if e.hasCrop {
+		x0, y0, x1, y1 := normRectF(e.cropX0, e.cropY0, e.cropX1, e.cropY1)
+		cx, cy := (x0+x1)*0.5, (y0+y1)*0.5
+		e.cropX0, e.cropY0, e.cropX1, e.cropY1 = fitAspectRectCentered(cx, cy, x1-x0, y1-y0, bw, bh, ratio)
+		return
+	}
+	e.hasCrop = true
+	e.cropX0, e.cropY0, e.cropX1, e.cropY1 = fitAspectRectCentered(bw*0.5, bh*0.5, bw*0.84, bh*0.84, bw, bh, ratio)
 }
