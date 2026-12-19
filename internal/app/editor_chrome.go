@@ -148,9 +148,26 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 	allPinsHidden := e.app.AllPinsHidden()
 
 	// Top-Left: Borderless Identity, History & Intent-Driven Capture Trigger
+	viewW, _ := c.Size()
+	dw, _ := e.docSize()
+	docLeft, docRight := e.panX, e.panX+float32(dw)*e.zoom
+	topHeaderOverlap := e.baseImg != nil && e.panY < 46
+	leftOverlap := topHeaderOverlap && docLeft < leftX+240 && docRight > leftX
+	hudOverlapBg := ui.RGBA(248, 248, 246, 0.88)
+	hudOverlapBorder := ui.RGBA(24, 24, 24, 0.10)
+	if tk.dark {
+		hudOverlapBg = ui.RGBA(18, 18, 22, 0.84)
+		hudOverlapBorder = ui.RGBA(255, 255, 255, 0.12)
+	}
+
 	leftGroup := ui.Row(c.Key("studio-top-left")).
 		Absolute().Top(topY).Left(leftX).Height(32).
+		Padding(0, 6, 0, 4).Radius(16).
 		Gap(4).AlignItems(ui.Center)
+	if leftOverlap {
+		leftGroup.Background(hudOverlapBg).Border(1, hudOverlapBorder)
+	}
+	leftGroup.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
 	leftGroup.Clicked()
 	glasswork.WithTooltipGroup(c, leftGroup, "studio-top-left", func() {
 		brand := ui.Row(c.Key("studio-brand")).
@@ -280,14 +297,18 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 
 	// Top-Center (Studio only): Pure unboxed optical telemetry (dimensions + intent-revealed zoom + live pixel swatch)
 	if e.baseImg != nil {
-		viewW, _ := c.Size()
 		if viewW >= 680 {
+			centerOverlap := topHeaderOverlap && docRight > viewW*0.5-190 && docLeft < viewW*0.5+190
 			ui.Row(c).
 				Absolute().Top(topY).Left(0).Right(0).Height(32).
 				Justify(ui.Center).AlignItems(ui.Center).PassThrough().
 				Children(func() {
 					metaRow := ui.Row(c.Key("studio-doc-meta")).
-						Height(32).Gap(8).AlignItems(ui.Center)
+						Height(32).Padding(0, 10, 0, 10).Radius(16).Gap(8).AlignItems(ui.Center)
+					if centerOverlap {
+						metaRow.Background(hudOverlapBg).Border(1, hudOverlapBorder)
+					}
+					metaRow.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
 					metaRow.Clicked()
 					glasswork.WithTooltipGroup(c, metaRow, "studio-doc-meta", func() {
 						bw, bh := e.baseImg.Bounds().Dx(), e.baseImg.Bounds().Dy()
@@ -303,7 +324,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 						zoomZone.Children(func() {
 							if zoomExpanded {
 								if studioQuietMiniBtn(c, tk, icons.ZoomOut, "缩小") {
-									e.zoomAround(e.lastViewW/2, e.lastViewH/2, 1.0/1.25)
+									e.zoomAroundCenter(1.0 / 1.25)
 								}
 							}
 							zBtn := ui.Row(c.Key("studio-zoom-readout")).
@@ -331,7 +352,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 							}
 							if zoomExpanded {
 								if studioQuietMiniBtn(c, tk, icons.ZoomIn, "放大") {
-									e.zoomAround(e.lastViewW/2, e.lastViewH/2, 1.25)
+									e.zoomAroundCenter(1.25)
 								}
 								if studioQuietMiniBtn(c, tk, icons.FitScreen, primaryShortcutTip("适应窗口", "0")) {
 									e.fitPending = true
@@ -490,7 +511,7 @@ func (e *EditorState) renderStudioCommandConsole(c *ui.Context, tk appleTokens) 
 						tip = "直线 (L) · 可在上方切换箭头"
 					}
 					if glassToolBtnSized(c, tk.inks, btnSize, btnIcon, ic, label, tip, active, false, "studio-tool-console") {
-						e.selectTool(item.tool)
+						e.toggleTool(item.tool)
 					}
 				}
 
@@ -837,9 +858,9 @@ func (e *EditorState) hasContextualControls() bool {
 	}
 	switch e.tool {
 	case canvas.ToolSelect:
-		return len(e.annotations) > 0
-	case canvas.ToolSpotlight, canvas.ToolCutout, canvas.ToolCrop:
-		return true
+		return e.selectedAnn() != nil
+	case canvas.ToolSpotlight:
+		return false
 	default:
 		return true
 	}

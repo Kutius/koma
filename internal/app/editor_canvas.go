@@ -87,9 +87,12 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 
 	hoverAnnOrHandle := false
 	cur := ui.CursorCrosshair
+	spacePanHold := !c.FocusTakesText() && !e.drawing && !e.movingAnn && !e.isResizingAnn() && !e.cropDrag && !e.cutoutDragging && c.KeyDown(ui.KeySpace)
 	switch {
 	case e.panning:
 		cur = ui.CursorGrabbing
+	case spacePanHold:
+		cur = ui.CursorGrab
 	case e.eyedropperActive:
 		cur = ui.CursorCrosshair
 	case e.isResizingAnn():
@@ -121,7 +124,11 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 		}
 		switch {
 		case e.tool == canvas.ToolSelect:
-			cur = ui.CursorDefault
+			if e.canPanViewport() {
+				cur = ui.CursorGrab
+			} else {
+				cur = ui.CursorDefault
+			}
 		case e.tool == canvas.ToolText:
 			cur = ui.CursorText
 		case e.tool == canvas.ToolCrop && e.hasCrop && e.hoverValid:
@@ -171,7 +178,9 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			dw, dh := e.docSize()
 			tallScroll := !hasPrimaryMod(ev.Mods) && !ev.Precise && dh > dw*2 && float32(dh)*e.zoom > e.lastViewH-160
 			if tallScroll {
-				e.panY = clamp32(e.panY-ev.DY, e.lastViewH-140-float32(dh)*e.zoom, 92)
+				e.panY -= ev.DY
+				e.clampViewport(e.lastViewW, e.lastViewH)
+				e.lastPanAt = c.Now()
 			} else if hasPrimaryMod(ev.Mods) || !ev.Precise {
 				if ev.Precise {
 					e.zoomAround(ev.X, ev.Y, float32(math.Exp(-float64(ev.DY)*0.006)))
@@ -183,6 +192,8 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			} else {
 				e.panX -= ev.DX
 				e.panY -= ev.DY
+				e.clampViewport(e.lastViewW, e.lastViewH)
+				e.lastPanAt = c.Now()
 			}
 			return true
 
@@ -204,8 +215,18 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				e.exitLiveOCR()
 				return true
 			}
-			if ev.Button == 2 || (ev.Button == 0 && c.KeyDown(ui.KeySpace)) {
+			if ev.Button == 2 || (ev.Button == 0 && !c.FocusTakesText() && c.KeyDown(ui.KeySpace)) {
 				e.panning = true
+				e.panPending = false
+				e.panButton = ev.Button
+				e.panLastX, e.panLastY = ev.X, ev.Y
+				e.lastPanAt = c.Now()
+				return true
+			}
+			if ev.Button == 1 && e.canPanViewport() {
+				e.panPending = true
+				e.panButton = 1
+				e.panStartX, e.panStartY = ev.X, ev.Y
 				e.panLastX, e.panLastY = ev.X, ev.Y
 				return true
 			}
@@ -256,7 +277,18 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 
 			switch e.tool {
 			case canvas.ToolSelect:
+				if e.canPanViewport() {
+					e.panPending = true
+					e.panButton = 0
+					e.panPendingClicks = ev.Clicks
+					e.panStartX, e.panStartY = ev.X, ev.Y
+					e.panLastX, e.panLastY = ev.X, ev.Y
+					return true
+				}
 				e.setSelectedAnnotation(-1)
+				if ev.Clicks == 2 {
+					e.fitPending = true
+				}
 				return true
 
 			case canvas.ToolCounter:
@@ -307,11 +339,29 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			}
 
 		case ui.InputPointerMove:
-			return e.handleCanvasPointerMove(ev, bw, bh)
+			handled := e.handleCanvasPointerMove(ev, bw, bh)
+			if e.panning {
+				e.lastPanAt = c.Now()
+			}
+			return handled
 
 		case ui.InputPointerUp:
+			if e.panPending {
+				wasSelect := e.panButton == 0
+				clicks := e.panPendingClicks
+				e.panPending = false
+				e.panPendingClicks = 0
+				if wasSelect && !ev.Canceled {
+					e.setSelectedAnnotation(-1)
+					if clicks >= 2 {
+						e.fitPending = true
+					}
+				}
+				return true
+			}
 			if e.panning {
 				e.panning = false
+				e.lastPanAt = c.Now()
 				return true
 			}
 			if e.liveOCR.Active && e.liveOCR.Dragging {
@@ -357,9 +407,14 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 	})
 
 	vp.Draw(func(pt *ui.Painter, r ui.Rect) {
+		prevW, prevH := e.lastViewW, e.lastViewH
 		e.lastViewW, e.lastViewH = r.W, r.H
 		if e.fitPending {
 			e.fitToViewport(r.W, r.H)
+		} else if prevW > 0 && prevH > 0 && (math.Abs(float64(r.W-prevW)) > 0.5 || math.Abs(float64(r.H-prevH)) > 0.5) {
+			e.panX += (r.W - prevW) * 0.5
+			e.panY += (r.H - prevH) * 0.5
+			e.clampViewport(r.W, r.H)
 		}
 
 		pt.Clip(r, 0, func() {
@@ -477,14 +532,94 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 					showShiftHint: true,
 				})
 			}
+
+			e.drawViewportScrollIndicators(c, pt, r, tk.dark)
 		})
 	})
 }
 
+func (e *EditorState) drawViewportScrollIndicators(c *ui.Context, pt *ui.Painter, r ui.Rect, dark bool) {
+	overX, overY := e.viewportOverflow()
+	if !overX && !overY {
+		return
+	}
+	var alpha float32
+	if e.panning {
+		alpha = 1
+	} else if !e.lastPanAt.IsZero() {
+		elapsed := c.Now().Sub(e.lastPanAt)
+		const hold = 550 * time.Millisecond
+		const fade = 320 * time.Millisecond
+		switch {
+		case elapsed < hold:
+			alpha = 1
+			c.After(hold - elapsed + 16*time.Millisecond)
+		case elapsed < hold+fade:
+			if c.Preferences().ReduceMotion {
+				alpha = 0
+			} else {
+				alpha = 1 - float32(elapsed-hold)/float32(fade)
+				c.Invalidate()
+			}
+		}
+	}
+	if alpha <= 0.01 {
+		return
+	}
+
+	dw, dh := e.docSize()
+	docW, docH := float32(dw)*e.zoom, float32(dh)*e.zoom
+	thumbCol := ui.RGBA(24, 24, 24, 0.28*alpha)
+	if dark {
+		thumbCol = ui.RGBA(255, 255, 255, 0.30*alpha)
+	}
+	const thick float32 = 3.5
+
+	if overY {
+		padBottom := e.activeStagePadBottom()
+		trackTop := r.Y + studioStagePadTop
+		trackH := max(float32(48), r.H-studioStagePadTop-padBottom)
+		availH := max(float32(120), r.H-studioStagePadTop-padBottom)
+		minPanY := r.H - padBottom - docH
+		maxPanY := studioStagePadTop
+		span := max(float32(1), maxPanY-minPanY)
+		prog := clamp32((maxPanY-e.panY)/span, 0, 1)
+		thumbH := clamp32(trackH*(availH/docH), 28, trackH*0.85)
+		ty := trackTop + (trackH-thumbH)*prog
+		pt.Fill(ui.Rect{X: r.X + r.W - 8 - thick, Y: ty, W: thick, H: thumbH}, thumbCol, thick*0.5)
+	}
+	if overX {
+		trackLeft := r.X + studioStagePadX
+		trackW := max(float32(48), r.W-studioStagePadX*2)
+		availW := max(float32(120), r.W-studioStagePadX*2)
+		minPanX := r.W - studioStagePadX - docW
+		maxPanX := studioStagePadX
+		span := max(float32(1), maxPanX-minPanX)
+		prog := clamp32((maxPanX-e.panX)/span, 0, 1)
+		thumbW := clamp32(trackW*(availW/docW), 28, trackW*0.85)
+		tx := trackLeft + (trackW-thumbW)*prog
+		pt.Fill(ui.Rect{X: tx, Y: r.Y + r.H - 7 - thick, W: thumbW, H: thick}, thumbCol, thick*0.5)
+	}
+}
+
 func (e *EditorState) handleCanvasPointerMove(ev ui.InputEvent, bw, bh float32) bool {
+	if e.panPending {
+		dx, dy := ev.X-e.panStartX, ev.Y-e.panStartY
+		if dx*dx+dy*dy >= 9 {
+			e.panPending = false
+			e.panPendingClicks = 0
+			e.panning = true
+			e.panX += ev.X - e.panLastX
+			e.panY += ev.Y - e.panLastY
+			e.clampViewport(e.lastViewW, e.lastViewH)
+			e.panLastX, e.panLastY = ev.X, ev.Y
+		}
+		return true
+	}
 	if e.panning {
 		e.panX += ev.X - e.panLastX
 		e.panY += ev.Y - e.panLastY
+		e.clampViewport(e.lastViewW, e.lastViewH)
 		e.panLastX, e.panLastY = ev.X, ev.Y
 		return true
 	}

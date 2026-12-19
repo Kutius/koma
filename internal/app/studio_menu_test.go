@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -69,6 +70,222 @@ func TestStudioUnifiedConsoleDirectToolsAndClearance(t *testing.T) {
 	if rCopy.X+rCopy.W+32 > rSettings.X {
 		t.Fatalf("expected >=32px air between bottom console 复制 (right=%.1f) and bottom-right 设置 (left=%.1f)",
 			rCopy.X+rCopy.W, rSettings.X)
+	}
+}
+
+func TestStudioToolToggleAndCleanContextualRibbon(t *testing.T) {
+	a := New()
+	ed := NewEditorState(a)
+	ed.LoadImage(GenerateSampleCanvas(), "toggle-ribbon-test")
+
+	tt := newFastUITester(ed.View, 1220, 780)
+	tt.Frame()
+
+	// 1. Freshly loaded Studio document starts calmly in ToolSelect with no secondary ribbon.
+	if ed.ActiveTool() != canvas.ToolSelect {
+		t.Fatalf("expected initial Studio tool ToolSelect, got %v", ed.ActiveTool())
+	}
+	if ed.hasContextualControls() {
+		t.Fatalf("expected no contextual ribbon at idle ToolSelect")
+	}
+	fittedPanY := ed.panY
+
+	// 2. Clicking 箭头 activates ToolArrow and reveals its contextual ribbon without shifting fitted panY.
+	if err := tt.Click("箭头"); err != nil {
+		t.Fatalf("click 箭头 failed: %v", err)
+	}
+	if ed.ActiveTool() != canvas.ToolArrow || !ed.hasContextualControls() {
+		t.Fatalf("expected ToolArrow + contextual ribbon, got tool=%v sub=%v", ed.ActiveTool(), ed.hasContextualControls())
+	}
+	if _, ok := tt.Find("直线"); !ok {
+		t.Fatalf("expected 直线 chip in Arrow contextual ribbon")
+	}
+	if math.Abs(float64(ed.panY-fittedPanY)) > 0.5 {
+		t.Fatalf("toggling Arrow ribbon should not shift fitted image vertically: before=%.1f after=%.1f", fittedPanY, ed.panY)
+	}
+
+	// 3. Clicking active 箭头 again toggles back to ToolSelect and collapses the contextual ribbon.
+	if err := tt.Click("箭头"); err != nil {
+		t.Fatalf("second click 箭头 failed: %v", err)
+	}
+	if ed.ActiveTool() != canvas.ToolSelect || ed.hasContextualControls() {
+		t.Fatalf("expected second click on 箭头 to return to ToolSelect and hide ribbon, got tool=%v sub=%v",
+			ed.ActiveTool(), ed.hasContextualControls())
+	}
+	if _, ok := tt.Find("直线"); ok {
+		t.Fatalf("expected 直线 chip hidden after collapsing Arrow ribbon")
+	}
+
+	// 4. Switching to ToolLine then clicking the shared Arrow/Line slot also toggles back to ToolSelect.
+	if err := tt.Click("箭头"); err != nil {
+		t.Fatalf("re-open 箭头 failed: %v", err)
+	}
+	if err := tt.Click("直线"); err != nil {
+		t.Fatalf("click 直线 failed: %v", err)
+	}
+	if ed.ActiveTool() != canvas.ToolLine {
+		t.Fatalf("expected ToolLine, got %v", ed.ActiveTool())
+	}
+	if err := tt.Click("箭头"); err != nil {
+		t.Fatalf("click active Arrow/Line slot failed: %v", err)
+	}
+	if ed.ActiveTool() != canvas.ToolSelect {
+		t.Fatalf("expected active Arrow/Line slot click to toggle back to ToolSelect, got %v", ed.ActiveTool())
+	}
+
+	// 5. Keyboard tool shortcut also toggles off when pressed twice.
+	tt.Key(0, ui.KeyR)
+	if ed.ActiveTool() != canvas.ToolRect {
+		t.Fatalf("expected R to activate ToolRect, got %v", ed.ActiveTool())
+	}
+	tt.Key(0, ui.KeyR)
+	if ed.ActiveTool() != canvas.ToolSelect {
+		t.Fatalf("expected second R press to toggle back to ToolSelect, got %v", ed.ActiveTool())
+	}
+
+	// 6. ToolSelect stays ribbon-free even when annotations exist until one is explicitly selected.
+	ed.annotations = []canvas.Annotation{
+		{ID: 1, Kind: canvas.ToolRect, Start: canvas.PointF{X: 80, Y: 80}, End: canvas.PointF{X: 220, Y: 160}, Color: ui.Hex("#FF3B30"), StrokeWidth: 3},
+	}
+	ed.setSelectedAnnotation(-1)
+	tt.Frame()
+	if ed.hasContextualControls() {
+		t.Fatalf("expected ToolSelect with no selected annotation to stay ribbon-free even with existing annotations")
+	}
+	if _, ok := tt.Find("清空标注"); ok {
+		t.Fatalf("expected 清空标注 hidden when nothing is selected in ToolSelect")
+	}
+
+	// 7. ToolSpotlight has no adjustable parameters so it should not render an empty shell ribbon.
+	if err := tt.Click("聚光灯"); err != nil {
+		t.Fatalf("click 聚光灯 failed: %v", err)
+	}
+	if ed.ActiveTool() != canvas.ToolSpotlight || ed.hasContextualControls() {
+		t.Fatalf("expected ToolSpotlight without empty contextual ribbon, got tool=%v sub=%v", ed.ActiveTool(), ed.hasContextualControls())
+	}
+	if err := tt.Click("聚光灯"); err != nil {
+		t.Fatalf("second click 聚光灯 failed: %v", err)
+	}
+	if ed.ActiveTool() != canvas.ToolSelect {
+		t.Fatalf("expected second click on 聚光灯 to toggle back to ToolSelect, got %v", ed.ActiveTool())
+	}
+}
+
+func TestStudioViewportZoomClampCenterAndPan(t *testing.T) {
+	a := New()
+	ed := NewEditorState(a)
+	ed.LoadImage(makeTwoToneTestImage(1336, 829), "viewport-camera-test")
+
+	tt := newFastUITester(ed.View, 1134, 717)
+	tt.Frame()
+
+	// 1. Repro issue #16 (image 2): zooming out to 15% with pointer hovering right above the bottom dock
+	// must keep the artwork centered in the clear optical stage (never buried under the console).
+	for i := 0; i < 16; i++ {
+		tt.Wheel(567, 650, 0, 120)
+	}
+	if math.Abs(float64(ed.zoom-0.15)) > 0.01 {
+		t.Fatalf("expected min zoom ~0.15, got %.3f", ed.zoom)
+	}
+	docW := 1336 * ed.zoom
+	docH := 829 * ed.zoom
+	wantX := (1134 - docW) * 0.5
+	if math.Abs(float64(ed.panX-wantX)) > 1.5 {
+		t.Fatalf("15%% artwork drifted horizontally: panX=%.1f want=%.1f", ed.panX, wantX)
+	}
+	if ed.panY < studioStagePadTop || ed.panY+docH > 717-studioStagePadBottomSub {
+		t.Fatalf("15%% artwork not safely centered clear of top/bottom chrome: panY=%.1f bottom=%.1f", ed.panY, ed.panY+docH)
+	}
+
+	// 2. Repro issue #16 (image 1): zooming in at top-left then zooming back out at bottom-right
+	// inside a wide window (1509x967) must recenter whenever artwork fits the safe stage.
+	tt.SetSize(1509, 967)
+	ed.fitPending = true
+	tt.Frame()
+	for i := 0; i < 6; i++ {
+		tt.Wheel(300, 200, 0, -120)
+	}
+	for i := 0; i < 7; i++ {
+		tt.Wheel(1200, 760, 0, 120)
+	}
+	docW = 1336 * ed.zoom
+	docH = 829 * ed.zoom
+	if docW <= 1509-studioStagePadX*2 {
+		wantCenterX := (1509 - docW) * 0.5
+		if math.Abs(float64(ed.panX-wantCenterX)) > 1.5 {
+			t.Fatalf("expected fitted-width artwork recentered horizontally: panX=%.1f want=%.1f (zoom=%.2f)", ed.panX, wantCenterX, ed.zoom)
+		}
+	}
+	if ed.panY < studioStagePadTop {
+		t.Fatalf("expected artwork clear of top HUD after zoom out, got panY=%.1f", ed.panY)
+	}
+
+	// 3. Zooming in to 200% enables intuitive ToolSelect left-drag pan (with Grab cursor) and clamped edges.
+	ed.zoomAroundCenter(2.0 / ed.zoom)
+	tt.Frame()
+	if !ed.canPanViewport() {
+		t.Fatalf("expected canPanViewport() == true at 200%% zoom")
+	}
+	tt.Move(750, 460)
+	if got := tt.Cursor(); got != ui.CursorGrab {
+		t.Fatalf("expected CursorGrab over empty zoomed canvas in ToolSelect, got %v", got)
+	}
+
+	panBeforeX, panBeforeY := ed.panX, ed.panY
+	tt.Press(750, 460)
+	tt.Move(630, 380)
+	tt.Release(630, 380)
+	if ed.panX >= panBeforeX-20 || ed.panY >= panBeforeY-20 {
+		t.Fatalf("expected ToolSelect left-drag to pan canvas: before=(%.1f,%.1f) after=(%.1f,%.1f)",
+			panBeforeX, panBeforeY, ed.panX, ed.panY)
+	}
+
+	// Extreme pan stays clamped so bottom edge remains reachable above console and top edge clears header.
+	tt.Press(750, 460)
+	tt.Move(750, 460+5000)
+	tt.Release(750, 460+5000)
+	if math.Abs(float64(ed.panY-studioStagePadTop)) > 1.5 {
+		t.Fatalf("expected downward pan clamped to top safe edge %.1f, got %.1f", studioStagePadTop, ed.panY)
+	}
+
+	// 4. Right-click drag while a drawing tool (ToolArrow) is active pans without creating an annotation,
+	// and holding Space previews CursorGrab.
+	ed.selectTool(canvas.ToolArrow)
+	tt.Frame()
+	tt.KeyDown(ui.KeySpace)
+	tt.Move(750, 460)
+	if got := tt.Cursor(); got != ui.CursorGrab {
+		t.Fatalf("expected Space hold in ToolArrow to preview CursorGrab, got %v", got)
+	}
+	tt.KeyUp(ui.KeySpace)
+
+	panBeforeX, panBeforeY = ed.panX, ed.panY
+	tt.PressButton(1, 750, 460)
+	tt.Move(690, 410)
+	tt.ReleaseButton(1, 690, 410)
+	if len(ed.annotations) != 0 {
+		t.Fatalf("expected right-drag pan in ToolArrow to create 0 annotations, got %d", len(ed.annotations))
+	}
+	if ed.panX >= panBeforeX-10 && ed.panY >= panBeforeY-10 {
+		t.Fatalf("expected right-drag pan in ToolArrow to move viewport: before=(%.1f,%.1f) after=(%.1f,%.1f)",
+			panBeforeX, panBeforeY, ed.panX, ed.panY)
+	}
+
+	// 5. Clicking empty space without dragging in ToolSelect still clears selection; double-click resets to Fit.
+	ed.annotations = []canvas.Annotation{
+		{ID: 1, Kind: canvas.ToolRect, Start: canvas.PointF{X: 10, Y: 10}, End: canvas.PointF{X: 60, Y: 60}, Color: ui.Hex("#FF3B30"), StrokeWidth: 3},
+	}
+	ed.selectTool(canvas.ToolSelect)
+	ed.setSelectedAnnotation(0)
+	tt.Frame()
+	tt.ClickAt(750, 460)
+	if ed.selectedIdx != -1 {
+		t.Fatalf("expected single empty click in zoomed ToolSelect to clear selection, got %d", ed.selectedIdx)
+	}
+	tt.ClickAt(750, 460) // second rapid click -> double-click resets to Fit
+	tt.Frame()
+	if ed.zoom >= 1.5 {
+		t.Fatalf("expected double-click on empty canvas in ToolSelect to Fit-to-Window, got zoom=%.2f", ed.zoom)
 	}
 }
 

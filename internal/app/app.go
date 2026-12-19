@@ -919,6 +919,10 @@ func (a *App) OpenImageInEditorWithAnnotations(img *image.RGBA, anns []canvas.An
 // OpenImageInEditorWithAnnotationsScale opens a capture along with in-place overlay
 // annotations and preserves the source display's HiDPI pixel scale for subsequent Studio edits.
 func (a *App) OpenImageInEditorWithAnnotationsScale(img *image.RGBA, anns []canvas.Annotation, title string, displayScale float32) {
+	a.openImageInEditorWithAnnotationsScaleAndTool(img, anns, title, displayScale, canvas.ToolSelect)
+}
+
+func (a *App) openImageInEditorWithAnnotationsScaleAndTool(img *image.RGBA, anns []canvas.Annotation, title string, displayScale float32, initialTool canvas.Tool) {
 	if img == nil {
 		return
 	}
@@ -935,6 +939,9 @@ func (a *App) OpenImageInEditorWithAnnotationsScale(img *image.RGBA, anns []canv
 	apply := func() {
 		a.editor.loadOwnedImage(img, pngBytes, title)
 		a.editor.displayScale = displayScale
+		if initialTool != canvas.ToolSelect {
+			a.editor.selectTool(initialTool)
+		}
 		if len(anns) > 0 {
 			a.editor.annotations = canvas.CloneAnnotations(anns)
 			a.editor.rasterDirty = true

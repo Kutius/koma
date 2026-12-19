@@ -1015,6 +1015,7 @@ var shortcutRefLeftRows = []shortcutRefRow{
 	{"方向键 / " + shiftKeyPrefix + "方向键", "1px 微调 / 调边 · " + primaryModPrefix + "D 克隆"},
 	{"滚轮 / Tab", "切换窗口与内部控件"},
 	{"Space / C / Shift", "开关吸附 / 复制色值 / 切换格式"},
+	{"Space / 中键 / 右键拖", "工作台拖动画布（选择态左键直拖）"},
 }
 
 var shortcutRefRightRows = []shortcutRefRow{
@@ -1022,6 +1023,7 @@ var shortcutRefRightRows = []shortcutRefRow{
 	{"X / B / S / Z / I", "马赛克 / 模糊 / 聚光灯 / 放大镜 / 吸管"},
 	{"T / N / M / K · [ ]", "文字 / 序号 / 测距 / 抽帧 / 调尺寸"},
 	{primaryModPrefix + "Z / " + redoShortLabel + " · H / 滚轮", "撤销重做 · 贴图收起 / 缩放 / 调透明度"},
+	{primaryModPrefix + "0 / 1 / +/-", "适应窗口 / 100% / 缩放画布"},
 }
 
 func (e *EditorState) renderSettingsShortcutsTab(c *ui.Context, tk appleTokens) {

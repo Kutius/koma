@@ -40,9 +40,15 @@ type EditorState struct {
 	liveOCR             liveTextState
 	liveOCRSkipAutoCopy bool
 
-	panning  bool
-	panLastX float32
-	panLastY float32
+	panning          bool
+	panPending       bool
+	panButton        int
+	panPendingClicks int
+	panStartX        float32
+	panStartY        float32
+	panLastX         float32
+	panLastY         float32
+	lastPanAt        time.Time
 
 	hasCrop        bool
 	cropAspect     cropAspectPreset
@@ -96,7 +102,7 @@ func NewEditorState(a *App) *EditorState {
 	brandBmp, _ := ui.DecodeBitmap(icons.AppIconPNG(128))
 	e := &EditorState{
 		app:                a,
-		tool:               canvas.ToolArrow,
+		tool:               canvas.ToolSelect,
 		measureSens:        28,
 		zoom:               1.0,
 		loupe:              newPixelLoupeCache(),
@@ -122,6 +128,17 @@ func (e *EditorState) selectTool(t canvas.Tool) {
 	if t != canvas.ToolSelect {
 		e.setSelectedAnnotation(-1)
 	}
+}
+
+// toggleTool mirrors the capture overlay's tool toggle semantics: clicking or pressing
+// the already-active drawing tool returns cleanly to ToolSelect and collapses the
+// contextual property ribbon so the user can inspect or drag-pan unobstructed.
+func (e *EditorState) toggleTool(t canvas.Tool) {
+	if t != canvas.ToolSelect && !e.liveOCR.Active && (e.tool == t || (t == canvas.ToolArrow && e.tool == canvas.ToolLine)) {
+		e.selectTool(canvas.ToolSelect)
+		return
+	}
+	e.selectTool(t)
 }
 
 func (e *EditorState) beginInlineTextEdit(idx int) {
@@ -252,6 +269,9 @@ func (e *EditorState) resetDocumentState(clearAnnotations bool) {
 	e.redoStack = nil
 	e.selectedIdx = -1
 	e.drawing = false
+	e.panning = false
+	e.panPending = false
+	e.lastPanAt = time.Time{}
 	e.cutoutDragging = false
 	e.hasCrop = false
 	e.loupe.invalidate()
@@ -270,6 +290,7 @@ func (e *EditorState) loadOwnedImage(img *image.RGBA, pngBytes []byte, title str
 	}
 	e.cancelTextEdit()
 	e.resetDocumentState(true)
+	e.tool = canvas.ToolSelect
 	e.displayScale = float32(canvas.ReadPNGScale(pngBytes))
 	e.baseImg = img
 	e.basePNG = pngBytes
@@ -387,6 +408,7 @@ func (e *EditorState) applyHistoryStep(from, to *[]canvas.Snapshot) {
 		if oldW != newW || oldH != newH {
 			e.panX += float32(oldW-newW) * 0.5 * e.zoom
 			e.panY += float32(oldH-newH) * 0.5 * e.zoom
+			e.clampViewport(e.lastViewW, e.lastViewH)
 		}
 	}
 }
@@ -549,6 +571,7 @@ func (e *EditorState) applyCutout(band cutout.Band) {
 	if !e.fitPending {
 		e.panX += float32(oldW-newW) * 0.5 * e.zoom
 		e.panY += float32(oldH-newH) * 0.5 * e.zoom
+		e.clampViewport(e.lastViewW, e.lastViewH)
 	}
 	e.SetToast(fmt.Sprintf("已抽帧折叠为 %d × %d", newW, newH))
 }
@@ -560,6 +583,77 @@ func (e *EditorState) docSize() (int, int) {
 	return e.baseImg.Bounds().Dx(), e.baseImg.Bounds().Dy()
 }
 
+const (
+	studioStagePadX          float32 = 32
+	studioStageFitPadX       float32 = 48
+	studioStagePadTop        float32 = 56
+	studioStageCenterBottom  float32 = 128 // matches sub-ribbon height so fitted/small images stay centered without vertical jump
+	studioStagePadBottomIdle float32 = 80  // clears 48px unified bottom console
+	studioStagePadBottomSub  float32 = 128 // clears bottom console + 40px contextual ribbon
+)
+
+func (e *EditorState) activeStagePadBottom() float32 {
+	if e.hasContextualControls() {
+		return studioStagePadBottomSub
+	}
+	return studioStagePadBottomIdle
+}
+
+func (e *EditorState) safeStageCenter(viewW, viewH float32) (float32, float32) {
+	availH := max(float32(120), viewH-studioStagePadTop-studioStageCenterBottom)
+	return viewW * 0.5, studioStagePadTop + availH*0.5
+}
+
+func (e *EditorState) viewportOverflow() (overX, overY bool) {
+	dw, dh := e.docSize()
+	if dw <= 0 || dh <= 0 || e.lastViewW <= 80 || e.lastViewH <= 140 {
+		return false, false
+	}
+	availW := max(float32(120), e.lastViewW-studioStagePadX*2)
+	availH := max(float32(120), e.lastViewH-studioStagePadTop-e.activeStagePadBottom())
+	return float32(dw)*e.zoom > availW+0.5, float32(dh)*e.zoom > availH+0.5
+}
+
+func (e *EditorState) canPanViewport() bool {
+	ox, oy := e.viewportOverflow()
+	return ox || oy
+}
+
+// clampViewport keeps small/fitted artwork centered in the clear optical stage (never drifting
+// behind the top telemetry bar or bottom console) and bounds panned/zoomed artwork so every edge
+// stays reachable without getting lost off-screen.
+func (e *EditorState) clampViewport(viewW, viewH float32) {
+	dw, dh := e.docSize()
+	if dw <= 0 || dh <= 0 || viewW <= 80 || viewH <= 140 {
+		return
+	}
+	docW := float32(dw) * e.zoom
+	docH := float32(dh) * e.zoom
+
+	availW := max(float32(120), viewW-studioStagePadX*2)
+	if docW <= availW {
+		e.panX = (viewW - docW) * 0.5
+	} else {
+		minPanX := viewW - studioStagePadX - docW
+		maxPanX := studioStagePadX
+		e.panX = clamp32(e.panX, minPanX, maxPanX)
+	}
+
+	padBottom := e.activeStagePadBottom()
+	availH := max(float32(120), viewH-studioStagePadTop-padBottom)
+	if docH <= availH {
+		stableAvailH := max(float32(120), viewH-studioStagePadTop-studioStageCenterBottom)
+		centeredY := studioStagePadTop + (stableAvailH-docH)*0.5
+		minY := studioStagePadTop
+		maxY := max(minY, viewH-padBottom-docH)
+		e.panY = clamp32(centeredY, minY, maxY)
+	} else {
+		minPanY := viewH - padBottom - docH
+		maxPanY := studioStagePadTop
+		e.panY = clamp32(e.panY, minPanY, maxPanY)
+	}
+}
+
 func (e *EditorState) fitToViewport(viewW, viewH float32) {
 	dw, dh := e.docSize()
 	if dw <= 0 || dh <= 0 || viewW <= 80 || viewH <= 140 {
@@ -567,9 +661,8 @@ func (e *EditorState) fitToViewport(viewW, viewH float32) {
 	}
 	// Symmetric archival matting on left & right (no left rail!), slim 48px borderless top header,
 	// and unified bottom command console + single contextual ribbon.
-	const padX, padTop, padBottom = float32(48), float32(56), float32(120)
-	availW := max(float32(120), viewW-padX*2)
-	availH := max(float32(120), viewH-padTop-padBottom)
+	availW := max(float32(120), viewW-studioStageFitPadX*2)
+	availH := max(float32(120), viewH-studioStagePadTop-studioStageCenterBottom)
 
 	// Tall long screenshots fit comfortably to width and align to the top so text stays crisp
 	// and immediately readable instead of shrinking into a thin vertical strip.
@@ -578,7 +671,7 @@ func (e *EditorState) fitToViewport(viewW, viewH float32) {
 		z := clamp32(min(float32(1.0), (availW*0.72)/float32(dw)), 0.25, 1.0)
 		e.zoom = z
 		e.panX = (viewW - float32(dw)*z) * 0.5
-		e.panY = padTop + 16
+		e.panY = studioStagePadTop
 		e.fitPending = false
 		return
 	}
@@ -586,7 +679,7 @@ func (e *EditorState) fitToViewport(viewW, viewH float32) {
 	z := clamp32(min(availW/float32(dw), availH/float32(dh)), 0.15, 1.0)
 	e.zoom = z
 	e.panX = (viewW - float32(dw)*z) * 0.5
-	e.panY = padTop + (availH-float32(dh)*z)*0.5
+	e.panY = studioStagePadTop + (availH-float32(dh)*z)*0.5
 	e.fitPending = false
 }
 
@@ -596,10 +689,26 @@ func (e *EditorState) zoomAround(viewX, viewY, factor float32) {
 	if math.Abs(float64(newZ-oldZ)) < 0.001 {
 		return
 	}
+	anchorX, anchorY := viewX, viewY
+	dw, dh := e.docSize()
+	if dw > 0 && dh > 0 && e.lastViewW > 80 && e.lastViewH > 140 {
+		docW := float32(dw) * oldZ
+		docH := float32(dh) * oldZ
+		insideDoc := viewX >= e.panX && viewX <= e.panX+docW && viewY >= e.panY && viewY <= e.panY+docH
+		if !insideDoc {
+			anchorX, anchorY = e.safeStageCenter(e.lastViewW, e.lastViewH)
+		}
+	}
 	ratio := newZ / oldZ
-	e.panX = viewX - (viewX-e.panX)*ratio
-	e.panY = viewY - (viewY-e.panY)*ratio
+	e.panX = anchorX - (anchorX-e.panX)*ratio
+	e.panY = anchorY - (anchorY-e.panY)*ratio
 	e.zoom = newZ
+	e.clampViewport(e.lastViewW, e.lastViewH)
+}
+
+func (e *EditorState) zoomAroundCenter(factor float32) {
+	cx, cy := e.safeStageCenter(e.lastViewW, e.lastViewH)
+	e.zoomAround(cx, cy, factor)
 }
 
 // appleTokens ties Koma's light/dark modes directly to Koma's Optical Monolith palette.
@@ -886,6 +995,14 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		e.resetZoomActual()
 		return
 	}
+	if matchPrimaryShortcut(c, ui.KeyEqual) && e.baseImg != nil {
+		e.zoomAroundCenter(1.25)
+		return
+	}
+	if matchPrimaryShortcut(c, ui.KeyMinus) && e.baseImg != nil {
+		e.zoomAroundCenter(1.0 / 1.25)
+		return
+	}
 
 	if c.FocusTakesText() || e.baseImg == nil {
 		return
@@ -951,7 +1068,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 	}
 	for _, item := range editorToolKeys {
 		if c.Shortcut(0, item.key) {
-			e.selectTool(item.tool)
+			e.toggleTool(item.tool)
 			return
 		}
 	}
@@ -960,8 +1077,10 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 func (e *EditorState) resetZoomActual() {
 	e.zoom = 1.0
 	dw, dh := e.docSize()
-	e.panX = (e.lastViewW - float32(dw)) * 0.5
-	e.panY = (e.lastViewH - float32(dh)) * 0.5
+	cx, cy := e.safeStageCenter(e.lastViewW, e.lastViewH)
+	e.panX = cx - float32(dw)*0.5
+	e.panY = cy - float32(dh)*0.5
+	e.clampViewport(e.lastViewW, e.lastViewH)
 }
 
 var arrowNudgeDirs = []struct {
