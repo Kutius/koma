@@ -590,14 +590,85 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 						})
 						return
 					}
+					propTool := e.propertyBarTool(e.tool)
 					subTheme := subBarTheme{
 						inks:           tk.inks,
 						scopePrefix:    "studio",
 						smartRedactAcc: e.app.LocalShortcut(LocalActionSmartRedact),
 					}
-					switch e.tool {
-					case canvas.ToolSelect:
+					renderToolProps := func(kind canvas.Tool) {
+						switch kind {
+						case canvas.ToolPixelate:
+							e.renderMosaicControls(c, subTheme, 100, e.isRedactBusy(), func(_ canvas.MosaicStyle) {
+								if e.selectedAnn() == nil {
+									e.tool = canvas.ToolPixelate
+								}
+							}, e.triggerSmartRedact)
+
+						case canvas.ToolMeasure:
+							e.renderColorDots(c, subTheme)
+							if e.tool == canvas.ToolMeasure {
+								glassSep(c, tk.inks)
+								mSlider := ui.Slider(c, &e.measureSens, 10, 75).Width(110).Label("边缘灵敏度").Shrink(0)
+								glasswork.AttachTooltip(c, mSlider, "边缘灵敏度")
+								ui.Textf(c, "%d", int(math.Round(e.measureSens))).
+									FontSize(11.5).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0).
+									ContentTransition(glasswork.ContentNumeric)
+							}
+
+						case canvas.ToolCrop:
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+								for _, p := range cropAspectOrder {
+									if glassChipScopedTip(c, tk.inks, p.label(), p.tip(), e.cropAspect == p, "studio-crop-aspect") {
+										e.setCropAspect(p)
+									}
+								}
+							})
+							if e.hasCrop {
+								glassSep(c, tk.inks)
+								w := int(math.Round(math.Abs(float64(e.cropX1 - e.cropX0))))
+								h := int(math.Round(math.Abs(float64(e.cropY1 - e.cropY0))))
+								ui.Textf(c, "%d × %d", w, h).
+									FontSize(12).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0).
+									ContentTransition(glasswork.ContentNumeric)
+								if glassChipTip(c, tk.inks, "裁剪", "应用裁剪 (Enter)", true) {
+									e.applyCrop()
+								}
+								if glassChipTip(c, tk.inks, "取消", "清除裁剪框 (Esc)", false) {
+									e.hasCrop = false
+								}
+							}
+
+						case canvas.ToolCutout:
+							e.renderCutoutControls(c, subTheme)
+
+						case canvas.ToolSpotlight:
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+								ui.Icon(c, icons.Spotlight.Active).Size(14, 14).TextColor(tk.inks.Accent).Shrink(0)
+								ui.Text(c, "聚光灯").FontSize(11.5).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0)
+							})
+
+						case canvas.ToolLoupe:
+							e.renderLoupeControls(c, subTheme)
+
+						case canvas.ToolText:
+							e.renderTextControls(c, subTheme, 88)
+
+						case canvas.ToolCounter:
+							e.renderCounterControls(c, subTheme)
+
+						default:
+							e.renderColorDots(c, subTheme)
+							glassSep(c, tk.inks)
+							e.renderStrokeDots(c, subTheme)
+							e.renderShapeOptionChips(c, subTheme, kind)
+						}
+					}
+
+					if e.tool == canvas.ToolSelect {
 						if e.selectedAnn() != nil {
+							renderToolProps(propTool)
+							glassSep(c, tk.inks)
 							if glassChipTip(c, tk.inks, "克隆", primaryShortcutTip("创建标注副本", "D"), false) {
 								e.duplicateSelectedAnn(16, 16)
 							}
@@ -616,67 +687,14 @@ func (e *EditorState) renderFloatingBottomDock(c *ui.Context, tk appleTokens) {
 								e.rasterDirty = true
 							}
 						}
-
-					case canvas.ToolPixelate:
-						e.renderMosaicControls(c, subTheme, 100, e.isRedactBusy(), func(_ canvas.MosaicStyle) {
-							e.tool = canvas.ToolPixelate
-						}, e.triggerSmartRedact)
-
-					case canvas.ToolMeasure:
-						e.renderColorDots(c, subTheme)
-						glassSep(c, tk.inks)
-						mSlider := ui.Slider(c, &e.measureSens, 10, 75).Width(110).Label("边缘灵敏度").Shrink(0)
-						glasswork.AttachTooltip(c, mSlider, "边缘灵敏度")
-						ui.Textf(c, "%d", int(math.Round(e.measureSens))).
-							FontSize(11.5).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0).
-							ContentTransition(glasswork.ContentNumeric)
-
-					case canvas.ToolCrop:
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-							for _, p := range cropAspectOrder {
-								if glassChipScopedTip(c, tk.inks, p.label(), p.tip(), e.cropAspect == p, "studio-crop-aspect") {
-									e.setCropAspect(p)
-								}
-							}
-						})
-						if e.hasCrop {
+					} else {
+						renderToolProps(propTool)
+						if !e.textEditing && e.selectedAnn() != nil {
 							glassSep(c, tk.inks)
-							w := int(math.Round(math.Abs(float64(e.cropX1 - e.cropX0))))
-							h := int(math.Round(math.Abs(float64(e.cropY1 - e.cropY0))))
-							ui.Textf(c, "%d × %d", w, h).
-								FontSize(12).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0).
-								ContentTransition(glasswork.ContentNumeric)
-							if glassChipTip(c, tk.inks, "裁剪", "应用裁剪 (Enter)", true) {
-								e.applyCrop()
-							}
-							if glassChipTip(c, tk.inks, "取消", "清除裁剪框 (Esc)", false) {
-								e.hasCrop = false
+							if glassToolBtnSized(c, tk.inks, 26, 14.5, icons.Trash, "删除标注", "删除选中标注 ("+deleteKeyLabel+")", false, true, "") {
+								e.deleteAnnotationAt(e.selectedIdx)
 							}
 						}
-
-					case canvas.ToolCutout:
-						e.renderCutoutControls(c, subTheme)
-
-					case canvas.ToolSpotlight:
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, icons.Spotlight.Active).Size(14, 14).TextColor(tk.inks.Accent).Shrink(0)
-							ui.Text(c, "聚光灯").FontSize(11.5).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0)
-						})
-
-					case canvas.ToolLoupe:
-						e.renderLoupeControls(c, subTheme)
-
-					case canvas.ToolText:
-						e.renderTextControls(c, subTheme, 88)
-
-					case canvas.ToolCounter:
-						e.renderCounterControls(c, subTheme)
-
-					default:
-						e.renderColorDots(c, subTheme)
-						glassSep(c, tk.inks)
-						e.renderStrokeDots(c, subTheme)
-						e.renderShapeOptionChips(c, subTheme, e.tool)
 					}
 				})
 			})

@@ -527,7 +527,15 @@ func HitTestAnnotationKind(anns []Annotation, kind Tool, ix, iy, tol float32) in
 
 func hitTestSingle(a Annotation, ix, iy, tol float32) bool {
 	minX, minY, maxX, maxY := a.Bounds()
-	if ix < minX-tol || ix > maxX+tol || iy < minY-tol || iy > maxY+tol {
+	outerTol := max(tol, a.StrokeWidth*1.5)
+	if a.Kind == ToolMeasure {
+		// Allow hitting the dimension pill extending beside the origin.
+		pillScale := max(float32(1), tol/10)
+		if ix >= a.Start.X-tol && ix <= a.Start.X+116*pillScale && iy >= a.Start.Y-36*pillScale && iy <= a.Start.Y+tol {
+			return true
+		}
+	}
+	if ix < minX-outerTol || ix > maxX+outerTol || iy < minY-outerTol || iy > maxY+outerTol {
 		return false
 	}
 	switch a.Kind {
@@ -552,6 +560,20 @@ func hitTestSingle(a Annotation, ix, iy, tol float32) bool {
 			return true
 		}
 		edgeTol := max(tol, a.StrokeWidth*1.5)
+		// Very small hollow boxes have little free border between resize handles,
+		// so let their entire compact interior be grabbed to move effortlessly.
+		if maxX-minX <= edgeTol*4 && maxY-minY <= edgeTol*4 {
+			return true
+		}
+		return math.Abs(float64(ix-minX)) <= float64(edgeTol) ||
+			math.Abs(float64(ix-maxX)) <= float64(edgeTol) ||
+			math.Abs(float64(iy-minY)) <= float64(edgeTol) ||
+			math.Abs(float64(iy-maxY)) <= float64(edgeTol)
+	case ToolSpotlight:
+		edgeTol := max(tol, float32(6))
+		if maxX-minX <= edgeTol*4 && maxY-minY <= edgeTol*4 {
+			return true
+		}
 		return math.Abs(float64(ix-minX)) <= float64(edgeTol) ||
 			math.Abs(float64(ix-maxX)) <= float64(edgeTol) ||
 			math.Abs(float64(iy-minY)) <= float64(edgeTol) ||
@@ -570,6 +592,9 @@ func hitTestSingle(a Annotation, ix, iy, tol float32) bool {
 		if (dx*dx)/(orx*orx)+(dy*dy)/(ory*ory) > 1 {
 			return false
 		}
+		if maxX-minX <= edgeTol*4 && maxY-minY <= edgeTol*4 {
+			return true
+		}
 		if rx > edgeTol && ry > edgeTol {
 			irx, iry := rx-edgeTol, ry-edgeTol
 			if (dx*dx)/(irx*irx)+(dy*dy)/(iry*iry) < 1 {
@@ -577,6 +602,10 @@ func hitTestSingle(a Annotation, ix, iy, tol float32) bool {
 			}
 		}
 		return true
+	case ToolMeasure:
+		crossTol := max(tol, float32(6))
+		return math.Abs(float64(iy-a.Start.Y)) <= float64(crossTol) ||
+			math.Abs(float64(ix-a.Start.X)) <= float64(crossTol)
 	default:
 		return true
 	}

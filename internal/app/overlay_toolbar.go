@@ -117,6 +117,10 @@ func (p *overlayPane) renderCleanWindowCornerChip(c *ui.Context, viewW, viewH fl
 	}
 }
 
+func (p *overlayPane) hasOverlaySubBar() bool {
+	return p.activeTool != canvas.ToolSelect || p.liveOCR.Active || p.selectedAnn() != nil
+}
+
 func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) {
 	if p.session.isClosed() || p.capture.Image == nil {
 		return
@@ -134,7 +138,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		subW = 540
 	}
 
-	showSub := p.activeTool != canvas.ToolSelect || p.liveOCR.Active
+	showSub := p.hasOverlaySubBar()
 	barX, barY, subX, subY, placeSubBelow := ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW, showSub)
 
 	// Sample adaptive glass surface once per bar placement so it never flickers between Light/Dark!
@@ -299,18 +303,23 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 				})
 				return
 			}
+			propTool := p.propertyBarTool(p.activeTool)
 			subTheme := subBarTheme{
 				inks:           inks,
 				scopePrefix:    "qq",
 				smartRedactAcc: p.sessionApp().LocalShortcut(LocalActionSmartRedact),
 				onSwitchTool: func(next canvas.Tool) {
-					p.activeTool = next
+					if p.activeTool == canvas.ToolArrow || p.activeTool == canvas.ToolLine {
+						p.activeTool = next
+					}
 				},
 			}
-			switch p.activeTool {
+			switch propTool {
 			case canvas.ToolPixelate:
 				p.renderMosaicControls(c, subTheme, 92, p.isRedactBusy(), func(_ canvas.MosaicStyle) {
-					p.activeTool = canvas.ToolPixelate
+					if p.selectedAnn() == nil {
+						p.activeTool = canvas.ToolPixelate
+					}
 				}, func() {
 					p.triggerSmartRedact(viewW, viewH)
 				})
@@ -319,7 +328,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 					ui.Icon(c, icons.Spotlight.Active).Size(14, 14).TextColor(inks.Accent).Shrink(0)
 					ui.Text(c, "聚光灯").FontSize(11.5).FontWeight(600).TextColor(inks.Primary).SingleLine().Shrink(0)
 				})
-				if glassChip(c, inks, "马赛克", false) {
+				if p.selectedAnn() == nil && glassChip(c, inks, "马赛克", false) {
 					p.activeTool = canvas.ToolPixelate
 				}
 			case canvas.ToolCutout:
@@ -336,7 +345,13 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 				p.renderStrokeDots(c, subTheme)
 				glassSep(c, inks)
 				p.renderColorDots(c, subTheme)
-				p.renderShapeOptionChips(c, subTheme, p.activeTool)
+				p.renderShapeOptionChips(c, subTheme, propTool)
+			}
+			if !p.textEditing && p.selectedAnn() != nil {
+				glassSep(c, inks)
+				if glassToolBtnSized(c, inks, 26, 14.5, icons.Trash, "删除标注", "删除选中标注 ("+deleteKeyLabel+")", false, true, "") {
+					p.deleteAnnotationAt(p.selectedIdx)
+				}
 			}
 		})
 	}

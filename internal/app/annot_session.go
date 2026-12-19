@@ -298,6 +298,59 @@ func (s *annotSession) resetResizeState() {
 	s.resizeUndoPushed = false
 }
 
+const handleHitTolDip float32 = 7.5
+
+func toolAllowsDirectAnnotHit(t canvas.Tool) bool {
+	switch t {
+	case canvas.ToolCrop, canvas.ToolCutout, canvas.ToolPixelate, canvas.ToolMeasure:
+		return false
+	default:
+		return true
+	}
+}
+
+func directHitTolDip(t canvas.Tool) float32 {
+	if t == canvas.ToolPen {
+		return 6
+	}
+	return 10
+}
+
+func (s *annotSession) propertyBarTool(activeTool canvas.Tool) canvas.Tool {
+	if !s.textEditing {
+		if ann := s.selectedAnn(); ann != nil {
+			return ann.Kind
+		}
+	}
+	return activeTool
+}
+
+func (s *annotSession) beginDirectAnnotationInteract(
+	hit int,
+	px, py float32,
+	clicks int,
+	mods ui.Modifiers,
+	activeTool canvas.Tool,
+	onEditText func(int),
+) bool {
+	if hit < 0 || hit >= len(s.annotations) {
+		return false
+	}
+	if s.annotations[hit].Kind == canvas.ToolText && clicks >= 2 && onEditText != nil {
+		s.setSelectedAnnotation(hit)
+		onEditText(hit)
+		return true
+	}
+	if mods&ui.Alt != 0 {
+		return s.cloneAndStartMovingAnn(hit, px, py)
+	}
+	wasSel := s.selectedIdx == hit
+	fromText := s.annotations[hit].Kind == canvas.ToolText
+	s.setSelectedAnnotation(hit)
+	s.startMovingAnn(false, fromText, wasSel, px, py)
+	return true
+}
+
 func (s *annotSession) selectedHandleAt(ix, iy, tol, zoom float32) canvas.HandleKind {
 	ann := s.selectedAnn()
 	if ann == nil || s.textEditing {
@@ -432,12 +485,7 @@ func (s *annotSession) applyCounterSize(r float32) {
 }
 
 func (s *annotSession) stepActiveSize(activeTool canvas.Tool, delta int) {
-	target := activeTool
-	if target == canvas.ToolSelect {
-		if ann := s.selectedAnn(); ann != nil {
-			target = ann.Kind
-		}
-	}
+	target := s.propertyBarTool(activeTool)
 	switch target {
 	case canvas.ToolText:
 		s.applyFontSize(canvas.StepFontSize(float32(s.fontSize), delta), false)
@@ -783,8 +831,8 @@ func (s *annotSession) drawAnnotationsAndRedactHints(
 		if s.textEditing && i == s.textEditIdx {
 			continue
 		}
-		isResizingPreview := i == s.selectedIdx && s.isResizingAnn() && isRasterTool(a.Kind)
-		canvas.DrawAnnotationLive(pt, a, ox, oy, scale, i == s.selectedIdx, isResizingPreview)
+		isTransformPreview := i == s.selectedIdx && (s.isResizingAnn() || (s.movingAnn && s.moveMoved)) && isRasterTool(a.Kind)
+		canvas.DrawAnnotationLive(pt, a, ox, oy, scale, i == s.selectedIdx, isTransformPreview)
 	}
 	if s.drawing {
 		if !s.draftMovedDip && !s.draftSuppressSnap && s.pendingClickSnap.Valid && toolSupportsSnapHover(s.draftAnn.Kind) {
@@ -1087,7 +1135,7 @@ func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
 				s.eyedropperActive = false
 				if s.textEditing {
 					s.textEditNeedFocus = true
-				} else if ann := s.selectedAnn(); ann != nil {
+				} else if ann := s.selectedAnn(); ann != nil && ann.Color != sw.Color {
 					s.pushUndo()
 					ann.Color = sw.Color
 				}
@@ -1111,7 +1159,7 @@ func (s *annotSession) renderColorDots(c *ui.Context, th subBarTheme) {
 				s.eyedropperActive = false
 				if s.textEditing {
 					s.textEditNeedFocus = true
-				} else if ann := s.selectedAnn(); ann != nil {
+				} else if ann := s.selectedAnn(); ann != nil && ann.Color != s.customColor {
 					s.pushUndo()
 					ann.Color = s.customColor
 				}
@@ -1197,7 +1245,8 @@ func (s *annotSession) renderMosaicControls(c *ui.Context, th subBarTheme, slide
 			if glassChipScopedTip(c, th.inks, st.Name(), mosaicStyleTooltip(st), s.mosaicStyle == st, th.scopePrefix+"-mosaic-style") {
 				onSelectStyle(st)
 				s.mosaicStyle = st
-				if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolPixelate {
+				if ann := s.selectedAnn(); ann != nil && ann.Kind == canvas.ToolPixelate && ann.MosaicStyle != st {
+					s.pushUndo()
 					ann.MosaicStyle = st
 					s.markDirty()
 				}

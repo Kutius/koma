@@ -106,6 +106,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 	hasHoverWord := false
 	hoverWordIsLine := false
 
+	hoverAnnOrHandle := false
 	cur := ui.CursorCrosshair
 	switch {
 	case e.panning:
@@ -123,27 +124,27 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 	case e.movingAnn:
 		cur = ui.CursorMove
 	default:
-		if e.hoverValid && !e.drawing && !e.cutoutDragging && e.selectedAnn() != nil && e.tool != canvas.ToolCutout {
-			if hk := e.selectedHandleAt(float32(e.hoverImgX), float32(e.hoverImgY), 10/max(float32(0.15), e.zoom), e.zoom); hk != canvas.HandleNone {
+		if e.hoverValid && !e.drawing && !e.cutoutDragging && e.selectedAnn() != nil && e.tool != canvas.ToolCrop && e.tool != canvas.ToolCutout {
+			if hk := e.selectedHandleAt(float32(e.hoverImgX), float32(e.hoverImgY), handleHitTolDip/max(float32(0.15), e.zoom), e.zoom); hk != canvas.HandleNone {
 				cur = canvas.HandleCursor(hk)
+				hoverAnnOrHandle = true
+				e.clearSnapHoverState()
+				break
+			}
+		}
+		if e.hoverValid && !e.drawing && !e.cutoutDragging && !e.textEditing && toolAllowsDirectAnnotHit(e.tool) && len(e.annotations) > 0 {
+			if canvas.HitTestAnnotation(e.annotations, float32(e.hoverImgX), float32(e.hoverImgY), directHitTolDip(e.tool)/max(float32(0.15), e.zoom)) >= 0 {
+				cur = ui.CursorMove
+				hoverAnnOrHandle = true
+				e.clearSnapHoverState()
 				break
 			}
 		}
 		switch {
 		case e.tool == canvas.ToolSelect:
 			cur = ui.CursorDefault
-			if e.hoverValid && len(e.annotations) > 0 && canvas.HitTestAnnotation(e.annotations, float32(e.hoverImgX), float32(e.hoverImgY), 8/e.zoom) >= 0 {
-				cur = ui.CursorMove
-			}
 		case e.tool == canvas.ToolText:
 			cur = ui.CursorText
-			if !e.textEditing && e.hoverValid && len(e.annotations) > 0 && canvas.HitTestAnnotationKind(e.annotations, canvas.ToolText, float32(e.hoverImgX), float32(e.hoverImgY), 10/e.zoom) >= 0 {
-				cur = ui.CursorMove
-			}
-		case e.tool == canvas.ToolCounter:
-			if e.hoverValid && len(e.annotations) > 0 && canvas.HitTestAnnotationKind(e.annotations, canvas.ToolCounter, float32(e.hoverImgX), float32(e.hoverImgY), 10/e.zoom) >= 0 {
-				cur = ui.CursorMove
-			}
 		case e.tool == canvas.ToolCrop && e.hasCrop && e.hoverValid:
 			m := e.hitCropHandle(float32(e.hoverImgX), float32(e.hoverImgY), 10/max(float32(0.15), e.zoom))
 			if m == dragMove {
@@ -167,7 +168,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			}
 		}
 	}
-	if e.stepSnapVisual(time.Now(), e.tool, !e.liveOCR.Active && e.hoverValid, c.Preferences().ReduceMotion) {
+	if e.stepSnapVisual(time.Now(), e.tool, !e.liveOCR.Active && e.hoverValid && !hoverAnnOrHandle, c.Preferences().ReduceMotion) {
 		c.Invalidate()
 	}
 	vp.Cursor(cur)
@@ -256,57 +257,33 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 
 			if e.textEditing {
 				e.commitTextEdit()
-				if e.tool != canvas.ToolText || canvas.HitTestAnnotationKind(e.annotations, canvas.ToolText, ix, iy, 10/e.zoom) < 0 {
+				if e.tool != canvas.ToolText || canvas.HitTestAnnotation(e.annotations, ix, iy, directHitTolDip(e.tool)/max(float32(0.15), e.zoom)) < 0 {
 					return true
 				}
 			}
 
 			if e.tool != canvas.ToolCrop && e.tool != canvas.ToolCutout && e.selectedAnn() != nil {
-				if e.tryStartSelectedHandleDrag(ix, iy, 10/max(float32(0.15), e.zoom), e.zoom) {
+				if e.tryStartSelectedHandleDrag(ix, iy, handleHitTolDip/max(float32(0.15), e.zoom), e.zoom) {
 					return true
+				}
+			}
+
+			if toolAllowsDirectAnnotHit(e.tool) && len(e.annotations) > 0 {
+				if hit := canvas.HitTestAnnotation(e.annotations, ix, iy, directHitTolDip(e.tool)/max(float32(0.15), e.zoom)); hit >= 0 {
+					return e.beginDirectAnnotationInteract(hit, ix, iy, ev.Clicks, ev.Mods, e.tool, e.beginInlineTextEdit)
 				}
 			}
 
 			switch e.tool {
 			case canvas.ToolSelect:
-				hit := canvas.HitTestAnnotation(e.annotations, ix, iy, 8/e.zoom)
-				if hit >= 0 {
-					if e.annotations[hit].Kind == canvas.ToolText && ev.Clicks >= 2 {
-						e.setSelectedAnnotation(hit)
-						e.beginInlineTextEdit(hit)
-						return true
-					}
-					if ev.Mods&ui.Alt != 0 {
-						e.cloneAndStartMovingAnn(hit, ix, iy)
-						return true
-					}
-					e.setSelectedAnnotation(hit)
-					e.startMovingAnn(false, false, false, ix, iy)
-				} else {
-					e.setSelectedAnnotation(-1)
-				}
+				e.setSelectedAnnotation(-1)
 				return true
 
 			case canvas.ToolCounter:
-				if hit := canvas.HitTestAnnotationKind(e.annotations, canvas.ToolCounter, ix, iy, 10/e.zoom); hit >= 0 {
-					e.setSelectedAnnotation(hit)
-					e.startMovingAnn(false, false, false, ix, iy)
-					return true
-				}
 				e.placeCounter(clamp32(ix, 0, bw), clamp32(iy, 0, bh))
 				return true
 
 			case canvas.ToolText:
-				if hit := canvas.HitTestAnnotationKind(e.annotations, canvas.ToolText, ix, iy, 10/e.zoom); hit >= 0 {
-					if ev.Clicks >= 2 {
-						e.beginInlineTextEdit(hit)
-						return true
-					}
-					wasSel := e.selectedIdx == hit
-					e.setSelectedAnnotation(hit)
-					e.startMovingAnn(false, true, wasSel, ix, iy)
-					return true
-				}
 				e.beginInlineTextNew(clamp32(ix, 0, bw), clamp32(iy, 0, bh))
 				return true
 
@@ -408,6 +385,13 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				return true
 			}
 			if e.hoverValid && !e.liveOCR.Active && !e.eyedropperActive && toolSupportsSnapHover(e.tool) {
+				overExisting := e.selectedHandleAt(ix, iy, handleHitTolDip/max(float32(0.15), e.zoom), e.zoom) != canvas.HandleNone ||
+					(toolAllowsDirectAnnotHit(e.tool) && len(e.annotations) > 0 &&
+						canvas.HitTestAnnotation(e.annotations, ix, iy, directHitTolDip(e.tool)/max(float32(0.15), e.zoom)) >= 0)
+				if overExisting {
+					e.clearSnapHoverState()
+					return false
+				}
 				prev := e.snapHoverTarget
 				next := e.updateSnapHover(e.canvasSnapInput(e.tool, ix, iy, ev.Mods, false))
 				if next != prev || e.hasSnapPending() {

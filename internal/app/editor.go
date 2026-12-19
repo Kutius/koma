@@ -887,7 +887,7 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		e.SetToastColor("已复制色值 "+colStr, ui.RGB(e.hoverR, e.hoverG, e.hoverB))
 		return
 	}
-	if c.Shortcut(0, ui.KeyI) && !e.liveOCR.Active && e.tool != canvas.ToolSelect && e.tool != canvas.ToolCrop && e.tool != canvas.ToolCutout {
+	if c.Shortcut(0, ui.KeyI) && !e.liveOCR.Active && (e.tool != canvas.ToolSelect || e.selectedAnn() != nil) && e.tool != canvas.ToolCrop && e.tool != canvas.ToolCutout {
 		e.toggleEyedropper()
 		return
 	}

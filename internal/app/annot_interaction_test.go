@@ -623,3 +623,197 @@ func TestPinColorHUDShowsSwatchAndClearsOnPlainFlash(t *testing.T) {
 		t.Fatalf("expected plain flashHUD to clear hudHasSwatch")
 	}
 }
+
+func TestOverlayRectMoveAndReeditPreviousAnnotations(t *testing.T) {
+	a := New()
+	img := makeTwoToneTestImage(860, 520)
+	h := NewTestOverlayView(a, img, canvas.ToolRect)
+	h.pane.annotations = nil
+	h.pane.selectedIdx = -1
+	h.pane.magneticSnap = false
+
+	tt := newFastUITester(h.View, 860, 520)
+
+	// 1. Draw Rect #1 inside selection (140,70)-(740,410).
+	dragPoints(tt, 180, 100, 300, 180)
+	if len(h.pane.annotations) != 1 || h.pane.selectedIdx != 0 {
+		t.Fatalf("expected 1 selected rect, got len=%d sel=%d", len(h.pane.annotations), h.pane.selectedIdx)
+	}
+
+	// 2. While STILL in ToolRect, drag Rect #1's top border between NW(180,100) and N(240,100) -> moves Rect #1!
+	dragPoints(tt, 210, 100, 250, 130)
+	if len(h.pane.annotations) != 1 {
+		t.Fatalf("dragging rect border while in ToolRect should move it instead of drawing a new rect, got %d", len(h.pane.annotations))
+	}
+	r0 := h.pane.annotations[0]
+	if math.Abs(float64(r0.Start.X-220)) > 2 || math.Abs(float64(r0.Start.Y-130)) > 2 ||
+		math.Abs(float64(r0.End.X-340)) > 2 || math.Abs(float64(r0.End.Y-210)) > 2 {
+		t.Fatalf("expected moved rect ~(220,130)-(340,210), got (%.1f,%.1f)-(%.1f,%.1f)", r0.Start.X, r0.Start.Y, r0.End.X, r0.End.Y)
+	}
+
+	// 3. Undo & Redo cleanly reverse and reapply the move.
+	tt.Key(primaryMod, ui.KeyZ)
+	if math.Abs(float64(h.pane.annotations[0].Start.X-180)) > 2 {
+		t.Fatalf("expected Undo to restore Start.X~180, got %.1f", h.pane.annotations[0].Start.X)
+	}
+	tt.Key(primaryMod, ui.KeyY)
+	if math.Abs(float64(h.pane.annotations[0].Start.X-220)) > 2 {
+		t.Fatalf("expected Redo to restore Start.X~220, got %.1f", h.pane.annotations[0].Start.X)
+	}
+
+	// 4. Draw Rect #2 -> Rect #2 becomes selected; clicking Rect #1's border re-selects Rect #1!
+	dragPoints(tt, 420, 120, 540, 200)
+	if len(h.pane.annotations) != 2 || h.pane.selectedIdx != 1 {
+		t.Fatalf("expected 2 rects with #2 selected, got len=%d sel=%d", len(h.pane.annotations), h.pane.selectedIdx)
+	}
+	tt.ClickAt(250, 130) // on Rect #1's top border (clear of NW=220 and N=280 handles)
+	if len(h.pane.annotations) != 2 || h.pane.selectedIdx != 0 {
+		t.Fatalf("expected clicking Rect #1 border to re-select #0 without adding a rect, got len=%d sel=%d", len(h.pane.annotations), h.pane.selectedIdx)
+	}
+
+	// Resize re-selected Rect #1 via its SE handle (340,210) -> (370,235).
+	dragPoints(tt, 340, 210, 370, 235)
+	if math.Abs(float64(h.pane.annotations[0].End.X-370)) > 2 || math.Abs(float64(h.pane.annotations[0].End.Y-235)) > 2 {
+		t.Fatalf("expected re-selected Rect #1 resized to ~(370,235), got (%.1f,%.1f)", h.pane.annotations[0].End.X, h.pane.annotations[0].End.Y)
+	}
+
+	// 5. Switch to ToolArrow and insert Arrow #3; while STILL in ToolArrow, re-select and edit Rect #1!
+	tt.Key(0, ui.KeyA)
+	dragPoints(tt, 460, 260, 580, 300)
+	if len(h.pane.annotations) != 3 || h.pane.selectedIdx != 2 {
+		t.Fatalf("expected Arrow #3 selected, got len=%d sel=%d", len(h.pane.annotations), h.pane.selectedIdx)
+	}
+	tt.ClickAt(250, 130) // click Rect #1 border while activeTool == ToolArrow
+	if h.pane.selectedIdx != 0 || h.pane.activeTool != canvas.ToolArrow {
+		t.Fatalf("expected Rect #1 selected while keeping ToolArrow active, got sel=%d tool=%v", h.pane.selectedIdx, h.pane.activeTool)
+	}
+	// Sub-bar must adapt to the selected ToolRect and expose the 填充 toggle!
+	if err := tt.Click("填充"); err != nil {
+		t.Fatalf("expected 填充 chip in adaptive sub-bar for selected Rect #1: %v", err)
+	}
+	if !h.pane.annotations[0].Filled {
+		t.Fatalf("expected clicking 填充 to fill re-selected Rect #1")
+	}
+
+	// Now that Rect #1 is filled, dragging its interior moves it directly even while ToolArrow is active.
+	dragPoints(tt, 290, 180, 320, 200)
+	if len(h.pane.annotations) != 3 {
+		t.Fatalf("dragging filled Rect #1 interior while in ToolArrow should move it, not create an arrow, got %d", len(h.pane.annotations))
+	}
+	if math.Abs(float64(h.pane.annotations[0].Start.X-250)) > 2 || math.Abs(float64(h.pane.annotations[0].Start.Y-150)) > 2 {
+		t.Fatalf("expected filled Rect #1 moved to ~(250,150), got (%.1f,%.1f)", h.pane.annotations[0].Start.X, h.pane.annotations[0].Start.Y)
+	}
+
+	// 6. Insert a Text annotation in empty space, switch back to ToolRect, then click & re-edit that Text annotation!
+	tt.Key(0, ui.KeyT)
+	tt.ClickAt(600, 150)
+	if !h.pane.textEditing {
+		t.Fatalf("expected clicking empty canvas in ToolText to open inline text editor")
+	}
+	tt.Type("旧标注")
+	tt.Key(0, ui.KeyEnter)
+	if len(h.pane.annotations) != 4 || h.pane.annotations[3].Kind != canvas.ToolText {
+		t.Fatalf("expected Text annotation #4 committed, got %+v", h.pane.annotations)
+	}
+	tt.Key(0, ui.KeyR)
+	// First click selects Text #4 and adapts sub-bar to ToolText (exposing 底色).
+	tt.ClickAt(615, 160)
+	if h.pane.selectedIdx != 3 {
+		t.Fatalf("expected clicking Text #4 while in ToolRect to select it, got sel=%d", h.pane.selectedIdx)
+	}
+	if _, ok := tt.Find("底色"); !ok {
+		t.Fatalf("expected sub-bar to adapt to ToolText controls (底色) when Text #4 is selected in ToolRect")
+	}
+	// Second click on already-selected Text #4 opens inline editor to edit its content.
+	tt.ClickAt(615, 160)
+	if !h.pane.textEditing {
+		t.Fatalf("expected clicking already-selected Text #4 to re-open inline text editor")
+	}
+	tt.Key(0, ui.KeyEnter)
+
+	// 7. In ToolSelect, clicking Rect #1 surfaces the adaptive sub-bar + 删除标注 button and deletes cleanly.
+	h.pane.activeTool = canvas.ToolSelect
+	h.pane.selectedIdx = -1
+	tt.Frame()
+	if h.pane.hasOverlaySubBar() {
+		t.Fatalf("expected no overlay sub-bar in ToolSelect when nothing is selected")
+	}
+	tt.ClickAt(290, 190) // inside filled Rect #1
+	if h.pane.selectedIdx != 0 || !h.pane.hasOverlaySubBar() {
+		t.Fatalf("expected selecting Rect #1 in ToolSelect to show adaptive sub-bar, sel=%d", h.pane.selectedIdx)
+	}
+	if err := tt.Click("删除标注"); err != nil {
+		t.Fatalf("expected 删除标注 button in overlay sub-bar when annotation is selected: %v", err)
+	}
+	if len(h.pane.annotations) != 3 || h.pane.selectedIdx != -1 {
+		t.Fatalf("expected 删除标注 to remove Rect #1, got len=%d sel=%d", len(h.pane.annotations), h.pane.selectedIdx)
+	}
+}
+
+func TestStudioRectMoveAndReeditPreviousAnnotations(t *testing.T) {
+	a := New()
+	img := makeTwoToneTestImage(800, 500)
+	a.editor.LoadImage(img, "studio-direct-edit")
+	a.editor.selectTool(canvas.ToolRect)
+	a.editor.magneticSnap = false
+
+	tt := newFastUITester(a.editor.View, 1120, 720)
+	tt.Frame()
+
+	toView := func(ix, iy float32) (float32, float32) {
+		return a.editor.panX + ix*a.editor.zoom, a.editor.panY + iy*a.editor.zoom
+	}
+
+	// 1. Draw Rect #1 (100,100)-(240,180) in ToolRect.
+	x0, y0 := toView(100, 100)
+	x1, y1 := toView(240, 180)
+	dragPoints(tt, x0, y0, x1, y1)
+	if len(a.editor.annotations) != 1 || a.editor.selectedIdx != 0 {
+		t.Fatalf("expected 1 selected Studio rect, got len=%d sel=%d", len(a.editor.annotations), a.editor.selectedIdx)
+	}
+
+	// 2. While STILL in ToolRect, drag Rect #1's top border (135,100) -> (185,130) to move it!
+	bx0, by0 := toView(135, 100)
+	bx1, by1 := toView(185, 130)
+	dragPoints(tt, bx0, by0, bx1, by1)
+	if len(a.editor.annotations) != 1 {
+		t.Fatalf("dragging Studio rect border while in ToolRect should move it, got %d annotations", len(a.editor.annotations))
+	}
+	r0 := a.editor.annotations[0]
+	if math.Abs(float64(r0.Start.X-150)) > 3 || math.Abs(float64(r0.Start.Y-130)) > 3 {
+		t.Fatalf("expected Studio rect moved to ~(150,130), got (%.1f,%.1f)", r0.Start.X, r0.Start.Y)
+	}
+
+	// 3. Switch to ToolArrow and insert Arrow #2; click Rect #1 border while still in ToolArrow -> selects & adapts sub-bar!
+	a.editor.selectTool(canvas.ToolArrow)
+	ax0, ay0 := toView(380, 150)
+	ax1, ay1 := toView(520, 220)
+	dragPoints(tt, ax0, ay0, ax1, ay1)
+	if len(a.editor.annotations) != 2 || a.editor.selectedIdx != 1 {
+		t.Fatalf("expected Arrow #2 selected, got len=%d sel=%d", len(a.editor.annotations), a.editor.selectedIdx)
+	}
+	rx, ry := toView(185, 130)
+	tt.ClickAt(rx, ry)
+	if a.editor.selectedIdx != 0 || a.editor.tool != canvas.ToolArrow {
+		t.Fatalf("expected Studio Rect #1 re-selected while ToolArrow stays active, got sel=%d tool=%v", a.editor.selectedIdx, a.editor.tool)
+	}
+	if err := tt.Click("填充"); err != nil {
+		t.Fatalf("expected Studio sub-bar to adapt to selected ToolRect (填充): %v", err)
+	}
+	if !a.editor.annotations[0].Filled {
+		t.Fatalf("expected clicking Studio 填充 to update re-selected Rect #1")
+	}
+
+	// 4. Switch to ToolSelect and click Rect #1 -> both property controls (填充) and select actions (克隆/删除) appear.
+	a.editor.selectTool(canvas.ToolSelect)
+	cx, cy := toView(210, 170)
+	tt.ClickAt(cx, cy)
+	if a.editor.selectedIdx != 0 {
+		t.Fatalf("expected Rect #1 selected in ToolSelect, got %d", a.editor.selectedIdx)
+	}
+	for _, label := range []string{"填充", "克隆", "删除", "清空标注"} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("expected %q in Studio ToolSelect sub-bar for selected rect", label)
+		}
+	}
+}

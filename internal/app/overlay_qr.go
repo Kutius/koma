@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"koma/internal/canvas"
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/qr"
@@ -220,7 +219,7 @@ func (p *overlayPane) renderQRPill(c *ui.Context, viewW, viewH float32) {
 	if subW < 160 {
 		subW = 340
 	}
-	showSub := p.activeTool != canvas.ToolSelect || p.liveOCR.Active
+	showSub := p.hasOverlaySubBar()
 	barX, barY, _, _, _ := ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW, showSub)
 	barRect := ui.Rect{X: barX, Y: barY, W: mainW, H: 44}
 

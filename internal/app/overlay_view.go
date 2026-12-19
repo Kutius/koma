@@ -413,7 +413,7 @@ func (p *overlayPane) handleSelectionShortcuts(c *ui.Context, viewW, viewH float
 		}
 		return false
 	}
-	if c.Shortcut(0, ui.KeyI) && p.activeTool != canvas.ToolSelect && p.activeTool != canvas.ToolCutout && !p.liveOCR.Active {
+	if c.Shortcut(0, ui.KeyI) && (p.activeTool != canvas.ToolSelect || p.selectedAnn() != nil) && p.activeTool != canvas.ToolCutout && !p.liveOCR.Active {
 		p.toggleEyedropper()
 	}
 	if (c.Shortcut(0, ui.KeyDelete) || c.Shortcut(0, ui.KeyBackspace)) && p.selectedAnn() != nil {
@@ -497,58 +497,65 @@ func (p *overlayPane) resolveOverlayCursorAndRedactHover(c *ui.Context, viewW, v
 		return ui.CursorMove, hover
 	}
 
+	hoverAnnOrHandle := false
 	if p.mouseInside && !p.drawing && !p.cutoutDragging && p.selectedAnn() != nil && p.activeTool != canvas.ToolCutout {
 		mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
-		if hk := p.selectedHandleAt(mpx, mpy, p.hitTolPx(10, viewW), p.pxToDipScale(viewW, viewH)); hk != canvas.HandleNone {
+		if hk := p.selectedHandleAt(mpx, mpy, p.hitTolPx(handleHitTolDip, viewW), p.pxToDipScale(viewW, viewH)); hk != canvas.HandleNone {
+			p.clearSnapHoverState()
+			if p.stepSnapVisual(time.Now(), p.activeTool, false, c.Preferences().ReduceMotion) {
+				c.Invalidate()
+			}
 			return canvas.HandleCursor(hk), hover
+		}
+	}
+
+	if p.mouseInside && !p.drawing && !p.cutoutDragging && !p.textEditing &&
+		p.activeTool != canvas.ToolSelect && toolAllowsDirectAnnotHit(p.activeTool) && len(p.annotations) > 0 {
+		x0, y0, x1, y1 := p.normSel()
+		if p.mouseX >= x0 && p.mouseX <= x1 && p.mouseY >= y0 && p.mouseY <= y1 {
+			mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
+			if canvas.HitTestAnnotation(p.annotations, mpx, mpy, p.hitTolPx(directHitTolDip(p.activeTool), viewW)) >= 0 {
+				hoverAnnOrHandle = true
+				cur = ui.CursorMove
+				p.clearSnapHoverState()
+			}
 		}
 	}
 
 	mods := c.Modifiers()
 	altLineMode := mods&ui.Alt != 0
-	switch {
-	case p.activeTool == canvas.ToolText:
-		cur = ui.CursorText
-		if !p.textEditing && p.mouseInside && len(p.annotations) > 0 {
+	if !hoverAnnOrHandle {
+		switch {
+		case p.activeTool == canvas.ToolText:
+			cur = ui.CursorText
+		case p.activeTool == canvas.ToolCutout:
+			cur = ui.CursorCrosshair
+		case p.activeTool == canvas.ToolPixelate && !p.drawing && p.mouseInside:
 			mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
-			if canvas.HitTestAnnotationKind(p.annotations, canvas.ToolText, mpx, mpy, p.hitTolPx(10, viewW)) >= 0 {
-				cur = ui.CursorMove
+			if hit := hitRedactionAnnotation(p.annotations, mpx, mpy); hit >= 0 {
+				hover.removeIdx = hit
+				cur = ui.CursorPointer
+			} else if w, ok, isLine := findRedactWordAt(p.ocrWords, p.ocrLines, altLineMode, mpx, mpy); ok {
+				hover.word, hover.hasWord, hover.isLine = w, true, isLine
+				cur = ui.CursorPointer
 			}
-		}
-	case p.activeTool == canvas.ToolCounter:
-		if p.mouseInside && len(p.annotations) > 0 {
+		case toolSupportsSnapHover(p.activeTool) && !p.drawing && p.mouseInside:
+			p.snapImmediate = c.Preferences().ReduceMotion
 			mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
-			if canvas.HitTestAnnotationKind(p.annotations, canvas.ToolCounter, mpx, mpy, p.hitTolPx(10, viewW)) >= 0 {
-				cur = ui.CursorMove
+			p.updateSnapHover(p.overlaySnapInput(p.activeTool, mpx, mpy, viewW, viewH, mods, false))
+			if delay := p.snapHoverPendingDelay(time.Now()); delay > 0 {
+				c.After(delay + 12*time.Millisecond)
 			}
+		case p.activeTool == canvas.ToolSelect:
+			m := p.hitHandle(p.mouseX, p.mouseY)
+			fallback := ui.CursorCrosshair
+			if m == dragMove {
+				fallback = ui.CursorMove
+			}
+			cur = resizeCursorForMode(m, fallback)
 		}
-	case p.activeTool == canvas.ToolCutout:
-		cur = ui.CursorCrosshair
-	case p.activeTool == canvas.ToolPixelate && !p.drawing && p.mouseInside:
-		mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
-		if hit := hitRedactionAnnotation(p.annotations, mpx, mpy); hit >= 0 {
-			hover.removeIdx = hit
-			cur = ui.CursorPointer
-		} else if w, ok, isLine := findRedactWordAt(p.ocrWords, p.ocrLines, altLineMode, mpx, mpy); ok {
-			hover.word, hover.hasWord, hover.isLine = w, true, isLine
-			cur = ui.CursorPointer
-		}
-	case toolSupportsSnapHover(p.activeTool) && !p.drawing && p.mouseInside:
-		p.snapImmediate = c.Preferences().ReduceMotion
-		mpx, mpy := p.dipToPxF(p.mouseX, p.mouseY, viewW, viewH)
-		p.updateSnapHover(p.overlaySnapInput(p.activeTool, mpx, mpy, viewW, viewH, mods, false))
-		if delay := p.snapHoverPendingDelay(time.Now()); delay > 0 {
-			c.After(delay + 12*time.Millisecond)
-		}
-	case p.activeTool == canvas.ToolSelect:
-		m := p.hitHandle(p.mouseX, p.mouseY)
-		fallback := ui.CursorCrosshair
-		if m == dragMove {
-			fallback = ui.CursorMove
-		}
-		cur = resizeCursorForMode(m, fallback)
 	}
-	if p.stepSnapVisual(time.Now(), p.activeTool, p.hasSelection && !p.liveOCR.Active && !p.eyedropperActive && p.mouseInside, c.Preferences().ReduceMotion) {
+	if p.stepSnapVisual(time.Now(), p.activeTool, p.hasSelection && !p.liveOCR.Active && !p.eyedropperActive && p.mouseInside && !hoverAnnOrHandle, c.Preferences().ReduceMotion) {
 		c.Invalidate()
 	}
 	return cur, hover
@@ -683,7 +690,14 @@ func (p *overlayPane) handleOverlayPointerMove(ev ui.InputEvent, viewW, viewH fl
 			}
 		} else if toolSupportsSnapHover(p.activeTool) && !p.eyedropperActive && !p.isResizingAnn() && !p.movingAnn {
 			mpx, mpy := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
-			p.updateSnapHover(p.overlaySnapInput(p.activeTool, mpx, mpy, viewW, viewH, ev.Mods, false))
+			overExisting := p.selectedHandleAt(mpx, mpy, p.hitTolPx(handleHitTolDip, viewW), p.pxToDipScale(viewW, viewH)) != canvas.HandleNone ||
+				(toolAllowsDirectAnnotHit(p.activeTool) && len(p.annotations) > 0 &&
+					canvas.HitTestAnnotation(p.annotations, mpx, mpy, p.hitTolPx(directHitTolDip(p.activeTool), viewW)) >= 0)
+			if overExisting {
+				p.clearSnapHoverState()
+			} else {
+				p.updateSnapHover(p.overlaySnapInput(p.activeTool, mpx, mpy, viewW, viewH, ev.Mods, false))
+			}
 		}
 		return true
 	}
@@ -772,7 +786,7 @@ func (p *overlayPane) handleOverlayPointerDown(ev ui.InputEvent, viewW, viewH fl
 			return true
 		}
 		px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
-		if canvas.HitTestAnnotationKind(p.annotations, canvas.ToolText, px, py, p.hitTolPx(10, viewW)) < 0 {
+		if canvas.HitTestAnnotation(p.annotations, px, py, p.hitTolPx(directHitTolDip(p.activeTool), viewW)) < 0 {
 			return true
 		}
 	}
@@ -810,7 +824,7 @@ func (p *overlayPane) handleOverlaySelectionPointerDown(ev ui.InputEvent, viewW,
 
 	if !p.liveOCR.Active && p.activeTool != canvas.ToolCutout && p.selectedAnn() != nil {
 		px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
-		if p.tryStartSelectedHandleDrag(px, py, p.hitTolPx(10, viewW), p.pxToDipScale(viewW, viewH)) {
+		if p.tryStartSelectedHandleDrag(px, py, p.hitTolPx(handleHitTolDip, viewW), p.pxToDipScale(viewW, viewH)) {
 			return true
 		}
 	}
@@ -830,29 +844,18 @@ func (p *overlayPane) handleOverlaySelectionPointerDown(ev ui.InputEvent, viewW,
 
 	if p.activeTool != canvas.ToolSelect && insideSel {
 		px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
-		tol := p.hitTolPx(10, viewW)
+		if toolAllowsDirectAnnotHit(p.activeTool) && len(p.annotations) > 0 {
+			if hit := canvas.HitTestAnnotation(p.annotations, px, py, p.hitTolPx(directHitTolDip(p.activeTool), viewW)); hit >= 0 {
+				return p.beginDirectAnnotationInteract(hit, px, py, ev.Clicks, ev.Mods, p.activeTool, p.beginInlineTextEdit)
+			}
+		}
 		switch p.activeTool {
 		case canvas.ToolCounter:
-			if hit := canvas.HitTestAnnotationKind(p.annotations, canvas.ToolCounter, px, py, tol); hit >= 0 {
-				p.setSelectedAnnotation(hit)
-				p.startMovingAnn(false, false, false, px, py)
-				return true
-			}
 			p.placeCounter(px, py)
 			return true
 
 		case canvas.ToolText:
-			if hit := canvas.HitTestAnnotationKind(p.annotations, canvas.ToolText, px, py, tol); hit >= 0 {
-				if ev.Clicks >= 2 {
-					p.beginInlineTextEdit(hit)
-					return true
-				}
-				wasSel := p.selectedIdx == hit
-				p.setSelectedAnnotation(hit)
-				p.startMovingAnn(false, true, wasSel, px, py)
-			} else {
-				p.beginInlineTextNew(px, py)
-			}
+			p.beginInlineTextNew(px, py)
 			return true
 
 		case canvas.ToolMeasure:
@@ -880,18 +883,8 @@ func (p *overlayPane) handleOverlaySelectionPointerDown(ev ui.InputEvent, viewW,
 	// selecting/dragging/editing existing annotations directly on the overlay!
 	if p.activeTool == canvas.ToolSelect && mode == dragMove && len(p.annotations) > 0 {
 		px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
-		if hit := canvas.HitTestAnnotation(p.annotations, px, py, p.hitTolPx(10, viewW)); hit >= 0 {
-			if ev.Clicks >= 2 && p.annotations[hit].Kind == canvas.ToolText {
-				p.beginInlineTextEdit(hit)
-				return true
-			}
-			if ev.Mods&ui.Alt != 0 {
-				p.cloneAndStartMovingAnn(hit, px, py)
-				return true
-			}
-			p.setSelectedAnnotation(hit)
-			p.startMovingAnn(false, false, false, px, py)
-			return true
+		if hit := canvas.HitTestAnnotation(p.annotations, px, py, p.hitTolPx(directHitTolDip(p.activeTool), viewW)); hit >= 0 {
+			return p.beginDirectAnnotationInteract(hit, px, py, ev.Clicks, ev.Mods, p.activeTool, p.beginInlineTextEdit)
 		}
 		p.selectedIdx = -1
 	}

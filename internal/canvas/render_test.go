@@ -275,6 +275,49 @@ func TestHitTestTextInsideHollowRect(t *testing.T) {
 	}
 }
 
+func TestHitTestSmallHollowRectSpotlightAndMeasure(t *testing.T) {
+	// 1. Compact hollow rect (32x28) allows grabbing its interior so tiny boxes remain movable.
+	smallRect := []Annotation{
+		{ID: 1, Kind: ToolRect, Start: PointF{X: 100, Y: 100}, End: PointF{X: 132, Y: 128}, StrokeWidth: 3, Filled: false},
+	}
+	if got := HitTestAnnotation(smallRect, 116, 114, 10); got != 0 {
+		t.Fatalf("expected compact hollow rect center to be hittable, got %d", got)
+	}
+
+	// 2. Thick-stroke hollow rect (StrokeWidth=12 -> edgeTol=18) hits outside edge within stroke tolerance.
+	thickRect := []Annotation{
+		{ID: 2, Kind: ToolRect, Start: PointF{X: 100, Y: 100}, End: PointF{X: 300, Y: 240}, StrokeWidth: 12, Filled: false},
+	}
+	if got := HitTestAnnotation(thickRect, 85, 160, 10); got != 0 {
+		t.Fatalf("expected thick-stroke outer margin to hit rect, got %d", got)
+	}
+
+	// 3. Large ToolSpotlight hits on its border but leaves its interior open for inner annotations.
+	spot := []Annotation{
+		{ID: 3, Kind: ToolSpotlight, Start: PointF{X: 100, Y: 100}, End: PointF{X: 360, Y: 280}},
+	}
+	if got := HitTestAnnotation(spot, 230, 190, 10); got != -1 {
+		t.Fatalf("expected large spotlight interior to remain open, got %d", got)
+	}
+	if got := HitTestAnnotation(spot, 100, 190, 10); got != 0 {
+		t.Fatalf("expected spotlight border to be hittable, got %d", got)
+	}
+
+	// 4. ToolMeasure hits its crosshair lines and dimension pill without swallowing unrelated interior quadrants.
+	meas := []Annotation{
+		{ID: 4, Kind: ToolMeasure, Start: PointF{X: 200, Y: 200}, MeasLeft: 50, MeasRight: 450, MeasTop: 40, MeasBottom: 380},
+	}
+	if got := HitTestAnnotation(meas, 100, 100, 10); got != -1 {
+		t.Fatalf("expected empty quadrant inside ToolMeasure bounds not to hit, got %d", got)
+	}
+	if got := HitTestAnnotation(meas, 320, 200, 10); got != 0 {
+		t.Fatalf("expected horizontal ToolMeasure line to hit, got %d", got)
+	}
+	if got := HitTestAnnotation(meas, 200, 120, 10); got != 0 {
+		t.Fatalf("expected vertical ToolMeasure line to hit, got %d", got)
+	}
+}
+
 func TestTextPillMetricsAndBoundsConsistency(t *testing.T) {
 	cases := []struct {
 		name     string
