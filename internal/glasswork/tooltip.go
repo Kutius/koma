@@ -20,18 +20,21 @@ const (
 	tooltipOutBarExitGrace = 140 * time.Millisecond
 	// tooltipEntryGapTolerance preserves cold-entry hover intent across brief micro-twitches into a gap.
 	tooltipEntryGapTolerance = 100 * time.Millisecond
-	// tooltipSwitchSlidePx is the directional horizontal shift applied to switching tooltip labels.
-	tooltipSwitchSlidePx float32 = 10
+	// tooltipSwitchSlidePx is the subtle non-fading horizontal micro-nudge when switching tooltip labels.
+	tooltipSwitchSlidePx float32 = 5
 )
 
 var (
 	// SpringTooltipMove smoothly glides the shared tooltip capsule horizontally across side-by-side triggers.
 	SpringTooltipMove = springAnim(190, 0, false, false)
-	// SpringTooltipContent slides incoming/outgoing tooltip text along the pointer sweep direction.
-	SpringTooltipContent = springAnim(180, 0, false, false)
+	// SpringTooltipContent settles the non-fading directional micro-nudge of switching tooltip text.
+	SpringTooltipContent = springAnim(170, 0, false, false)
 )
 
-type tipCenterXKey struct{}
+type (
+	tipCenterXKey    struct{}
+	tipTextOffsetKey struct{}
+)
 
 type tooltipItem struct {
 	key      string
@@ -68,9 +71,8 @@ type tooltipGroupState struct {
 	dismissedKey string
 
 	lastRenderedText string
-	measuredText     string
-	measuredW        float32
-	measuredH        float32
+	measuredCache    map[string][2]float32
+	switchedFrame    bool
 }
 
 type tooltipWindowState struct {
@@ -257,6 +259,7 @@ func updateAndRenderTooltipGroup(c *ui.Context, bar ui.Element, key string, st *
 		return
 	}
 
+	st.switchedFrame = false
 	if hit != nil {
 		st.leaveSince = time.Time{}
 		st.pendingLost = time.Time{}
@@ -281,6 +284,7 @@ func updateAndRenderTooltipGroup(c *ui.Context, bar ui.Element, key string, st *
 				st.activeKey = hit.key
 				st.activeText = hit.text
 				st.switchSeq++
+				st.switchedFrame = true
 			} else {
 				st.activeText = hit.text
 				st.prevCenterX = newCX
@@ -401,9 +405,9 @@ func renderSharedTooltip(c *ui.Context, bar ui.Element, key string, st *tooltipG
 	estW := estimateTooltipWidth(st.activeText) + tipPadX*2
 	tipW := min(estW, maxW)
 	tipH := float32(24)
-	if st.measuredText == st.activeText && st.measuredW > 10 && st.measuredH > 10 {
-		tipW = min(st.measuredW, maxW)
-		tipH = st.measuredH
+	if dims, ok := st.measuredCache[st.activeText]; ok && dims[0] > 10 && dims[1] > 10 {
+		tipW = min(dims[0], maxW)
+		tipH = dims[1]
 	}
 
 	refR := barBounds
@@ -465,7 +469,17 @@ func renderSharedTooltip(c *ui.Context, bar ui.Element, key string, st *tooltipG
 	if st.placedBelow {
 		enterY = -4
 	}
-	slideX := float32(st.dir) * tooltipSwitchSlidePx
+	var textOffX float32
+	if !reduceMotion {
+		if !wasVisible {
+			textOffX = bar.Jump(tipTextOffsetKey{}, 0)
+		} else if st.switchedFrame && st.dir != 0 {
+			bar.Jump(tipTextOffsetKey{}, float32(st.dir)*tooltipSwitchSlidePx)
+			textOffX = bar.AnimateTo(tipTextOffsetKey{}, 0, SpringTooltipContent)
+		} else {
+			textOffX = bar.AnimateTo(tipTextOffsetKey{}, 0, SpringTooltipContent)
+		}
+	}
 	needsWrap := estW > maxW
 
 	ui.Overlay(c, func() {
@@ -486,26 +500,15 @@ func renderSharedTooltip(c *ui.Context, bar ui.Element, key string, st *tooltipG
 				Enter:        &ui.Motion{Y: enterY, Scale: 0.96},
 				Exit:         &ui.Motion{Y: enterY * 0.5, Scale: 0.97},
 			})
-			if st.dir != 0 {
-				tip.ChildExit(ui.Motion{X: -slideX})
-			}
 		}
 
+		// Keep ONE stable, always-opaque text node inside the gliding capsule instead of
+		// key-swapping Enter/Exit clones (which fade through Opacity 0 and stack overlapping
+		// ghost labels on rapid pointer sweeps).
 		tip.Children(func() {
-			lbl := ui.Box(c.Key(st.switchSeq))
-			if !reduceMotion {
-				cAnim := SpringTooltipContent
-				tr := ui.ElementTransition{
-					Colors:       true,
-					Animation:    &cAnim,
-					ExitDuration: 90 * time.Millisecond,
-					ExitEase:     ui.EaseOut,
-					Exit:         &ui.Motion{X: -slideX},
-				}
-				if st.dir != 0 {
-					tr.Enter = &ui.Motion{X: slideX}
-				}
-				lbl.Transition(tr)
+			lbl := ui.Box(c.Key("glasswork-tip-lbl-" + key))
+			if math.Abs(float64(textOffX)) > 0.05 {
+				lbl.Translate(textOffX, 0)
 			}
 			lbl.Children(func() {
 				t := ui.Text(c, st.activeText).FontSize(11.5).FixedLineHeight(15).FontWeight(500).TextColor(fg)
@@ -519,19 +522,23 @@ func renderSharedTooltip(c *ui.Context, bar ui.Element, key string, st *tooltipG
 		// activeText's measured size once activeText has already been rendered for a frame.
 		if st.lastRenderedText == st.activeText {
 			if b := tip.Bounds(); b.W > 10 && b.H > 10 {
-				changed := st.measuredText != st.activeText ||
-					math.Abs(float64(b.W-st.measuredW)) > 1.5 ||
-					math.Abs(float64(b.H-st.measuredH)) > 1.5
-				st.measuredText = st.activeText
-				st.measuredW = b.W
-				st.measuredH = b.H
+				if st.measuredCache == nil {
+					st.measuredCache = make(map[string][2]float32, 16)
+				}
+				prev, ok := st.measuredCache[st.activeText]
+				changed := !ok ||
+					math.Abs(float64(b.W-prev[0])) > 1.5 ||
+					math.Abs(float64(b.H-prev[1])) > 1.5
 				if changed {
+					st.measuredCache[st.activeText] = [2]float32{b.W, b.H}
 					c.Invalidate()
 				}
 			}
 		} else {
 			st.lastRenderedText = st.activeText
-			c.Invalidate()
+			if _, ok := st.measuredCache[st.activeText]; !ok {
+				c.Invalidate()
+			}
 		}
 	})
 }

@@ -417,8 +417,8 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 				},
 			})
 			ttStudioDark.Frame()
-			// Studio fits 860x520 centered at ~(180, 105) at zoom=1.0; click "48.9k/s" at ~(180+513, 105+138)
-			ttStudioDark.ClickAt(693, 243)
+			// Click "48.9k/s" in viewport coordinates using live fitted panX/panY/zoom
+			ttStudioDark.ClickAt(ed.panX+513*ed.zoom, ed.panY+138*ed.zoom)
 			ttStudioDark.Frame()
 			savePreview(t, dumpDir, "v3_05b_studio_live_ocr.png", ttStudioDark.Image())
 			ttStudioDark.Key(0, ui.KeyEscape)

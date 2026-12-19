@@ -2,36 +2,14 @@ package app
 
 import (
 	"math"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/shader"
 
 	"koma/internal/canvas"
 	"koma/internal/cutout"
 	"koma/internal/redact"
 	"koma/internal/winapi"
-)
-
-var (
-	dotGridShader = shader.MustCompile(`package main
-
-var DotColor vec4
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	cell := mod(pos, vec2(24.0, 24.0)) - vec2(12.0, 12.0)
-	d := length(cell)
-	aa := max(0.75/pixelScale(), 0.35)
-	a := 1.0 - smoothstep(0.68-aa, 0.68+aa, d)
-	alpha := a * DotColor.a
-	return vec4(DotColor.rgb*alpha, alpha)
-}
-`)
-	uDotColor         = dotGridShader.Uniform("DotColor")
-	dotGridValuesPool = sync.Pool{
-		New: func() any { return dotGridShader.NewValues() },
-	}
 )
 
 func snapConstrainedEndpoint(kind canvas.Tool, start canvas.PointF, ex, ey float32) (float32, float32) {
@@ -98,6 +76,7 @@ func (e *EditorState) canvasSnapInput(tool canvas.Tool, ix, iy float32, mods ui.
 
 func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 	vp := ui.Box(c).Absolute().Fill().Background(tk.canvasBg)
+	vpHovered := vp.Hovered()
 	mods := c.Modifiers()
 	altLineMode := mods&ui.Alt != 0
 	e.snapImmediate = c.Preferences().ReduceMotion
@@ -208,6 +187,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			return true
 
 		case ui.InputPointerDown:
+			e.captureOpen = false
 			if ev.Button == 1 && e.cutoutDragging {
 				e.cutoutDragging = false
 				return true
@@ -327,78 +307,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			}
 
 		case ui.InputPointerMove:
-			if e.panning {
-				e.panX += ev.X - e.panLastX
-				e.panY += ev.Y - e.panLastY
-				e.panLastX, e.panLastY = ev.X, ev.Y
-				return true
-			}
-			ix, iy := viewToImg(ev.X, ev.Y)
-
-			if e.liveOCR.Active {
-				if e.liveOCR.Dragging {
-					e.liveOCR.PointerMove(clamp32(ix, 0, bw), clamp32(iy, 0, bh))
-					return true
-				}
-				if ix >= 0 && ix <= bw && iy >= 0 && iy <= bh {
-					e.liveOCR.UpdateHover(ix, iy)
-				} else {
-					e.liveOCR.ClearHover()
-				}
-			}
-
-			px, py := int(math.Floor(float64(ix))), int(math.Floor(float64(iy)))
-			if r, g, b, ok := winapi.ColorAt(e.baseImg, px, py); ok {
-				e.hoverValid = true
-				e.hoverViewX, e.hoverViewY = ev.X, ev.Y
-				e.hoverImgX, e.hoverImgY = px, py
-				e.hoverR, e.hoverG, e.hoverB = r, g, b
-				if !e.liveOCR.Active && e.tool == canvas.ToolMeasure && (px != e.lastMeasX || py != e.lastMeasY) {
-					e.liveMeasure = winapi.MeasureEdges(e.baseImg, px, py, e.measureSens)
-					e.lastMeasX, e.lastMeasY = px, py
-				}
-			} else {
-				e.hoverValid = false
-			}
-
-			// Defer expensive CPU blur/pixelate re-bake until pointer-up so dragging stays 60-144fps!
-			if e.updateHandleResize(clamp32(ix, 0, bw), clamp32(iy, 0, bh), ev.Mods&ui.Shift != 0, ev.Mods&ui.Alt != 0, false) {
-				return true
-			}
-			if e.moveSelectedAnn(ix, iy, 3/max(float32(0.15), e.zoom), false) {
-				return true
-			}
-
-			if e.cropDrag {
-				e.updateCropDrag(clamp32(ix, 0, bw), clamp32(iy, 0, bh), bw, bh, ev.Mods&ui.Shift != 0, ev.Mods&ui.Alt != 0)
-				return true
-			}
-
-			if e.cutoutDragging {
-				e.cutoutCurX, e.cutoutCurY = clamp32(ix, 0, bw), clamp32(iy, 0, bh)
-				return true
-			}
-
-			if e.drawing {
-				cx, cy := clamp32(ix, 0, bw), clamp32(iy, 0, bh)
-				e.updateDraftWithSnap(cx, cy, ev.X, ev.Y, ev.Mods&ui.Shift != 0)
-				return true
-			}
-			if e.hoverValid && !e.liveOCR.Active && !e.eyedropperActive && toolSupportsSnapHover(e.tool) {
-				overExisting := e.selectedHandleAt(ix, iy, handleHitTolDip/max(float32(0.15), e.zoom), e.zoom) != canvas.HandleNone ||
-					(toolAllowsDirectAnnotHit(e.tool) && len(e.annotations) > 0 &&
-						canvas.HitTestAnnotation(e.annotations, ix, iy, directHitTolDip(e.tool)/max(float32(0.15), e.zoom)) >= 0)
-				if overExisting {
-					e.clearSnapHoverState()
-					return false
-				}
-				prev := e.snapHoverTarget
-				next := e.updateSnapHover(e.canvasSnapInput(e.tool, ix, iy, ev.Mods, false))
-				if next != prev || e.hasSnapPending() {
-					return true
-				}
-			}
-			return false
+			return e.handleCanvasPointerMove(ev, bw, bh)
 
 		case ui.InputPointerUp:
 			if e.panning {
@@ -455,30 +364,30 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 
 		pt.Clip(r, 0, func() {
 			drawStudioCanvasBackdrop(pt, r, tk.dark)
-			drawSubtleDotGrid(pt, r, tk.dotColor)
 
 			dw, dh := e.docSize()
 			ox, oy := r.X+e.panX, r.Y+e.panY
 			docRect := ui.Rect{X: ox, Y: oy, W: float32(dw) * e.zoom, H: float32(dh) * e.zoom}
 
-			// Multi-layered gallery print elevation shadow (deep ambient + crisp contact)
+			// Gallery archival print elevation shadow (calm, crisp contact + wide soft ambient)
+			const plateRad float32 = 4
 			if tk.dark {
-				pt.Shadow(docRect, 10, 0, 24, 56, 0, ui.RGBA(0, 0, 0, 0.56))
-				pt.Shadow(docRect, 10, 0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.36))
+				pt.Shadow(docRect, plateRad, 0, 20, 48, 0, ui.RGBA(0, 0, 0, 0.52))
+				pt.Shadow(docRect, plateRad, 0, 2, 10, 0, ui.RGBA(0, 0, 0, 0.34))
 			} else {
-				pt.Shadow(docRect, 10, 0, 20, 46, 0, ui.RGBA(15, 23, 42, 0.16))
-				pt.Shadow(docRect, 10, 0, 4, 12, 0, ui.RGBA(15, 23, 42, 0.08))
+				pt.Shadow(docRect, plateRad, 0, 16, 40, 0, ui.RGBA(24, 24, 24, 0.11))
+				pt.Shadow(docRect, plateRad, 0, 2, 8, 0, ui.RGBA(24, 24, 24, 0.06))
 			}
 
 			if e.rasterBmp != nil {
-				pt.Clip(docRect, 9, func() {
+				pt.Clip(docRect, plateRad, func() {
 					pt.Image(e.rasterBmp, docRect, ui.FillBox)
 				})
-				frameStroke := ui.RGBA(15, 23, 42, 0.12)
+				frameStroke := ui.RGBA(24, 24, 24, 0.10)
 				if tk.dark {
-					frameStroke = ui.RGBA(255, 255, 255, 0.12)
+					frameStroke = ui.RGBA(255, 255, 255, 0.10)
 				}
-				pt.Stroke(docRect, frameStroke, 9, 1)
+				pt.Stroke(docRect, frameStroke, plateRad, 1)
 			}
 
 			e.drawAnnotationsAndRedactHints(pt, ox, oy, e.zoom, e.zoom, e.tool, e.liveOCR.Active, e.hoverValid, hoverRemoveIdx, hoverWord, hasHoverWord, hoverWordIsLine)
@@ -544,7 +453,7 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 					}
 				}
 			}
-			if e.eyedropperActive && e.hoverValid && e.baseImg != nil {
+			if e.eyedropperActive && e.hoverValid && vpHovered && e.baseImg != nil {
 				card := computeLoupeCardRect(r.X+e.hoverViewX, r.Y+e.hoverViewY, r.W, r.H)
 				drawPixelLoupeCard(pt, &e.loupe, pixelLoupeDrawSpec{
 					card: card,
@@ -572,6 +481,104 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 	})
 }
 
+func (e *EditorState) handleCanvasPointerMove(ev ui.InputEvent, bw, bh float32) bool {
+	if e.panning {
+		e.panX += ev.X - e.panLastX
+		e.panY += ev.Y - e.panLastY
+		e.panLastX, e.panLastY = ev.X, ev.Y
+		return true
+	}
+	ix, iy := (ev.X-e.panX)/e.zoom, (ev.Y-e.panY)/e.zoom
+
+	hoverChanged := false
+	if e.liveOCR.Active {
+		if e.liveOCR.Dragging {
+			e.liveOCR.PointerMove(clamp32(ix, 0, bw), clamp32(iy, 0, bh))
+			return true
+		}
+		if ix >= 0 && ix <= bw && iy >= 0 && iy <= bh {
+			e.liveOCR.UpdateHover(ix, iy)
+		} else {
+			e.liveOCR.ClearHover()
+		}
+		hoverChanged = true
+	}
+
+	prevHoverValid := e.hoverValid
+	prevViewX, prevViewY := e.hoverViewX, e.hoverViewY
+	prevImgX, prevImgY := e.hoverImgX, e.hoverImgY
+	prevR, prevG, prevB := e.hoverR, e.hoverG, e.hoverB
+	px, py := int(math.Floor(float64(ix))), int(math.Floor(float64(iy)))
+	if r, g, b, ok := winapi.ColorAt(e.baseImg, px, py); ok {
+		e.hoverValid = true
+		e.hoverViewX, e.hoverViewY = ev.X, ev.Y
+		e.hoverImgX, e.hoverImgY = px, py
+		e.hoverR, e.hoverG, e.hoverB = r, g, b
+		if !e.liveOCR.Active && e.tool == canvas.ToolMeasure && (px != e.lastMeasX || py != e.lastMeasY) {
+			e.liveMeasure = winapi.MeasureEdges(e.baseImg, px, py, e.measureSens)
+			e.lastMeasX, e.lastMeasY = px, py
+			hoverChanged = true
+		}
+	} else {
+		e.hoverValid = false
+	}
+
+	if e.hoverValid != prevHoverValid {
+		hoverChanged = true
+	} else if e.hoverValid {
+		if e.eyedropperActive && (e.hoverViewX != prevViewX || e.hoverViewY != prevViewY || e.hoverImgX != prevImgX || e.hoverImgY != prevImgY) {
+			hoverChanged = true
+		} else if e.hoverR != prevR || e.hoverG != prevG || e.hoverB != prevB {
+			hoverChanged = true
+		} else if (e.hoverImgX != prevImgX || e.hoverImgY != prevImgY) &&
+			(len(e.annotations) > 0 || (e.tool == canvas.ToolCrop && e.hasCrop) || e.tool == canvas.ToolPixelate) {
+			hoverChanged = true
+		}
+	}
+
+	// Defer expensive CPU blur/pixelate re-bake until pointer-up so dragging stays 60-144fps!
+	if e.updateHandleResize(clamp32(ix, 0, bw), clamp32(iy, 0, bh), ev.Mods&ui.Shift != 0, ev.Mods&ui.Alt != 0, false) {
+		return true
+	}
+	if e.moveSelectedAnn(ix, iy, 3/max(float32(0.15), e.zoom), false) {
+		return true
+	}
+
+	if e.cropDrag {
+		e.updateCropDrag(clamp32(ix, 0, bw), clamp32(iy, 0, bh), bw, bh, ev.Mods&ui.Shift != 0, ev.Mods&ui.Alt != 0)
+		return true
+	}
+
+	if e.cutoutDragging {
+		e.cutoutCurX, e.cutoutCurY = clamp32(ix, 0, bw), clamp32(iy, 0, bh)
+		return true
+	}
+
+	if e.drawing {
+		cx, cy := clamp32(ix, 0, bw), clamp32(iy, 0, bh)
+		e.updateDraftWithSnap(cx, cy, ev.X, ev.Y, ev.Mods&ui.Shift != 0)
+		return true
+	}
+	if e.hoverValid && !e.liveOCR.Active && !e.eyedropperActive && toolSupportsSnapHover(e.tool) {
+		overExisting := e.selectedHandleAt(ix, iy, handleHitTolDip/max(float32(0.15), e.zoom), e.zoom) != canvas.HandleNone ||
+			(toolAllowsDirectAnnotHit(e.tool) && len(e.annotations) > 0 &&
+				canvas.HitTestAnnotation(e.annotations, ix, iy, directHitTolDip(e.tool)/max(float32(0.15), e.zoom)) >= 0)
+		if overExisting {
+			if e.snapHoverTarget.Valid || e.hasSnapPending() {
+				hoverChanged = true
+			}
+			e.clearSnapHoverState()
+			return hoverChanged
+		}
+		prev := e.snapHoverTarget
+		next := e.updateSnapHover(e.canvasSnapInput(e.tool, ix, iy, ev.Mods, false))
+		if next != prev || e.hasSnapPending() {
+			return true
+		}
+	}
+	return hoverChanged
+}
+
 func (e *EditorState) renderStudioInlineTextEditor(c *ui.Context, tk appleTokens) {
 	if e.baseImg == nil {
 		return
@@ -584,8 +591,8 @@ func (e *EditorState) renderStudioInlineTextEditor(c *ui.Context, tk appleTokens
 	boxW := clamp32(fs*10.5, 210, 420)
 	const gripW float32 = 16
 	minH := max(float32(34), fs*1.55)
-	left := clamp32(dipX-gripW-6, 16, max(16, viewW-boxW-gripW-28))
-	top := clamp32(dipY-6, 62, max(62, viewH-minH-128))
+	left := clamp32(dipX-gripW-6, 16, max(16, viewW-boxW-gripW-24))
+	top := clamp32(dipY-6, 56, max(56, viewH-minH-120))
 	invZ := 1 / max(float32(0.15), e.zoom)
 
 	e.renderInlineTextEditorWidget(c, inlineTextEditorConfig{
@@ -604,24 +611,6 @@ func (e *EditorState) renderStudioInlineTextEditor(c *ui.Context, tk appleTokens
 			}
 		},
 	})
-}
-
-func drawSubtleDotGrid(pt *ui.Painter, r ui.Rect, col ui.Color) {
-	// On GPU, render the entire dot grid in a single shader draw op instead of
-	// emitting 1,200-4,600 separate Fill ops into Scene/Differ every frame.
-	if pt.Accelerated() {
-		vals := dotGridValuesPool.Get().(*shader.Values)
-		defer dotGridValuesPool.Put(vals)
-		vals.Color(uDotColor, col)
-		dotGridShader.Draw(pt, r, shader.Options{Values: vals})
-		return
-	}
-	const step float32 = 24
-	for y := r.Y + 12; y < r.Y+r.H; y += step {
-		for x := r.X + 12; x < r.X+r.W; x += step {
-			pt.Fill(ui.Rect{X: x, Y: y, W: 1.35, H: 1.35}, col, 0.7)
-		}
-	}
 }
 
 func (e *EditorState) hitCropHandle(ix, iy, tol float32) dragMode {

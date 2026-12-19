@@ -79,7 +79,10 @@ type EditorState struct {
 	lastMeasX   int
 	lastMeasY   int
 
-	historyOpen bool
+	historyOpen      bool
+	captureOpen      bool
+	captureBtnHandle ui.Handle
+	zoomReveal       intentRevealState
 	settingsSheetState
 	toastMsg       string
 	toastUntil     time.Time
@@ -114,6 +117,7 @@ func (e *EditorState) selectTool(t canvas.Tool) {
 	e.resetResizeState()
 	e.cutoutDragging = false
 	e.invalidateSnapHover()
+	e.captureOpen = false
 	e.tool = t
 	if t != canvas.ToolSelect {
 		e.setSelectedAnnotation(-1)
@@ -277,6 +281,7 @@ func (e *EditorState) loadOwnedImage(img *image.RGBA, pngBytes []byte, title str
 // ClearDocument releases active document buffers when returning to Home stage.
 func (e *EditorState) ClearDocument() {
 	e.cancelTextEdit()
+	e.captureOpen = false
 	e.resetDocumentState(true)
 	e.baseImg = nil
 	e.basePNG = nil
@@ -560,7 +565,9 @@ func (e *EditorState) fitToViewport(viewW, viewH float32) {
 	if dw <= 0 || dh <= 0 || viewW <= 80 || viewH <= 140 {
 		return
 	}
-	const padX, padTop, padBottom = float32(64), float32(76), float32(126)
+	// Symmetric archival matting on left & right (no left rail!), slim 48px borderless top header,
+	// and unified bottom command console + single contextual ribbon.
+	const padX, padTop, padBottom = float32(48), float32(56), float32(120)
 	availW := max(float32(120), viewW-padX*2)
 	availH := max(float32(120), viewH-padTop-padBottom)
 
@@ -632,25 +639,25 @@ func (e *EditorState) tokens() appleTokens {
 		ctaBg:  inks.CTABg,
 	}
 	if dark {
-		tk.canvasBg = ui.Hex("#09090B")
-		tk.dotColor = ui.RGBA(255, 255, 255, 0.055)
-		tk.textPrimary = ui.Hex("#F4F3EF")
-		tk.textSecondary = ui.Hex("#9E9D98")
-		tk.textTertiary = ui.Hex("#6F6E6A")
-		tk.hoverFill = ui.RGBA(255, 255, 255, 0.095)
-		tk.hairline = ui.RGBA(255, 255, 255, 0.085)
+		tk.canvasBg = ui.Hex("#0B0B0D")
+		tk.dotColor = ui.RGBA(255, 255, 255, 0.045)
+		tk.textPrimary = ui.Hex("#F2F2F0")
+		tk.textSecondary = ui.Hex("#8E8E93")
+		tk.textTertiary = ui.Hex("#636366")
+		tk.hoverFill = ui.RGBA(255, 255, 255, 0.085)
+		tk.hairline = ui.RGBA(255, 255, 255, 0.08)
 		tk.groupBg = ui.RGBA(255, 255, 255, 0.048)
 		tk.groupBorder = ui.RGBA(255, 255, 255, 0.08)
 		tk.scrim = ui.RGBA(0, 0, 0, 0.42)
 		return tk
 	}
-	tk.canvasBg = ui.Hex("#F4F3EE")
-	tk.dotColor = ui.RGBA(20, 19, 16, 0.065)
-	tk.textPrimary = ui.Hex("#141413")
-	tk.textSecondary = ui.Hex("#64635E")
-	tk.textTertiary = ui.Hex("#8C8A83")
-	tk.hoverFill = ui.RGBA(20, 19, 16, 0.055)
-	tk.hairline = ui.RGBA(20, 19, 16, 0.09)
+	tk.canvasBg = ui.Hex("#F5F5F3")
+	tk.dotColor = ui.RGBA(24, 24, 24, 0.05)
+	tk.textPrimary = ui.Hex("#181818")
+	tk.textSecondary = ui.Hex("#6A6A6A")
+	tk.textTertiary = ui.Hex("#949490")
+	tk.hoverFill = ui.RGBA(24, 24, 24, 0.055)
+	tk.hairline = ui.RGBA(24, 24, 24, 0.08)
 	tk.groupBg = ui.RGBA(255, 255, 255, 0.50)
 	tk.groupBorder = ui.RGBA(255, 255, 255, 0.72)
 	tk.scrim = ui.RGBA(18, 20, 26, 0.10)
@@ -685,7 +692,7 @@ func (e *EditorState) View(c *ui.Context) {
 	}
 
 	root.Children(func() {
-		// Layer 1: Edge-to-edge Workspace (Wallpaper Home Stage OR Full-Bleed Canvas)
+		// Layer 1: Edge-to-edge Workspace (Wallpaper Home Stage OR Full-Bleed Archival Light-Table)
 		if e.baseImg == nil {
 			e.renderAppleHomeStage(c, tk)
 		} else {
@@ -696,28 +703,35 @@ func (e *EditorState) View(c *ui.Context) {
 			if e.textEditing {
 				e.renderStudioInlineTextEditor(c, tk)
 			}
+			if !e.liveOCR.Active && !e.textEditing && !e.drawing && !e.movingAnn && !e.isResizingAnn() && e.selectedAnn() != nil {
+				e.renderStudioSelectionQuickPill(c, tk)
+			}
 		}
 
-		// Layer 2: Top drag strip (sits BELOW the top glass capsules so capsule buttons
-		// take all clicks first while empty middle top space drags the window cleanly!)
+		// Layer 2: Top drag strip (sits BELOW top interactive controls so buttons
+		// take all clicks first while empty top space drags the window natively!)
 		tb := c.TitleBar()
-		dragH := max(float32(46), tb.Height)
+		dragH := max(float32(48), tb.Height)
 		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(dragH).DragWindow()
 
-		// Layer 3: Floating Glasswork Top Header Capsules
+		// Layer 3: Borderless Architectural Top Header (navigation & optical telemetry only)
 		e.renderFloatingTopChrome(c, tk)
 
-		// Layer 4: Floating Glasswork History Drawer (left)
-		if e.historyOpen {
-			e.renderFloatingHistoryDrawer(c, tk)
-		}
-
-		// Layer 5: Floating Glasswork Bottom Tool Dock + Corner Pills
+		// Layer 4: Unified Bottom Command Console (single gravity center for tools + properties + undo + export)
+		//          + Quiet Unboxed Bottom-Right Utility Strip
 		if e.baseImg != nil {
-			e.renderFloatingBottomDock(c, tk)
+			e.renderStudioCommandConsole(c, tk)
 			e.renderFloatingCornerPills(c, tk)
 		} else {
 			e.renderHomeCornerControls(c, tk)
+		}
+
+		// Layer 5: Floating Popovers & Contact Sheet Drawer
+		if e.historyOpen {
+			e.renderFloatingHistoryDrawer(c, tk)
+		}
+		if e.captureOpen && e.baseImg != nil {
+			e.renderCaptureIntentPopover(c, tk)
 		}
 	})
 
@@ -796,6 +810,10 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		}
 		if e.settingsOpen {
 			e.CloseSettings()
+			return
+		}
+		if e.captureOpen {
+			e.captureOpen = false
 			return
 		}
 		if e.historyOpen {

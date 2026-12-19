@@ -587,6 +587,63 @@ func TestStudioEyedropperLoupeAndColorFormatAndRelease(t *testing.T) {
 	}
 }
 
+func TestStudioPointerMoveRequestsFramesForEyedropperAndLiveColor(t *testing.T) {
+	a := New()
+	img := makeTwoToneTestImage(800, 500)
+	a.editor.LoadImage(img, "move-redraw-test")
+	a.editor.selectTool(canvas.ToolSelect)
+
+	tt := newFastUITester(a.editor.View, 1000, 700)
+	tt.Frame()
+
+	bw, bh := float32(img.Bounds().Dx()), float32(img.Bounds().Dy())
+	toView := func(ix, iy float32) ui.InputEvent {
+		return ui.InputEvent{
+			Kind: ui.InputPointerMove,
+			X:    a.editor.panX + ix*a.editor.zoom,
+			Y:    a.editor.panY + iy*a.editor.zoom,
+		}
+	}
+
+	// 1. Eyedropper active: moving across uniform color pixels, across a color boundary,
+	// and off the image onto the matte margin must all return true so MyGo requests a frame.
+	a.editor.eyedropperActive = true
+	if !a.editor.handleCanvasPointerMove(toView(100, 200), bw, bh) {
+		t.Fatalf("expected initial eyedropper enter-image move to request frame")
+	}
+	if !a.editor.handleCanvasPointerMove(toView(120, 200), bw, bh) {
+		t.Fatalf("expected eyedropper move within uniform color region to request frame")
+	}
+	if !a.editor.handleCanvasPointerMove(toView(520, 250), bw, bh) {
+		t.Fatalf("expected eyedropper move across color boundary to request frame")
+	}
+	if a.editor.hoverR != 220 || a.editor.hoverG != 112 || a.editor.hoverB != 44 {
+		t.Fatalf("expected sampled right-half color (220,112,44), got (%d,%d,%d)", a.editor.hoverR, a.editor.hoverG, a.editor.hoverB)
+	}
+	if !a.editor.handleCanvasPointerMove(toView(-20, -20), bw, bh) {
+		t.Fatalf("expected leaving image onto matte margin to request frame")
+	}
+	if a.editor.handleCanvasPointerMove(toView(-30, -20), bw, bh) {
+		t.Fatalf("expected idle move strictly outside image margin not to request redundant frame")
+	}
+
+	// 2. Eyedropper inactive: crossing into the image or across color boundaries must still
+	// return true so the top-center live color chip never freezes after animations settle.
+	a.editor.eyedropperActive = false
+	if !a.editor.handleCanvasPointerMove(toView(100, 250), bw, bh) {
+		t.Fatalf("expected entering image to request frame for live color chip")
+	}
+	if !a.editor.handleCanvasPointerMove(toView(520, 250), bw, bh) {
+		t.Fatalf("expected color change on image to request frame for live color chip")
+	}
+
+	// 3. Measure tool: moving across pixels must request frames for live distance guides.
+	a.editor.selectTool(canvas.ToolMeasure)
+	if !a.editor.handleCanvasPointerMove(toView(530, 210), bw, bh) {
+		t.Fatalf("expected ToolMeasure move to request frame")
+	}
+}
+
 func TestPinColorHUDShowsSwatchAndClearsOnPlainFlash(t *testing.T) {
 	a := New()
 	var copied string

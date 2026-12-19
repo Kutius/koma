@@ -235,3 +235,44 @@ func TestTooltipPillHeightIsCompact(t *testing.T) {
 		t.Fatalf("single-line tooltip text height out of compact range [11, 28]: got %.1f (rect=%+v)", tip.H, tip)
 	}
 }
+
+func TestTooltipGroupSwitchHasNoGhostOverlap(t *testing.T) {
+	tt := ui.NewTesterWith(buildTestTooltipBarView(nil), 420, 200, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: false, ReduceTransparency: true},
+	})
+	rA, _ := tt.Find("A")
+	rB, _ := tt.Find("B")
+	rC, _ := tt.Find("C")
+
+	tt.Move(rA.X+rA.W/2, rA.Y+rA.H/2)
+	tt.Advance(600 * time.Millisecond)
+	if _, ok := tt.Find("工具甲"); !ok {
+		t.Fatalf("expected 工具甲 tooltip visible")
+	}
+
+	// Switch A -> B: mid-transition (16ms), ONLY the new label 工具乙 may be mounted
+	// (no exiting ghost copy of 工具甲 flickering/overlapping inside the same pill).
+	tt.Move(rB.X+rB.W/2, rB.Y+rB.H/2)
+	tt.Advance(16 * time.Millisecond)
+	if _, ok := tt.Find("工具乙"); !ok {
+		t.Fatalf("expected 工具乙 visible immediately after switch")
+	}
+	if _, ghost := tt.Find("工具甲"); ghost {
+		t.Fatalf("expected no exiting ghost label 工具甲 overlapping 工具乙 during switch")
+	}
+
+	// Rapidly sweep B -> C -> A: still only one active label at a time.
+	tt.Move(rC.X+rC.W/2, rC.Y+rC.H/2)
+	tt.Advance(16 * time.Millisecond)
+	tt.Move(rA.X+rA.W/2, rA.Y+rA.H/2)
+	tt.Advance(16 * time.Millisecond)
+	if _, ok := tt.Find("工具甲"); !ok {
+		t.Fatalf("expected 工具甲 active after rapid sweep back to A")
+	}
+	if _, ghost := tt.Find("工具乙"); ghost {
+		t.Fatalf("expected no stale ghost label 工具乙 after rapid sweep")
+	}
+	if _, ghost := tt.Find("工具丙（已禁用）"); ghost {
+		t.Fatalf("expected no stale ghost label 工具丙 after rapid sweep")
+	}
+}
