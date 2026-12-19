@@ -11,7 +11,7 @@ import (
 	"koma/internal/icons"
 )
 
-const defaultAppVersion = "0.11.3"
+const defaultAppVersion = "0.11.4"
 
 // setupUpdater registers MyGo's native (zero-WebView) updater plugin and keeps
 // Koma's tray menu and Studio settings synchronized with background checks.
