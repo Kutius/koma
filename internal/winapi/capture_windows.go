@@ -68,13 +68,11 @@ const (
 	dwmwcpRound                 = 2
 	dwmwcpRoundSmall            = 3
 
-	gwlStyle       = -16
-	gwlExStyle     = -20
-	wsCaption      = 0x00C00000
-	wsThickFrame   = 0x00040000
-	wsPopup        = 0x80000000
-	wsExToolWindow = 0x00000080
-	wsExNoActivate = 0x08000000
+	gwlStyle     = -16
+	gwlExStyle   = -20
+	wsCaption    = 0x00C00000
+	wsThickFrame = 0x00040000
+	wsPopup      = 0x80000000
 )
 
 type winRect struct{ Left, Top, Right, Bottom int32 }

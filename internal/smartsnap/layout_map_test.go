@@ -157,3 +157,38 @@ func TestLayoutMapReleasesSourceImageForGC(t *testing.T) {
 	}
 	t.Fatalf("LayoutMap retained a strong reference to source *image.RGBA")
 }
+
+func TestLayoutMapAndDetectHighDPINoPanic(t *testing.T) {
+	// Repro for #19 (macOS Retina scale=2.0 panic when selecting ToolRect):
+	// contrasting header/top-edge pixels at y=0..3 caused gy-vOff < 0 in detectSurfaceCardsInPanel.
+	img := makeDarkChatFixture()
+	// Paint a bright high-contrast strip right at the top edge (y=0..5) and bottom/left/right edges.
+	b := img.Bounds()
+	for y := 0; y < 6; y++ {
+		for x := 0; x < b.Dx(); x++ {
+			off := y*img.Stride + x*4
+			img.Pix[off] = 240
+			img.Pix[off+1] = 240
+			img.Pix[off+2] = 245
+			img.Pix[off+3] = 255
+		}
+	}
+	regions := []image.Rectangle{
+		b,
+		image.Rect(0, 0, 240, 160),
+		image.Rect(40, 20, 440, 320),
+	}
+	for _, scale := range []float32{1.0, 1.25, 1.5, 2.0, 3.0, 4.0} {
+		for _, reg := range regions {
+			lm := BuildLayoutMap(img, reg, scale, nil)
+			if lm == nil {
+				t.Fatalf("scale=%.2f reg=%v: nil LayoutMap", scale, reg)
+			}
+			cx, cy := (reg.Min.X+reg.Max.X)/2, (reg.Min.Y+reg.Max.Y)/2
+			_ = lm.Query(cx, cy, false)
+			_ = lm.Query(reg.Min.X+1, reg.Min.Y+1, true)
+			_ = Detect(img, cx, cy, DetectOptions{Region: reg, LayoutOnly: true, LayoutMap: lm, Scale: scale})
+			_ = Detect(img, cx, cy, DetectOptions{Region: reg, LayoutOnly: false, Scale: scale})
+		}
+	}
+}

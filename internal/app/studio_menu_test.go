@@ -171,6 +171,81 @@ func TestStudioToolToggleAndCleanContextualRibbon(t *testing.T) {
 	}
 }
 
+func TestStudioBlankClickDeselectAndToggleCollapseWithSelection(t *testing.T) {
+	a := New()
+	ed := NewEditorState(a)
+	ed.LoadImage(makeTwoToneTestImage(800, 500), "issue16-deselect-toggle")
+
+	tt := newFastUITester(ed.View, 1220, 780)
+	tt.Frame()
+
+	toView := func(ix, iy float32) (float32, float32) {
+		return ed.panX + ix*ed.zoom, ed.panY + iy*ed.zoom
+	}
+
+	// 1. Activate Rect tool and draw a rectangle -> newly drawn rect is auto-selected.
+	if err := tt.Click("矩形"); err != nil {
+		t.Fatalf("click 矩形 failed: %v", err)
+	}
+	x0, y0 := toView(100, 100)
+	x1, y1 := toView(260, 200)
+	dragPoints(tt, x0, y0, x1, y1)
+	if len(ed.annotations) != 1 || ed.selectedIdx != 0 {
+		t.Fatalf("expected 1 auto-selected rect, got len=%d sel=%d", len(ed.annotations), ed.selectedIdx)
+	}
+	if _, ok := tt.Find("克隆"); !ok {
+		t.Fatalf("expected selection quick pill visible for selected rect")
+	}
+
+	// 2. Clicking blank space while still in ToolRect must clear selection immediately (no quick-pill flicker).
+	bx, by := toView(620, 380)
+	tt.ClickAt(bx, by)
+	if ed.selectedIdx != -1 {
+		t.Fatalf("expected clicking blank space in ToolRect to clear selection, got sel=%d", ed.selectedIdx)
+	}
+	if _, ok := tt.Find("克隆"); ok {
+		t.Fatalf("expected selection quick pill hidden after blank-space deselect")
+	}
+	if ed.ActiveTool() != canvas.ToolRect {
+		t.Fatalf("blank-space deselect should stay in ToolRect, got %v", ed.ActiveTool())
+	}
+
+	// 3. Re-select the rect, then click 矩形 again to collapse the secondary ribbon in one click.
+	rx, ry := toView(180, 100)
+	tt.ClickAt(rx, ry)
+	if ed.selectedIdx != 0 {
+		t.Fatalf("expected clicking rect border to re-select it, got sel=%d", ed.selectedIdx)
+	}
+	if err := tt.Click("矩形"); err != nil {
+		t.Fatalf("second click 矩形 failed: %v", err)
+	}
+	if ed.ActiveTool() != canvas.ToolSelect {
+		t.Fatalf("expected toggling off 矩形 to return to ToolSelect, got %v", ed.ActiveTool())
+	}
+	if ed.selectedIdx != -1 {
+		t.Fatalf("expected toggling off 矩形 to clear selectedIdx so secondary ribbon collapses, got sel=%d", ed.selectedIdx)
+	}
+	if ed.hasContextualControls() {
+		t.Fatalf("expected secondary contextual ribbon collapsed immediately after toggling off 矩形")
+	}
+	if _, ok := tt.Find("填充"); ok {
+		t.Fatalf("expected 填充 hidden after collapsing 矩形 ribbon")
+	}
+
+	// 4. Overlay toggleTool must also clear selection and collapse sub-bar when toggling off active tool.
+	ov := NewTestOverlayView(a, makeTwoToneTestImage(800, 500), canvas.ToolRect)
+	ov.pane.magneticSnap = false
+	ov.pane.annotations = []canvas.Annotation{
+		{ID: 1, Kind: canvas.ToolRect, Start: canvas.PointF{X: 120, Y: 120}, End: canvas.PointF{X: 280, Y: 220}, Color: ui.Hex("#FF3B30"), StrokeWidth: 3},
+	}
+	ov.pane.setSelectedAnnotation(0)
+	ov.pane.toggleTool(canvas.ToolRect)
+	if ov.pane.activeTool != canvas.ToolSelect || ov.pane.selectedIdx != -1 || ov.pane.hasOverlaySubBar() {
+		t.Fatalf("expected overlay toggleTool off to collapse sub-bar and clear selection, got tool=%v sel=%d sub=%v",
+			ov.pane.activeTool, ov.pane.selectedIdx, ov.pane.hasOverlaySubBar())
+	}
+}
+
 func TestStudioViewportZoomClampCenterAndPan(t *testing.T) {
 	a := New()
 	ed := NewEditorState(a)

@@ -1075,9 +1075,10 @@ func (p *overlayPane) toggleTool(t canvas.Tool) {
 	p.invalidateSnapHover()
 	if p.activeTool == t || (t == canvas.ToolArrow && p.activeTool == canvas.ToolLine) {
 		p.activeTool = canvas.ToolSelect
+		p.setSelectedAnnotation(-1)
 	} else {
 		p.activeTool = t
-		p.selectedIdx = -1
+		p.setSelectedAnnotation(-1)
 	}
 }
 

@@ -37,3 +37,20 @@ type WindowInfo struct {
 	CornerRadius int  // logical DIP corner radius detected via DWM (0, 4, or 8)
 	Maximized    bool // true when the window is maximized (square corners)
 }
+
+const (
+	wsExTransparent = 0x00000020
+	wsExToolWindow  = 0x00000080
+	wsExNoActivate  = 0x08000000
+)
+
+// shouldSkipWindowExStyle reports whether a Win32 top-level window's GWL_EXSTYLE
+// identifies a non-interactive overlay (click-through transparent layer such as a
+// desktop pet / lyrics HUD, or a non-activating tool ghost) that must not steal
+// smart window snapping from real windows underneath.
+func shouldSkipWindowExStyle(exStyle uintptr) bool {
+	if (exStyle & wsExTransparent) != 0 {
+		return true
+	}
+	return (exStyle&wsExToolWindow) != 0 && (exStyle&wsExNoActivate) != 0
+}

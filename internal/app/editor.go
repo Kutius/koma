@@ -131,11 +131,20 @@ func (e *EditorState) selectTool(t canvas.Tool) {
 }
 
 // toggleTool mirrors the capture overlay's tool toggle semantics: clicking or pressing
-// the already-active drawing tool returns cleanly to ToolSelect and collapses the
-// contextual property ribbon so the user can inspect or drag-pan unobstructed.
+// the already-active drawing tool returns cleanly to ToolSelect, clears selection, and
+// collapses the contextual property ribbon so the user can inspect or drag-pan unobstructed.
 func (e *EditorState) toggleTool(t canvas.Tool) {
-	if t != canvas.ToolSelect && !e.liveOCR.Active && (e.tool == t || (t == canvas.ToolArrow && e.tool == canvas.ToolLine)) {
+	if t == canvas.ToolSelect {
+		wasSelect := e.tool == canvas.ToolSelect && !e.liveOCR.Active
 		e.selectTool(canvas.ToolSelect)
+		if wasSelect {
+			e.setSelectedAnnotation(-1)
+		}
+		return
+	}
+	if !e.liveOCR.Active && (e.tool == t || (t == canvas.ToolArrow && e.tool == canvas.ToolLine)) {
+		e.selectTool(canvas.ToolSelect)
+		e.setSelectedAnnotation(-1)
 		return
 	}
 	e.selectTool(t)

@@ -407,12 +407,13 @@ func detectSurfaceCardsInPanel(p *layoutPImg, panel image.Rectangle, scale float
 	dh := (h + step - 1) / step
 	grid := make([]uint8, dw*dh)
 
-	marginX := max(3, roundPx(3, scale))
-	marginBot := max(3, roundPx(3, scale))
 	hOff := max(2, roundPx(2, scale))
 	vOff := max(1, roundPx(1, scale))
+	marginX := max(hOff, max(3, roundPx(3, scale)))
+	marginTop := max(vOff, 1)
+	marginBot := max(vOff, max(3, roundPx(3, scale)))
 
-	for y := 1; y < h-marginBot; y++ {
+	for y := marginTop; y < h-marginBot; y++ {
 		gy := panel.Min.Y + y
 		rowCell := (y / step) * dw
 		for x := marginX; x < w-marginX; x++ {

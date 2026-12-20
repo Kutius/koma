@@ -58,10 +58,10 @@ func initEnumWindowsCB() {
 				return 1
 			}
 
-			// Skip pure tool/overlay ghost windows without title unless large.
+			// Skip click-through overlays (desktop pets, lyrics, HUDs) and non-activating tool ghosts.
 			exIdx := int32(gwlExStyle)
 			exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, uintptr(exIdx))
-			if (exStyle&wsExToolWindow) != 0 && (exStyle&wsExNoActivate) != 0 {
+			if shouldSkipWindowExStyle(exStyle) {
 				return 1
 			}
 

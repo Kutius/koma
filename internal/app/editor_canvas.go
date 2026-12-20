@@ -333,8 +333,9 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 				return true
 
 			default:
+				outsideImg := ix < 0 || ix > bw || iy < 0 || iy > bh
 				cx, cy := clamp32(ix, 0, bw), clamp32(iy, 0, bh)
-				e.beginDraftWithSnap(e.tool, cx, cy, ev.X, ev.Y, ev.Mods, false, e.canvasSnapInput(e.tool, cx, cy, ev.Mods, false))
+				e.beginDraftWithSnap(e.tool, cx, cy, ev.X, ev.Y, ev.Mods, true, e.canvasSnapInput(e.tool, cx, cy, ev.Mods, outsideImg))
 				return true
 			}
 

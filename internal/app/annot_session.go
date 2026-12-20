@@ -730,7 +730,7 @@ func (s *annotSession) placeMeasureAt(img *image.RGBA, px, py int, offset image.
 func (s *annotSession) beginDraft(tool canvas.Tool, x, y float32, clearSelection bool) {
 	s.drawing = true
 	if clearSelection {
-		s.selectedIdx = -1
+		s.setSelectedAnnotation(-1)
 	}
 	s.nextAnnID++
 	pt := canvas.PointF{X: x, Y: y}

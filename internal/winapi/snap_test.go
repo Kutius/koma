@@ -96,6 +96,27 @@ func TestBuildSnapStackSlicesMatchesMerged(t *testing.T) {
 	}
 }
 
+func TestShouldSkipWindowExStyle(t *testing.T) {
+	cases := []struct {
+		name    string
+		exStyle uintptr
+		skip    bool
+	}{
+		{"normal_window", 0x00040100, false},
+		{"topmost_layered_normal", 0x00080008, false},
+		{"tool_window_only", wsExToolWindow, false},
+		{"noactivate_only", wsExNoActivate, false},
+		{"tool_and_noactivate_ghost", wsExToolWindow | wsExNoActivate, true},
+		{"desktop_pet_clickthrough_issue18", 0x080C0038, true},
+		{"transparent_only", wsExTransparent, true},
+	}
+	for _, tc := range cases {
+		if got := shouldSkipWindowExStyle(tc.exStyle); got != tc.skip {
+			t.Fatalf("%s (0x%08x): got skip=%v, want %v", tc.name, tc.exStyle, got, tc.skip)
+		}
+	}
+}
+
 func BenchmarkSanitizeSnapTitleFastPath(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
