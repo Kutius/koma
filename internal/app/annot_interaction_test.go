@@ -221,10 +221,10 @@ func TestOverlayInlineTextSelectionMoveAndNudge(t *testing.T) {
 	tt.Type("Hello Koma")
 
 	// 1b. Dragging the inline text editor's left grip moves the text position while still typing!
-	// Inline wrap left is dipX - gripW(16) - 6 = 298, top is dipY - 6 = 214.
-	tt.Press(306, 228)
-	tt.Move(356, 258)
-	tt.Release(356, 258)
+	// Inline wrap left is dipX - inlineTextOriginOffX(36) = 284, top is dipY - inlineTextOriginOffY(7) = 213.
+	tt.Press(299, 228)
+	tt.Move(349, 258)
+	tt.Release(349, 258)
 	if !ov.TextEditing() {
 		t.Fatalf("dragging inline text grip should keep inline text editor open")
 	}
@@ -872,5 +872,126 @@ func TestStudioRectMoveAndReeditPreviousAnnotations(t *testing.T) {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("expected %q in Studio ToolSelect sub-bar for selected rect", label)
 		}
+	}
+}
+
+func TestInlineTextOriginExactAlignmentOnEditAndCommit(t *testing.T) {
+	// 1. Capture Overlay: TextArea content origin must equal the clicked canvas point (dipX, dipY)
+	//    with zero jump across typing, toggling 底色, and committing with Enter.
+	a := New()
+	ov := NewTestOverlayView(a, makeTwoToneTestImage(860, 520), canvas.ToolText)
+	var taRect ui.Rect
+	tt := newFastUITester(func(c *ui.Context) {
+		ov.View(c)
+		if ov.pane.textEditing {
+			taRect = ov.pane.textEditHandle.Bounds(c)
+		}
+	}, 860, 520)
+	tt.Frame()
+
+	const clickX, clickY float32 = 300, 210
+	tt.ClickAt(clickX, clickY)
+	tt.Frame() // commit TextArea layout bounds
+	if !ov.TextEditing() {
+		t.Fatalf("expected overlay inline text editor open")
+	}
+	originX := taRect.X + inlineTextTAPadH
+	originY := taRect.Y + inlineTextTAPadV
+	if math.Abs(float64(originX-clickX)) > 0.5 || math.Abs(float64(originY-clickY)) > 0.5 {
+		t.Fatalf("overlay inline text content origin=(%.2f,%.2f), want (%.2f,%.2f) (taRect=%+v)",
+			originX, originY, clickX, clickY, taRect)
+	}
+
+	// Typing mixed ASCII + CJK and toggling 底色 while editing must not shift text origin.
+	tt.Type("Hello 中文 123")
+	tt.Frame()
+	if math.Abs(float64((taRect.X+inlineTextTAPadH)-clickX)) > 0.5 || math.Abs(float64((taRect.Y+inlineTextTAPadV)-clickY)) > 0.5 {
+		t.Fatalf("overlay inline origin shifted after typing: got (%.2f,%.2f), want (%.2f,%.2f)",
+			taRect.X+inlineTextTAPadH, taRect.Y+inlineTextTAPadV, clickX, clickY)
+	}
+	if err := tt.Click("底色"); err != nil {
+		t.Fatalf("overlay click 底色 while typing failed: %v", err)
+	}
+	tt.Frame()
+	if math.Abs(float64((taRect.X+inlineTextTAPadH)-clickX)) > 0.5 || math.Abs(float64((taRect.Y+inlineTextTAPadV)-clickY)) > 0.5 {
+		t.Fatalf("overlay inline origin shifted after toggling 底色: got (%.2f,%.2f), want (%.2f,%.2f)",
+			taRect.X+inlineTextTAPadH, taRect.Y+inlineTextTAPadV, clickX, clickY)
+	}
+
+	// Committing must preserve exact origin (zero jump from editor to canvas).
+	initCount := len(ov.Annotations())
+	tt.Key(0, ui.KeyEnter)
+	anns := ov.Annotations()
+	if len(anns) != initCount+1 {
+		t.Fatalf("expected %d overlay annotations after commit, got %d", initCount+1, len(anns))
+	}
+	last := anns[len(anns)-1]
+	if math.Abs(float64(last.Start.X-clickX)) > 0.5 || math.Abs(float64(last.Start.Y-clickY)) > 0.5 {
+		t.Fatalf("overlay committed Start=(%.2f,%.2f), want (%.2f,%.2f)", last.Start.X, last.Start.Y, clickX, clickY)
+	}
+
+	// 2. Near-left-edge new text: clamping wrap must sync textEditPt so commit matches displayed text origin!
+	ovEdge := NewTestOverlayView(a, makeTwoToneTestImage(860, 520), canvas.ToolText)
+	ovEdge.pane.annotations = nil
+	ovEdge.pane.selX0, ovEdge.pane.selY0, ovEdge.pane.selX1, ovEdge.pane.selY1 = 0, 0, 860, 520
+	var edgeRect ui.Rect
+	ttEdge := newFastUITester(func(c *ui.Context) {
+		ovEdge.View(c)
+		if ovEdge.pane.textEditing {
+			edgeRect = ovEdge.pane.textEditHandle.Bounds(c)
+		}
+	}, 860, 520)
+	ttEdge.Frame()
+	ttEdge.ClickAt(12, 180)
+	ttEdge.Frame()
+	ttEdge.Type("Edge")
+	ttEdge.Frame()
+	dispX, dispY := edgeRect.X+inlineTextTAPadH, edgeRect.Y+inlineTextTAPadV
+	ttEdge.Key(0, ui.KeyEnter)
+	edgeAnns := ovEdge.Annotations()
+	if len(edgeAnns) != 1 {
+		t.Fatalf("expected 1 committed edge text annotation, got %d", len(edgeAnns))
+	}
+	if math.Abs(float64(edgeAnns[0].Start.X-dispX)) > 0.5 || math.Abs(float64(edgeAnns[0].Start.Y-dispY)) > 0.5 {
+		t.Fatalf("edge-clamped text jumped on commit: displayed=(%.2f,%.2f) committed=(%.2f,%.2f)",
+			dispX, dispY, edgeAnns[0].Start.X, edgeAnns[0].Start.Y)
+	}
+
+	// 3. Studio (zoomed): TextArea content origin must align to view-projected Start and commit identically.
+	ed := NewEditorState(a)
+	ed.LoadImage(makeTwoToneTestImage(800, 500), "studio-text-align")
+	ed.selectTool(canvas.ToolText)
+	var studioRect ui.Rect
+	ttStudio := newFastUITester(func(c *ui.Context) {
+		ed.View(c)
+		if ed.textEditing {
+			studioRect = ed.textEditHandle.Bounds(c)
+		}
+	}, 1120, 720)
+	ttStudio.Frame()
+
+	sClickX := ed.panX + 260*ed.zoom
+	sClickY := ed.panY + 180*ed.zoom
+	ttStudio.ClickAt(sClickX, sClickY)
+	ttStudio.Frame()
+	if !ed.TextEditing() {
+		t.Fatalf("expected Studio inline text editor open")
+	}
+	sOriginX := studioRect.X + inlineTextTAPadH
+	sOriginY := studioRect.Y + inlineTextTAPadV
+	if math.Abs(float64(sOriginX-sClickX)) > 0.5 || math.Abs(float64(sOriginY-sClickY)) > 0.5 {
+		t.Fatalf("Studio inline text origin=(%.2f,%.2f), want (%.2f,%.2f) (rect=%+v)",
+			sOriginX, sOriginY, sClickX, sClickY, studioRect)
+	}
+	ttStudio.Type("Studio 对齐")
+	ttStudio.Key(0, ui.KeyEnter)
+	if len(ed.annotations) != 1 {
+		t.Fatalf("expected 1 committed Studio text annotation, got %d", len(ed.annotations))
+	}
+	landedDipX := ed.panX + ed.annotations[0].Start.X*ed.zoom
+	landedDipY := ed.panY + ed.annotations[0].Start.Y*ed.zoom
+	if math.Abs(float64(landedDipX-sClickX)) > 0.5 || math.Abs(float64(landedDipY-sClickY)) > 0.5 {
+		t.Fatalf("Studio committed text jumped: clicked=(%.2f,%.2f) landed=(%.2f,%.2f)",
+			sClickX, sClickY, landedDipX, landedDipY)
 	}
 }

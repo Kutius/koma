@@ -21,25 +21,25 @@ func (p *overlayPane) renderInlineTextEditor(c *ui.Context, viewW, viewH float32
 
 	dipX, dipY := p.textEditPt.X*pxToDipX, p.textEditPt.Y*pxToDipY
 	fs := max(float32(8), canvas.ClampFontSizePx(canvas.ClampFontSize(float32(p.fontSize))*p.pxScale())*scale)
-	boxW := clamp32(fs*10.5, 210, 420)
-	const gripW float32 = 16
-	minH := max(float32(28), fs*1.35)
-	x0, y0, x1, y1 := p.normSel()
-	if avail := x1 - x0 - gripW - 24; avail > 140 && boxW > avail {
-		boxW = avail
+	singleLineH := p.inlineTextSingleLineH(fs)
+	minWrapW := inlineTextMinWrapWidth(fs)
+	wrapH := singleLineH + (inlineTextWrapBorder+inlineTextWrapPadTop+inlineTextWrapPadBot)*2
+	maxLeft := max(float32(8), viewW-minWrapW-12)
+	maxTop := max(float32(8), viewH-wrapH-12)
+	rawLeft := dipX - inlineTextOriginOffX
+	rawTop := dipY - inlineTextOriginOffY
+	left := clamp32(rawLeft, 8, maxLeft)
+	top := clamp32(rawTop, 8, maxTop)
+	if p.textEditIdx < 0 && !p.textEditDragging && (abs32(left-rawLeft) > 0.5 || abs32(top-rawTop) > 0.5) {
+		px, py := p.dipToPxF(left+inlineTextOriginOffX, top+inlineTextOriginOffY, viewW, viewH)
+		p.textEditPt = canvas.PointF{X: px, Y: py}
 	}
-	maxLeft := max(x0, min(viewW-(boxW+gripW+12)-12, x1-96))
-	maxTop := max(y0, min(viewH-minH-12, y1-minH))
-	left := clamp32(dipX-gripW-6, 8, max(8, maxLeft))
-	top := clamp32(dipY-6, 8, max(8, maxTop))
 
 	p.renderInlineTextEditorWidget(c, inlineTextEditorConfig{
 		keyPrefix: "qq-inline-text",
 		left:      left,
 		top:       top,
-		boxW:      boxW,
-		minH:      minH,
-		maxWrapW:  max(240, x1-left-4),
+		maxWrapW:  max(minWrapW, viewW-left-12),
 		fontSize:  fs,
 		accent:    glasswork.KindDark.Inks().Accent,
 		clampDrag: func(orig canvas.PointF, dxDip, dyDip float32) canvas.PointF {

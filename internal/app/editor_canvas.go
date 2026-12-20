@@ -724,20 +724,25 @@ func (e *EditorState) renderStudioInlineTextEditor(c *ui.Context, tk appleTokens
 	dipX := e.panX + e.textEditPt.X*e.zoom
 	dipY := e.panY + e.textEditPt.Y*e.zoom
 	fs := max(float32(8), canvas.ClampFontSizePx(canvas.ClampFontSize(float32(e.fontSize))*e.pxScale())*e.zoom)
-	boxW := clamp32(fs*10.5, 210, 420)
-	const gripW float32 = 16
-	minH := max(float32(34), fs*1.55)
-	left := clamp32(dipX-gripW-6, 16, max(16, viewW-boxW-gripW-24))
-	top := clamp32(dipY-6, 56, max(56, viewH-minH-120))
+	singleLineH := e.inlineTextSingleLineH(fs)
+	minWrapW := inlineTextMinWrapWidth(fs)
+	rawLeft := dipX - inlineTextOriginOffX
+	rawTop := dipY - inlineTextOriginOffY
+	left := clamp32(rawLeft, 16, max(16, viewW-minWrapW-16))
+	top := clamp32(rawTop, 56, max(56, viewH-singleLineH-128))
 	invZ := 1 / max(float32(0.15), e.zoom)
+	if e.textEditIdx < 0 && !e.textEditDragging && (abs32(left-rawLeft) > 0.5 || abs32(top-rawTop) > 0.5) {
+		e.textEditPt = canvas.PointF{
+			X: clamp32((left+inlineTextOriginOffX-e.panX)*invZ, 0, max(0, bw-24)),
+			Y: clamp32((top+inlineTextOriginOffY-e.panY)*invZ, 0, max(0, bh-24)),
+		}
+	}
 
 	e.renderInlineTextEditorWidget(c, inlineTextEditorConfig{
 		keyPrefix: "studio-inline-text",
 		left:      left,
 		top:       top,
-		boxW:      boxW,
-		minH:      minH,
-		maxWrapW:  max(240, viewW-left-20),
+		maxWrapW:  max(minWrapW, viewW-left-16),
 		fontSize:  fs,
 		accent:    tk.accent,
 		clampDrag: func(orig canvas.PointF, dxDip, dyDip float32) canvas.PointF {

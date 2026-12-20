@@ -330,7 +330,7 @@ func TestTextPillMetricsAndBoundsConsistency(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ann := Annotation{
+			annFilled := Annotation{
 				ID:       1,
 				Kind:     ToolText,
 				Start:    PointF{X: 120, Y: 80},
@@ -339,44 +339,52 @@ func TestTextPillMetricsAndBoundsConsistency(t *testing.T) {
 				FontSize: tc.fontSize,
 				Filled:   true,
 			}
-			fs := ClampFontSize(ann.FontSize)
-			lines := strings.Split(ann.Text, "\n")
-			maxW := fs * 1.6
-			var rawMaxW float32
-			for _, line := range lines {
-				w := estimateTextWidth(line, fs)
-				maxW = max(maxW, w)
-				rawMaxW = max(rawMaxW, w)
-			}
-			lineH, padX, padY, rad, pillW, pillH := computeTextPillMetrics(fs, maxW, len(lines))
-			minX, minY, maxX, maxY := ann.Bounds()
+			annPlain := annFilled
+			annPlain.Filled = false
 
+			m := MeasureTextAnnotation(annFilled)
+			lines := strings.Split(annFilled.Text, "\n")
+			if len(m.Lines) != len(lines) {
+				t.Fatalf("shaped line count = %d, want %d", len(m.Lines), len(lines))
+			}
+
+			minX, minY, maxX, maxY := annFilled.Bounds()
 			checkNear := func(label string, got, want float32) {
 				t.Helper()
 				if math.Abs(float64(got-want)) > 1e-3 {
 					t.Fatalf("%s: got %.4f, want %.4f", label, got, want)
 				}
 			}
-			checkNear("minX", minX, ann.Start.X-padX)
-			checkNear("minY", minY, ann.Start.Y-padY)
-			checkNear("boundsW", maxX-minX, pillW)
-			checkNear("boundsH", maxY-minY, pillH)
+			checkNear("minX", minX, annFilled.Start.X+m.PillX)
+			checkNear("minY", minY, annFilled.Start.Y+m.PillY)
+			checkNear("boundsW", maxX-minX, m.PillW)
+			checkNear("boundsH", maxY-minY, m.PillH)
 
-			// Exported SVG pill geometry must match computeTextPillMetrics exactly (no padY*1.8 or +1 Y drift).
-			_, _, _, _, expW, expH := computeTextPillMetrics(fs, rawMaxW, len(lines))
-			svg := string(buildAnnotationsSVG(640, 480, []Annotation{ann}))
-			wantRect := fmt.Sprintf(`width="%.1f" height="%.1f" rx="%.1f"`, expW, expH, rad)
-			if !strings.Contains(svg, wantRect) {
-				t.Fatalf("SVG pill rect missing %s\nsvg=%s", wantRect, svg)
+			// Pill must wrap optical ink bounds [InkTop, InkBot] symmetrically with PadY.
+			checkNear("topPad", m.InkTop-m.PillY, m.PadY)
+			checkNear("botPad", (m.PillY+m.PillH)-m.InkBot, m.PadY)
+
+			// Toggling Filled must not shift text origin, bounds, or exported line baselines.
+			pMinX, pMinY, pMaxX, pMaxY := annPlain.Bounds()
+			checkNear("plainMinX", pMinX, minX)
+			checkNear("plainMinY", pMinY, minY)
+			checkNear("plainMaxX", pMaxX, maxX)
+			checkNear("plainMaxY", pMaxY, maxY)
+
+			svgFilled := string(buildAnnotationsSVG(640, 480, []Annotation{annFilled}))
+			svgPlain := string(buildAnnotationsSVG(640, 480, []Annotation{annPlain}))
+			wantRect := fmt.Sprintf(`x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f"`,
+				annFilled.Start.X+m.PillX, annFilled.Start.Y+m.PillY, m.PillW, m.PillH, m.Rad)
+			if !strings.Contains(svgFilled, wantRect) {
+				t.Fatalf("SVG pill rect missing %s\nsvg=%s", wantRect, svgFilled)
 			}
-			wantFirstLineY := fmt.Sprintf(`y="%.1f"`, ann.Start.Y)
-			if !strings.Contains(svg, wantFirstLineY) {
-				t.Fatalf("SVG text line 0 missing aligned %s\nsvg=%s", wantFirstLineY, svg)
-			}
-			if len(lines) > 1 {
-				wantLine1Y := fmt.Sprintf(`y="%.1f"`, ann.Start.Y+lineH)
-				if !strings.Contains(svg, wantLine1Y) {
-					t.Fatalf("SVG text line 1 missing aligned %s\nsvg=%s", wantLine1Y, svg)
+			for i := range lines {
+				wantLinePos := fmt.Sprintf(`x="%.1f" y="%.1f"`, annFilled.Start.X, annFilled.Start.Y+m.Lines[i].Baseline)
+				if !strings.Contains(svgFilled, wantLinePos) {
+					t.Fatalf("filled SVG line %d missing %s\nsvg=%s", i, wantLinePos, svgFilled)
+				}
+				if !strings.Contains(svgPlain, wantLinePos) {
+					t.Fatalf("plain SVG line %d missing %s\nsvg=%s", i, wantLinePos, svgPlain)
 				}
 			}
 		})
@@ -522,6 +530,93 @@ func TestEncodePNGWithScaleRetinaPhysChunk(t *testing.T) {
 	}
 	if got := ReadPNGScale(clamped); math.Abs(got-8.0) > 0.02 {
 		t.Fatalf("expected extreme scale clamped to 8.0, got %.3f", got)
+	}
+}
+
+func TestLiveAndExportTextRenderingZeroShiftOnFillToggle(t *testing.T) {
+	annPlain := Annotation{
+		ID:       1,
+		Kind:     ToolText,
+		Start:    PointF{X: 60, Y: 70},
+		Color:    ui.Hex("#111827"),
+		Text:     "Koma 标注 123\n第二行对齐",
+		FontSize: 22,
+		Filled:   false,
+	}
+	annFilled := annPlain
+	annFilled.Filled = true
+	annFilled.Color = ui.Hex("#1D4ED8") // white ContrastInk on blue pill
+
+	m := MeasureTextAnnotation(annPlain)
+
+	renderLive := func(ann Annotation) *image.RGBA {
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			ui.Box(c).Fill().Background(ui.Hex("#808080")).Draw(func(p *ui.Painter, _ ui.Rect) {
+				DrawAnnotationLive(p, ann, 0, 0, 1.0, false, false)
+			})
+		}, 360, 220, ui.TesterOptions{
+			Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
+		})
+		tt.Frame()
+		return tt.Image()
+	}
+
+	// Find ink bounding box for dark text on white background (plain) or white text on blue pill (filled).
+	findInkYRange := func(img *image.RGBA, x0, x1 int, pred func(r, g, b uint8) bool) (minY, maxY int) {
+		b := img.Bounds()
+		minY, maxY = b.Max.Y, b.Min.Y-1
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := max(b.Min.X, x0); x < min(b.Max.X, x1); x++ {
+				off := (y-b.Min.Y)*img.Stride + (x-b.Min.X)*4
+				if pred(img.Pix[off], img.Pix[off+1], img.Pix[off+2]) {
+					if y < minY {
+						minY = y
+					}
+					if y > maxY {
+						maxY = y
+					}
+				}
+			}
+		}
+		return minY, maxY
+	}
+
+	xStart := int(annPlain.Start.X)
+	xEnd := int(annPlain.Start.X + m.Width + 4)
+
+	livePlainImg := renderLive(annPlain)
+	liveFilledImg := renderLive(annFilled)
+	plainMinY, plainMaxY := findInkYRange(livePlainImg, xStart, xEnd, func(r, g, b uint8) bool {
+		return r < 80 && g < 80 && b < 90
+	})
+	filledMinY, filledMaxY := findInkYRange(liveFilledImg, xStart, xEnd, func(r, g, b uint8) bool {
+		return r > 220 && g > 220 && b > 220
+	})
+	if plainMinY > plainMaxY || filledMinY > filledMaxY {
+		t.Fatalf("expected non-empty rendered text ink: plain=[%d..%d] filled=[%d..%d]", plainMinY, plainMaxY, filledMinY, filledMaxY)
+	}
+	if abs := math.Abs(float64(plainMinY - filledMinY)); abs > 1.5 {
+		t.Fatalf("live text top shifted when toggling 底色: plainMinY=%d filledMinY=%d", plainMinY, filledMinY)
+	}
+	if abs := math.Abs(float64(plainMaxY - filledMaxY)); abs > 1.5 {
+		t.Fatalf("live text bottom shifted when toggling 底色: plainMaxY=%d filledMaxY=%d", plainMaxY, filledMaxY)
+	}
+
+	// Verify exported PNG via RenderComposite matches live text vertical placement closely (within <= 3px across SVG/live rasterizers).
+	base := image.NewRGBA(image.Rect(0, 0, 360, 220))
+	for i := 0; i < len(base.Pix); i += 4 {
+		base.Pix[i], base.Pix[i+1], base.Pix[i+2], base.Pix[i+3] = 128, 128, 128, 255
+	}
+	expFilledImg := RenderComposite(base, []Annotation{annFilled})
+	expMinY, expMaxY := findInkYRange(expFilledImg, xStart, xEnd, func(r, g, b uint8) bool {
+		return r > 220 && g > 220 && b > 220
+	})
+	if expMinY > expMaxY {
+		t.Fatalf("expected non-empty exported text ink in RenderComposite")
+	}
+	if math.Abs(float64(expMinY-filledMinY)) > 3 || math.Abs(float64(expMaxY-filledMaxY)) > 3 {
+		t.Fatalf("exported PNG text drifted vs live canvas: live=[%d..%d] export=[%d..%d]",
+			filledMinY, filledMaxY, expMinY, expMaxY)
 	}
 }
 

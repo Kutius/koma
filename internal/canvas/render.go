@@ -1229,20 +1229,24 @@ func svgTextFontFamily(custom string) string {
 }
 
 func writeTextAnnotationSVG(sb *strings.Builder, a Annotation, col string) {
-	txt := strings.TrimRight(a.Text, "\r\n")
+	txt := strings.TrimRight(strings.ReplaceAll(a.Text, "\r\n", "\n"), "\n")
 	if strings.TrimSpace(txt) == "" {
 		return
 	}
 	fs := ClampFontSizePx(a.FontSize)
 	fontFam := svgTextFontFamily(a.FontFamily)
-	lines := strings.Split(strings.ReplaceAll(txt, "\r\n", "\n"), "\n")
-	if a.Filled {
-		var maxLineW float32
-		for _, line := range lines {
-			maxLineW = max(maxLineW, estimateTextWidth(line, fs))
+	lines := strings.Split(txt, "\n")
+	m := MeasureTextAnnotation(a)
+	lineBaselineY := func(i int) float32 {
+		if i < len(m.Lines) {
+			return a.Start.Y + m.Lines[i].Baseline
 		}
-		lineH, padX, padY, rad, pillW, pillH := computeTextPillMetrics(fs, maxLineW, len(lines))
-		px, py := a.Start.X-padX, a.Start.Y-padY
+		return a.Start.Y + float32(i)*fs*TextLineHeightFactor + fs*0.85
+	}
+
+	if a.Filled {
+		px, py := a.Start.X+m.PillX, a.Start.Y+m.PillY
+		pillW, pillH, rad := m.PillW, m.PillH, m.Rad
 		txtCol := hexColor(ContrastInk(a.Color))
 		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="rgba(0,0,0,0.10)"/>`, px-1, py+3.0, pillW+2, pillH+2, rad+1)
 		fmt.Fprintf(sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="rgba(0,0,0,0.16)"/>`, px, py+1.5, pillW, pillH, rad)
@@ -1252,23 +1256,22 @@ func writeTextAnnotationSVG(sb *strings.Builder, a Annotation, col string) {
 		}
 		for i, line := range lines {
 			if line != "" {
-				fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="%s" font-size="%.1f" font-weight="600" dominant-baseline="hanging">%s</text>`,
-					a.Start.X, a.Start.Y+float32(i)*lineH, txtCol, fontFam, fs, html.EscapeString(line))
+				fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="%s" font-size="%.1f" font-weight="%d" dominant-baseline="alphabetic">%s</text>`,
+					a.Start.X, lineBaselineY(i), txtCol, fontFam, fs, TextAnnotationWeight, html.EscapeString(line))
 			}
 		}
 		return
 	}
-	lineH, _, _, _, _, _ := computeTextPillMetrics(fs, 0, len(lines))
 	haloCSS := rgbaCSS(TextHaloColor(a.Color))
 	haloW := min(float32(4.4), max(float32(2.2), fs*0.14))
 	for i, line := range lines {
 		if line != "" {
-			ly := a.Start.Y + float32(i)*lineH
+			by := lineBaselineY(i)
 			escaped := html.EscapeString(line)
-			fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="rgba(0,0,0,0.12)" stroke="rgba(0,0,0,0.09)" stroke-width="%.1f" stroke-linejoin="round" paint-order="stroke fill" font-family="%s" font-size="%.1f" font-weight="700" dominant-baseline="hanging">%s</text>`,
-				a.Start.X, ly+1.4, haloW+0.8, fontFam, fs, escaped)
-			fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" stroke="%s" stroke-width="%.1f" stroke-linejoin="round" paint-order="stroke fill" font-family="%s" font-size="%.1f" font-weight="700" dominant-baseline="hanging">%s</text>`,
-				a.Start.X, ly, col, haloCSS, haloW, fontFam, fs, escaped)
+			fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="rgba(0,0,0,0.12)" stroke="rgba(0,0,0,0.09)" stroke-width="%.1f" stroke-linejoin="round" paint-order="stroke fill" font-family="%s" font-size="%.1f" font-weight="%d" dominant-baseline="alphabetic">%s</text>`,
+				a.Start.X, by+1.4, haloW+0.8, fontFam, fs, TextAnnotationWeight, escaped)
+			fmt.Fprintf(sb, `<text x="%.1f" y="%.1f" fill="%s" stroke="%s" stroke-width="%.1f" stroke-linejoin="round" paint-order="stroke fill" font-family="%s" font-size="%.1f" font-weight="%d" dominant-baseline="alphabetic">%s</text>`,
+				a.Start.X, by, col, haloCSS, haloW, fontFam, fs, TextAnnotationWeight, escaped)
 		}
 	}
 }
@@ -1434,25 +1437,4 @@ func smoothPathSVG(pts []PointF) string {
 	last := pts[len(pts)-1]
 	fmt.Fprintf(&sb, " L%.1f %.1f", last.X, last.Y)
 	return sb.String()
-}
-
-func estimateTextWidth(s string, fontSize float32) float32 {
-	var units float32
-	for _, r := range s {
-		switch {
-		case r > 0x2E7F:
-			units += 1.02
-		case strings.ContainsRune("ilI!.,:;|1", r):
-			units += 0.30
-		case strings.ContainsRune(" -'tfrj", r):
-			units += 0.38
-		case strings.ContainsRune("WMmw@%", r):
-			units += 0.82
-		case r >= 'A' && r <= 'Z':
-			units += 0.66
-		default:
-			units += 0.54
-		}
-	}
-	return units * fontSize
 }

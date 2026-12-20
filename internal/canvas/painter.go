@@ -3,7 +3,6 @@ package canvas
 import (
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -204,72 +203,39 @@ func drawSelectionOverlay(p *ui.Painter, a Annotation, ox, oy, zoom float32, bou
 }
 
 func drawTextAnnotationLive(p *ui.Painter, a Annotation, sx, sy, zoom float32) {
-	txt := strings.ReplaceAll(a.Text, "\r\n", "\n")
-	if txt == "" {
-		txt = "Text"
-	}
+	txt := normalizeAnnotationText(a.Text)
 	fs := ClampFontSizePx(a.FontSize)
-	lines := strings.Split(txt, "\n")
+	size := max(float32(1), fs*zoom)
 
 	if a.Filled {
-		txtCol := ContrastInk(a.Color)
-		var maxW float32
-		var firstLineH float32
-		for i, line := range lines {
-			measureTxt := line
-			if measureTxt == "" {
-				measureTxt = " "
-			}
-			tw, th := p.MeasureText(0, ui.Span{Text: measureTxt, Font: a.FontFamily, Size: fs * zoom, Weight: 600, Color: txtCol})
-			maxW = max(maxW, tw)
-			if i == 0 {
-				firstLineH = th
-			}
+		m := MeasureTextAnnotationAtScale(a, zoom)
+		pill := ui.Rect{
+			X: sx + m.PillX,
+			Y: sy + m.PillY,
+			W: m.PillW,
+			H: m.PillH,
 		}
-		maxLineW := maxW / max(zoom, 1e-4)
-		lineH, padX, padY, rad, pillW, pillH := computeTextPillMetrics(fs, maxLineW, len(lines))
-		lineHZ := lineH * zoom
-		padXZ, padYZ, radZ := padX*zoom, padY*zoom, rad*zoom
-		pill := ui.Rect{X: sx - padXZ, Y: sy - padYZ, W: pillW * zoom, H: pillH * zoom}
-		p.Shadow(pill, radZ, 0, 4*zoom, 12*zoom, 0, ui.RGBA(0, 0, 0, 0.22))
-		p.Shadow(pill, radZ, 0, 1*zoom, 3*zoom, 0, ui.RGBA(0, 0, 0, 0.14))
-		p.Fill(pill, a.Color, radZ)
+		p.Shadow(pill, m.Rad, 0, 4*zoom, 12*zoom, 0, ui.RGBA(0, 0, 0, 0.22))
+		p.Shadow(pill, m.Rad, 0, 1*zoom, 3*zoom, 0, ui.RGBA(0, 0, 0, 0.14))
+		p.Fill(pill, a.Color, m.Rad)
 		if !IsLightColor(a.Color) && pill.W > 6 && pill.H > 6 {
 			inner := ui.Rect{X: pill.X + 0.75, Y: pill.Y + 0.75, W: pill.W - 1.5, H: pill.H - 1.5}
-			p.Stroke(inner, ui.RGBA(255, 255, 255, 0.16), max(0, radZ-0.75), 0.75)
+			p.Stroke(inner, ui.RGBA(255, 255, 255, 0.16), max(0, m.Rad-0.75), 0.75)
 		}
-		p.Stroke(pill, PillBorderColor(a.Color), radZ, max(1, 1.0*zoom))
-		totalTextH := float32(len(lines)-1)*lineHZ + firstLineH
-		startY := pill.Y + (pill.H-totalTextH)*0.5
-		for i, line := range lines {
-			if line != "" {
-				p.RichText(sx, startY+float32(i)*lineHZ, 0, ui.Span{Text: line, Font: a.FontFamily, Size: fs * zoom, Weight: 600, Color: txtCol})
-			}
-		}
+		p.Stroke(pill, PillBorderColor(a.Color), m.Rad, max(1, 1.0*zoom))
+
+		txtCol := ContrastInk(a.Color)
+		layout := shapeRichTextCached(txt, a.FontFamily, size, txtCol, ui.TextStroke{}, ui.TextShadow{})
+		p.TextLayout(layout, sx, sy, txtCol)
 		return
 	}
 
-	lineH, _, _, _, _, _ := computeTextPillMetrics(fs, 0, len(lines))
-	lineHZ := lineH * zoom
 	haloCol := TextHaloColor(a.Color)
-	strokeW := min(float32(4.4), max(float32(2.2), fs*zoom*0.14))
+	strokeW := min(float32(4.4), max(float32(2.2), size*0.14))
 	shadow := ui.NewTextShadow(0, 1.5*zoom, 4.5*zoom, ui.RGBA(0, 0, 0, 0.26))
 	stroke := ui.NewTextStroke(strokeW, haloCol)
-	for i, line := range lines {
-		if line == "" {
-			continue
-		}
-		ly := sy + float32(i)*lineHZ
-		p.RichText(sx, ly, 0, ui.Span{
-			Text:   line,
-			Font:   a.FontFamily,
-			Size:   fs * zoom,
-			Weight: 700,
-			Color:  a.Color,
-			Stroke: stroke,
-			Shadow: shadow,
-		})
-	}
+	layout := shapeRichTextCached(txt, a.FontFamily, size, a.Color, stroke, shadow)
+	p.TextLayout(layout, sx, sy, a.Color)
 }
 
 func drawLoupeAnnotationLive(p *ui.Painter, a Annotation, ox, oy, zoom float32, selected, isPreview bool) {

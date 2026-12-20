@@ -871,47 +871,64 @@ func (s *annotSession) drawAnnotationsAndRedactHints(
 	}
 }
 
+const (
+	inlineTextWrapBorder   float32 = 1
+	inlineTextWrapPadTop   float32 = 4
+	inlineTextWrapPadRight float32 = 8
+	inlineTextWrapPadBot   float32 = 4
+	inlineTextWrapPadLeft  float32 = 4
+	inlineTextWrapGap      float32 = 3
+	inlineTextGripW        float32 = 20
+	inlineTextSepW         float32 = 1
+	inlineTextTAPadV       float32 = 2
+	inlineTextTAPadH       float32 = 4
+
+	// Exact DIP offset from the inline composer wrapper's top-left corner to TextArea's
+	// text content origin (0, 0). MyGo insets content by border + padding, and TextArea
+	// paints line 0 directly at contentY with no extra vertical centering:
+	//   X = border(1) + padLeft(4) + gripW(20) + gap(3) + sepW(1) + gap(3) + taPadH(4) = 36
+	//   Y = border(1) + padTop(4) + taPadV(2) = 7
+	inlineTextOriginOffX float32 = inlineTextWrapBorder + inlineTextWrapPadLeft + inlineTextGripW + inlineTextWrapGap + inlineTextSepW + inlineTextWrapGap + inlineTextTAPadH
+	inlineTextOriginOffY float32 = inlineTextWrapBorder + inlineTextWrapPadTop + inlineTextTAPadV
+)
+
 type inlineTextEditorConfig struct {
-	keyPrefix  string
-	left, top  float32
-	boxW, minH float32
-	maxWrapW   float32
-	fontSize   float32
-	accent     ui.Color
-	clampDrag  func(orig canvas.PointF, dxDip, dyDip float32) canvas.PointF
+	keyPrefix string
+	left, top float32
+	maxWrapW  float32
+	fontSize  float32
+	accent    ui.Color
+	clampDrag func(orig canvas.PointF, dxDip, dyDip float32) canvas.PointF
 }
 
-func estimateInlineTextWidthDip(val string, fs float32) float32 {
-	if val == "" {
-		return 0
-	}
-	var maxW float32
-	for _, line := range strings.Split(strings.ReplaceAll(val, "\r\n", "\n"), "\n") {
-		var units float32
-		for _, r := range line {
-			if r > 0x2E7F {
-				units += 1.06
-			} else if r >= 'A' && r <= 'Z' {
-				units += 0.68
-			} else {
-				units += 0.56
-			}
-		}
-		maxW = max(maxW, units*fs)
-	}
-	return maxW
+func inlineTextMinInputWidth(fs float32) float32 {
+	return clamp32(fs*4.8, 108, 200)
+}
+
+func inlineTextMinWrapWidth(fs float32) float32 {
+	// border(1)+padL(4)+grip(20)+gap(3)+sep(1)+gap(3)+minInputW+gap(3)+confirm(24)+padR(8)+border(1)
+	return inlineTextOriginOffX - inlineTextTAPadH + inlineTextMinInputWidth(fs) + inlineTextWrapGap + 24 + inlineTextWrapPadRight + inlineTextWrapBorder
+}
+
+func (s *annotSession) inlineTextSingleLineH(fs float32) float32 {
+	return canvas.TextLineHeight(s.fontFamily, fs) + inlineTextTAPadV*2
 }
 
 func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTextEditorConfig) {
-	const gripW float32 = 16
 	accentCol := s.activeColor()
 	isLightInk := canvas.IsLightColor(accentCol)
 	hasText := strings.TrimSpace(s.textEditVal) != ""
+	singleLineH := s.inlineTextSingleLineH(cfg.fontSize)
 
-	// Adaptive WYSIWYG sizing: compact Apple capsule for short labels, smoothly widening as you type.
-	minInputW := clamp32(cfg.fontSize*5.4, 116, 200)
-	maxInputW := max(minInputW, min(max(cfg.boxW, 420), cfg.maxWrapW-58))
-	estW := estimateInlineTextWidthDip(s.textEditVal, cfg.fontSize) + 16
+	// Measure actual shaped width so the inline composer widens cleanly with zero soft-wrap mismatch.
+	minInputW := inlineTextMinInputWidth(cfg.fontSize)
+	chromeW := inlineTextOriginOffX - inlineTextTAPadH + inlineTextWrapPadRight + inlineTextWrapBorder
+	if hasText {
+		chromeW += inlineTextWrapGap + 24
+	}
+	maxInputW := max(minInputW, cfg.maxWrapW-chromeW)
+	measuredW, _ := canvas.MeasureTextBlock(s.textEditVal, s.fontFamily, cfg.fontSize)
+	estW := measuredW + inlineTextTAPadH*2 + 12
 	inputW := clamp32(estW, minInputW, maxInputW)
 
 	var (
@@ -919,7 +936,6 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 		caretCol  ui.Color
 		sepCol    ui.Color
 		radius    float32
-		weight    int
 		glassKind = glasswork.KindLight
 	)
 	if s.filled {
@@ -927,7 +943,6 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 		caretCol = txtCol
 		sepCol = txtCol.Alpha(0.18)
 		radius = min(float32(10), max(float32(7), cfg.fontSize*0.36))
-		weight = 600
 	} else {
 		txtCol = accentCol
 		if isLightInk {
@@ -938,14 +953,14 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 		}
 		caretCol = glassKind.Inks().Accent
 		radius = clamp32(cfg.fontSize*0.48, 10, 14)
-		weight = 700
 	}
 
 	wrap := ui.Row(c.Key(cfg.keyPrefix+"-wrap")).
-		Absolute().Left(cfg.left).Top(cfg.top).MinWidth(164).MaxWidth(cfg.maxWrapW).
-		Padding(4, 8, 4, 4).Gap(3).
+		Absolute().Left(cfg.left).Top(cfg.top).MaxWidth(cfg.maxWrapW).
+		Padding(inlineTextWrapPadTop, inlineTextWrapPadRight, inlineTextWrapPadBot, inlineTextWrapPadLeft).
+		Gap(inlineTextWrapGap).
 		Radius(radius).
-		AlignItems(ui.Center).
+		AlignItems(ui.Start).
 		Transition(glasswork.ToolbarAppearTransition(4))
 
 	if s.filled {
@@ -954,7 +969,7 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 			ringTint = ui.RGBA(255, 255, 255, 0.24)
 		}
 		wrap.Background(accentCol).
-			Border(1, canvas.PillBorderColor(accentCol)).
+			Border(inlineTextWrapBorder, canvas.PillBorderColor(accentCol)).
 			Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.28)).
 			Shadow(0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.16)).
 			Shadow(0, 0, 0, 2.5, ringTint)
@@ -965,7 +980,7 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 		focusBorder := glassKind.Inks().Accent.Alpha(0.55)
 		focusGlow := glassKind.Inks().Accent.Alpha(0.20)
 		wrap.Material(glasswork.Composer(glassKind)).
-			Border(1, focusBorder).
+			Border(inlineTextWrapBorder, focusBorder).
 			Shadow(0, 0, 0, 2.5, focusGlow)
 	}
 	// Absorb stray clicks on composer padding so clicks never leak to the canvas surface underneath.
@@ -973,7 +988,7 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 
 	wrap.Children(func() {
 		grip := ui.Box(c.Key(cfg.keyPrefix+"-grip")).
-			Size(gripW+4, max(float32(24), cfg.minH)).
+			Size(inlineTextGripW, singleLineH).
 			Shrink(0).
 			Cursor(ui.CursorMove)
 		gripAlpha := float32(0.36)
@@ -1012,21 +1027,25 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
 			drawInlineTextGrip(pt, r, dotCol)
 		})
-		ui.Box(c.Key(cfg.keyPrefix+"-sep")).Size(1, 14).Background(sepCol).Shrink(0).PassThrough()
+		sepH := min(float32(14), max(float32(8), singleLineH-6))
+		ui.Box(c.Key(cfg.keyPrefix+"-sep")).
+			Size(inlineTextSepW, sepH).
+			Margin((singleLineH-sepH)*0.5, 0, 0, 0).
+			Background(sepCol).Shrink(0).PassThrough()
 
 		ta := ui.TextArea(c.Key(cfg.keyPrefix), &s.textEditVal).
 			Bind(&s.textEditHandle).
-			Width(inputW).Lines(1, 8).MinHeight(cfg.minH).
-			Padding(2, 4, 2, 4).
-			FontSize(cfg.fontSize).FontWeight(weight).TextColor(txtCol).
+			Width(inputW).Lines(1, 8).MinHeight(singleLineH).
+			Padding(inlineTextTAPadV, inlineTextTAPadH, inlineTextTAPadV, inlineTextTAPadH).
+			Font(s.fontFamily).
+			FontSize(cfg.fontSize).FontWeight(canvas.TextAnnotationWeight).
+			LineHeight(canvas.TextLineHeightFactor).NoWrap().
+			TextColor(txtCol).
 			CaretColor(caretCol).
 			Background(ui.Transparent).Border(0, ui.Transparent).
 			Cursor(ui.CursorText).
 			Placeholder("输入文字…").
 			PlaceholderColor(txtCol.Alpha(0.42))
-		if s.fontFamily != "" {
-			ta.Font(s.fontFamily)
-		}
 
 		ta.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key == ui.KeyEscape {
@@ -1052,6 +1071,7 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 		if hasText {
 			confirmBtn := ui.Box(c.Key(cfg.keyPrefix+"-confirm")).
 				Size(24, 24).Radius(12).Center().Shrink(0).
+				Margin(max(0, (singleLineH-24)*0.5), 0, 0, 0).
 				Role(ui.RoleButton).Label("确认文字").
 				Cursor(ui.CursorPointer).
 				Tooltip("确认 (Enter · Shift+Enter 换行)")

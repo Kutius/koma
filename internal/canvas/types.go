@@ -4,7 +4,6 @@ import (
 	"image"
 	"math"
 	"slices"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -165,15 +164,9 @@ func (a Annotation) Bounds() (minX, minY, maxX, maxY float32) {
 		r := CounterRadius(a) + 1.5
 		return a.Start.X - r, a.Start.Y - r, a.Start.X + r, a.Start.Y + r
 	case ToolText:
-		fs := ClampFontSizePx(a.FontSize)
-		lines := strings.Split(strings.ReplaceAll(a.Text, "\r\n", "\n"), "\n")
-		maxW := fs * 1.6
-		for _, line := range lines {
-			maxW = max(maxW, estimateTextWidth(line, fs))
-		}
-		_, padX, padY, _, pillW, pillH := computeTextPillMetrics(fs, maxW, len(lines))
-		px, py := a.Start.X-padX, a.Start.Y-padY
-		return px, py, px + pillW, py + pillH
+		m := MeasureTextAnnotation(a)
+		px, py := a.Start.X+m.PillX, a.Start.Y+m.PillY
+		return px, py, px + m.PillW, py + m.PillH
 	case ToolMeasure:
 		return float32(a.MeasLeft), float32(a.MeasTop), float32(a.MeasRight), float32(a.MeasBottom)
 	default:
@@ -237,20 +230,6 @@ func EffectiveCornerRadius(a Annotation, w, h float32) float32 {
 	default:
 		return 0
 	}
-}
-
-// computeTextPillMetrics returns unified symmetric layout metrics in image-pixel space
-// for ToolText bounds, live painter rendering, and SVG/PNG export.
-func computeTextPillMetrics(fs, maxLineW float32, lineCount int) (lineH, padX, padY, rad, pillW, pillH float32) {
-	lineCount = max(1, lineCount)
-	lineH = fs * 1.32
-	padX = max(float32(10), fs*0.48)
-	padY = max(float32(5.5), fs*0.28)
-	rad = min(float32(10), max(float32(6), fs*0.34))
-	pillW = maxLineW + padX*2
-	contentH := float32(lineCount-1)*lineH + fs*1.18
-	pillH = contentH + padY*2
-	return lineH, padX, padY, rad, pillW, pillH
 }
 
 // PaletteSwatch is a curated color swatch for annotation tools.
