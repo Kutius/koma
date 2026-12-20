@@ -798,7 +798,7 @@ func (e *EditorState) View(c *ui.Context) {
 		e.rebuildCaches()
 	}
 
-	root := ui.Box(c).Fill().Background(tk.canvasBg)
+	root := ui.Box(c.Key("studio-root")).Fill().Background(tk.canvasBg)
 	root.ObserveInput(func(ev ui.InputEvent) {
 		if e.baseImg != nil && e.eyedropperActive && !e.settingsOpen && !c.FocusTakesText() &&
 			ev.Kind == ui.InputKeyDown && !ev.Repeat && (ev.Code == ui.CodeShiftLeft || ev.Code == ui.CodeShiftRight) {
@@ -830,7 +830,7 @@ func (e *EditorState) View(c *ui.Context) {
 		// take all clicks first while empty top space drags the window natively!)
 		tb := c.TitleBar()
 		dragH := max(float32(48), tb.Height)
-		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(dragH).DragWindow()
+		ui.Box(c.Key("studio-titlebar-drag")).Absolute().Top(0).Left(0).Right(0).Height(dragH).DragWindow()
 
 		// Layer 3: Borderless Architectural Top Header (navigation & optical telemetry only)
 		e.renderFloatingTopChrome(c, tk)
@@ -860,7 +860,7 @@ func (e *EditorState) View(c *ui.Context) {
 	// Calm floating Glasswork Toast with liquid materialize enter/exit
 	if e.toastMsg != "" && time.Now().Before(e.toastUntil) {
 		ui.Overlay(c, func() {
-			ui.Row(c).
+			ui.Row(c.Key("glasswork-toast-wrap")).
 				Absolute().Top(64).Left(0).Right(0).
 				Justify(ui.Center).PassThrough().
 				Children(func() {

@@ -246,6 +246,101 @@ func TestStudioBlankClickDeselectAndToggleCollapseWithSelection(t *testing.T) {
 	}
 }
 
+func TestStudioToolbarNoFlickerOnCanvasPressAndRelease(t *testing.T) {
+	a := New()
+	ed := NewEditorState(a)
+	ed.LoadImage(makeTwoToneTestImage(800, 500), "issue16-toolbar-flicker")
+	// Pre-existing annotation on canvas (selected, with undo already enabled as after drawing #1).
+	ed.pushUndo()
+	ed.annotations = []canvas.Annotation{
+		{
+			ID:          1,
+			Kind:        canvas.ToolArrow,
+			Start:       canvas.PointF{X: 120, Y: 120},
+			End:         canvas.PointF{X: 260, Y: 180},
+			Color:       ui.Hex("#FF3B30"),
+			StrokeWidth: 3,
+		},
+	}
+	ed.selectTool(canvas.ToolArrow)
+	ed.setSelectedAnnotation(0)
+
+	// Keep animations enabled (ReduceMotion: false) so any accidental remount of
+	// studio-command-console or studio-sub-pill visibly replays PanelTransition/MorphBarTransition!
+	tt := ui.NewTesterWith(ed.View, 1220, 780, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: false, ReduceTransparency: true},
+	})
+	tt.Frame()
+	tt.Advance(600 * time.Millisecond)
+
+	// Snapshot settled rendered pixels of the bottom console + contextual ribbon region.
+	const barTopY = 668
+	snapshotBottomBars := func() []byte {
+		img := tt.Image()
+		b := img.Bounds()
+		startOff := (barTopY - b.Min.Y) * img.Stride
+		cp := make([]byte, len(img.Pix)-startOff)
+		copy(cp, img.Pix[startOff:])
+		return cp
+	}
+	maxChannelDiff := func(a, b []byte) int {
+		maxD := 0
+		for i := range a {
+			d := int(a[i]) - int(b[i])
+			if d < 0 {
+				d = -d
+			}
+			if d > maxD {
+				maxD = d
+			}
+		}
+		return maxD
+	}
+
+	settledBars := snapshotBottomBars()
+	copyBefore, ok := tt.Find("复制")
+	if !ok {
+		t.Fatalf("expected 复制 button in settled bottom console")
+	}
+
+	toView := func(ix, iy float32) (float32, float32) {
+		return ed.panX + ix*ed.zoom, ed.panY + iy*ed.zoom
+	}
+
+	// 1. Press on canvas while an existing annotation is selected -> quick-pill disappears,
+	//    but the bottom console and Arrow contextual ribbon MUST NOT remount or fade/slide!
+	px0, py0 := toView(420, 260)
+	tt.Press(px0, py0)
+	tt.Advance(16 * time.Millisecond)
+	copyOnPress, ok := tt.Find("复制")
+	if !ok {
+		t.Fatalf("expected 复制 button on press")
+	}
+	if math.Abs(float64(copyOnPress.Y-copyBefore.Y)) > 0.5 {
+		t.Fatalf("bottom console jumped on canvas press: beforeY=%.2f pressY=%.2f", copyBefore.Y, copyOnPress.Y)
+	}
+	if diff := maxChannelDiff(settledBars, snapshotBottomBars()); diff > 8 {
+		t.Fatalf("bottom console / contextual ribbon flickered on canvas press (max pixel diff=%d)", diff)
+	}
+
+	// 2. Drag and release to create a second arrow -> quick-pill reappears for the new arrow,
+	//    and the bottom console + contextual ribbon MUST STILL NOT remount or flicker!
+	px1, py1 := toView(560, 320)
+	tt.Move(px1, py1)
+	tt.Release(px1, py1)
+	tt.Advance(16 * time.Millisecond)
+	copyOnRelease, ok := tt.Find("复制")
+	if !ok {
+		t.Fatalf("expected 复制 button on release")
+	}
+	if math.Abs(float64(copyOnRelease.Y-copyBefore.Y)) > 0.5 {
+		t.Fatalf("bottom console jumped on canvas release: beforeY=%.2f releaseY=%.2f", copyBefore.Y, copyOnRelease.Y)
+	}
+	if diff := maxChannelDiff(settledBars, snapshotBottomBars()); diff > 8 {
+		t.Fatalf("bottom console / contextual ribbon flickered on canvas release (max pixel diff=%d)", diff)
+	}
+}
+
 func TestStudioViewportZoomClampCenterAndPan(t *testing.T) {
 	a := New()
 	ed := NewEditorState(a)

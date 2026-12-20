@@ -299,7 +299,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 	if e.baseImg != nil {
 		if viewW >= 680 {
 			centerOverlap := topHeaderOverlap && docRight > viewW*0.5-190 && docLeft < viewW*0.5+190
-			ui.Row(c).
+			ui.Row(c.Key("studio-doc-meta-wrap")).
 				Absolute().Top(topY).Left(0).Right(0).Height(32).
 				Justify(ui.Center).AlignItems(ui.Center).PassThrough().
 				Children(func() {
@@ -484,7 +484,7 @@ func (e *EditorState) renderStudioCommandConsole(c *ui.Context, tk appleTokens) 
 	}
 
 	// Row 1: Unified Precision Command Console (Bottom Center)
-	ui.Row(c).
+	ui.Row(c.Key("studio-command-console-wrap")).
 		Absolute().Bottom(16).Left(0).Right(0).
 		Justify(ui.Center).PassThrough().
 		Children(func() {
@@ -610,7 +610,7 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 	// Serene architectural Home stage on a strict 4px grid:
 	// fluted skylight field, precision reticle, focal obsidian/ceramic CTA,
 	// airy action ribbon, and borderless recent contact frames.
-	ui.Column(c).Absolute().Fill().Center().Padding(40).Gap(24).Draw(func(pt *ui.Painter, r ui.Rect) {
+	ui.Column(c.Key("studio-home-stage")).Absolute().Fill().Center().Padding(40).Gap(24).Draw(func(pt *ui.Painter, r ui.Rect) {
 		drawAppleMeshWallpaper(pt, r, tk.dark)
 		drawHomeOpticalReticle(pt, r, tk.dark)
 	}).Children(func() {
@@ -873,7 +873,7 @@ func (e *EditorState) renderStudioContextualRibbon(c *ui.Context, tk appleTokens
 	if !e.hasContextualControls() {
 		return
 	}
-	ui.Row(c).
+	ui.Row(c.Key("studio-sub-pill-wrap")).
 		Absolute().Bottom(bottomOffset).Left(0).Right(0).
 		Justify(ui.Center).PassThrough().
 		Children(func() {

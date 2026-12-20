@@ -75,7 +75,7 @@ func (e *EditorState) canvasSnapInput(tool canvas.Tool, ix, iy float32, mods ui.
 }
 
 func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
-	vp := ui.Box(c).Absolute().Fill().Background(tk.canvasBg)
+	vp := ui.Box(c.Key("studio-canvas-viewport")).Absolute().Fill().Background(tk.canvasBg)
 	vpHovered := vp.Hovered()
 	mods := c.Modifiers()
 	altLineMode := mods&ui.Alt != 0
