@@ -102,6 +102,7 @@ type App struct {
 	historyDataDir     string
 	windowCaptureStyle WindowCaptureStyle
 	pinLockAspectRatio bool
+	shapeFilled        bool
 
 	// Offline OCR engine selection, preferences & on-demand PP-OCRv6 model manager
 	ocrEngine       ocr.Engine

@@ -87,6 +87,7 @@ type persistedSettings struct {
 	PersistHistory     *bool             `json:"persist_history,omitempty"`
 	WindowCaptureStyle *string           `json:"window_capture_style,omitempty"`
 	PinLockAspectRatio *bool             `json:"pin_lock_aspect_ratio,omitempty"`
+	ShapeFilled        *bool             `json:"shape_filled,omitempty"`
 	OCREngine          *string           `json:"ocr_engine,omitempty"`
 	OCRAutoCopy        *bool             `json:"ocr_auto_copy,omitempty"`
 	ShortcutOCR        *string           `json:"shortcut_ocr,omitempty"` // legacy read-only fallback
@@ -208,6 +209,9 @@ func (a *App) LoadSettings() error {
 	if ps.PinLockAspectRatio != nil {
 		a.pinLockAspectRatio = *ps.PinLockAspectRatio
 	}
+	if ps.ShapeFilled != nil {
+		a.shapeFilled = *ps.ShapeFilled
+	}
 	if ps.OCREngine != nil {
 		a.ocrEngine = ocr.NormalizeEngine(*ps.OCREngine)
 	}
@@ -245,7 +249,12 @@ func (a *App) LoadSettings() error {
 	if ps.ShowDockIcon != nil {
 		a.showDockIcon = *ps.ShowDockIcon
 	}
+	shapeFilled := a.shapeFilled
+	ed := a.editor
 	a.mu.Unlock()
+	if ed != nil {
+		ed.shapeFilled = shapeFilled
+	}
 	return nil
 }
 
@@ -260,6 +269,7 @@ func (a *App) SaveSettings() error {
 	persistHistory := a.persistHistory
 	winCapStyle := string(normalizeWindowCaptureStyle(string(a.windowCaptureStyle)))
 	pinLockAspect := a.pinLockAspectRatio
+	shapeFilled := a.shapeFilled
 	ocrEng := string(ocr.NormalizeEngine(string(a.ocrEngine)))
 	ocrAutoCopy := a.ocrAutoCopy
 	redactKw := a.redactKeywords
@@ -285,6 +295,7 @@ func (a *App) SaveSettings() error {
 		PersistHistory:     &persistHistory,
 		WindowCaptureStyle: &winCapStyle,
 		PinLockAspectRatio: &pinLockAspect,
+		ShapeFilled:        &shapeFilled,
 		OCREngine:          &ocrEng,
 		OCRAutoCopy:        &ocrAutoCopy,
 		LocalShortcuts:     localOverrides,
@@ -356,6 +367,44 @@ func (a *App) SetPinLockAspectRatio(on bool) {
 		p.syncWindowConstraints()
 	}
 	_ = a.SaveSettings()
+}
+
+// ShapeFilled reports whether rectangle and ellipse annotations default to translucent fill.
+func (a *App) ShapeFilled() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.shapeFilled
+}
+
+// SetShapeFilled updates and persists the default translucent fill preference for shape annotations,
+// keeping Studio and any open capture overlay synchronized.
+func (a *App) SetShapeFilled(on bool) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	changed := a.shapeFilled != on
+	a.shapeFilled = on
+	ed := a.editor
+	ov := a.activeOverlay
+	a.mu.Unlock()
+	if ed != nil {
+		ed.shapeFilled = on
+	}
+	if ov != nil {
+		ov.closedMu.Lock()
+		panes := append([]*overlayPane(nil), ov.panes...)
+		ov.closedMu.Unlock()
+		for _, p := range panes {
+			p.shapeFilled = on
+		}
+	}
+	if changed {
+		_ = a.SaveSettings()
+	}
 }
 
 // OCREngine returns the user's selected offline OCR engine.

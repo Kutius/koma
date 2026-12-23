@@ -30,7 +30,8 @@ type annotSession struct {
 	hasCustomColor   bool
 	eyedropperActive bool
 	strokeWidth      float32
-	filled           bool
+	shapeFilled      bool
+	textFilled       bool
 	rounded          bool
 	fontFamily       string
 	fontSize         float64
@@ -77,10 +78,11 @@ type annotSession struct {
 	textEditDragStartY float32
 	textEditDragOrig   canvas.PointF
 
-	maxBlockSize    int
-	displayScale    float32 // physical image pixels per logical DIP (e.g. 2.0 on macOS Retina)
-	onPushUndo      func()
-	onMarkRasterDir func()
+	maxBlockSize        int
+	displayScale        float32 // physical image pixels per logical DIP (e.g. 2.0 on macOS Retina)
+	onPushUndo          func()
+	onMarkRasterDir     func()
+	onShapeFilledChange func(bool)
 }
 
 func (s *annotSession) pxScale() float32 {
@@ -191,7 +193,7 @@ func (s *annotSession) syncPropsFromAnnotation(ann canvas.Annotation) {
 	case canvas.ToolText:
 		s.fontFamily = ann.FontFamily
 		s.fontSize = float64(canvas.ClampFontSize(ann.FontSize / s.pxScale()))
-		s.filled = ann.Filled
+		s.textFilled = ann.Filled
 	case canvas.ToolCounter:
 		s.counterSize = canvas.CounterRadius(ann) / s.pxScale()
 	case canvas.ToolPixelate:
@@ -203,7 +205,6 @@ func (s *annotSession) syncPropsFromAnnotation(ann canvas.Annotation) {
 		if ann.StrokeWidth > 0 {
 			s.strokeWidth = ann.StrokeWidth / s.pxScale()
 		}
-		s.filled = ann.Filled
 	case canvas.ToolLoupe:
 		s.loupeZoom = canvas.ClampLoupeZoom(ann.LoupeZoom)
 		s.loupeRect = ann.LoupeRect
@@ -568,7 +569,7 @@ func (s *annotSession) commitTextEdit() {
 		ann.Text = val
 		ann.FontFamily = s.fontFamily
 		ann.FontSize = fs
-		ann.Filled = s.filled
+		ann.Filled = s.textFilled
 		ann.Color = s.activeColor()
 		s.setSelectedAnnotation(idx)
 		return
@@ -582,7 +583,7 @@ func (s *annotSession) commitTextEdit() {
 		Color:      s.activeColor(),
 		FontFamily: s.fontFamily,
 		FontSize:   fs,
-		Filled:     s.filled,
+		Filled:     s.textFilled,
 		Text:       val,
 	})
 	s.setSelectedAnnotation(len(s.annotations) - 1)
@@ -741,7 +742,7 @@ func (s *annotSession) beginDraft(tool canvas.Tool, x, y float32, clearSelection
 		End:            pt,
 		Color:          s.activeColor(),
 		StrokeWidth:    s.strokeWidth * s.pxScale(),
-		Filled:         s.filled,
+		Filled:         (tool == canvas.ToolRect || tool == canvas.ToolEllipse) && s.shapeFilled,
 		Rounded:        s.rounded,
 		BlockSize:      max(6, int(math.Round(s.blockSize*float64(s.pxScale())))),
 		MosaicStyle:    s.mosaicStyle,
@@ -938,7 +939,7 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 		radius    float32
 		glassKind = glasswork.KindLight
 	)
-	if s.filled {
+	if s.textFilled {
 		txtCol = canvas.ContrastInk(accentCol)
 		caretCol = txtCol
 		sepCol = txtCol.Alpha(0.18)
@@ -963,7 +964,7 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 		AlignItems(ui.Start).
 		Transition(glasswork.ToolbarAppearTransition(4))
 
-	if s.filled {
+	if s.textFilled {
 		ringTint := accentCol.Alpha(0.34)
 		if canvas.RelativeLuminance(accentCol) < 0.08 {
 			ringTint = ui.RGBA(255, 255, 255, 0.24)
@@ -996,7 +997,7 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 			gripAlpha = 0.72
 		}
 		dotCol := txtCol.Alpha(gripAlpha)
-		if !s.filled {
+		if !s.textFilled {
 			dotCol = glassKind.Inks().Secondary.Alpha(gripAlpha + 0.10)
 		}
 		grip.HandleInput(func(ev ui.InputEvent) bool {
@@ -1076,7 +1077,7 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 				Cursor(ui.CursorPointer).
 				Tooltip("确认 (Enter · Shift+Enter 换行)")
 			var btnBg, btnFg ui.Color
-			if s.filled {
+			if s.textFilled {
 				btnBg = txtCol.Alpha(0.16)
 				if confirmBtn.Hovered() {
 					btnBg = txtCol.Alpha(0.26)
@@ -1345,11 +1346,11 @@ func (s *annotSession) renderTextControls(c *ui.Context, th subBarTheme, sliderW
 		FontSize(11.5).FontWeight(600).TextColor(th.inks.Primary).SingleLine().Shrink(0).
 		ContentTransition(glasswork.ContentNumeric)
 	glassSep(c, th.inks)
-	if glassChipTip(c, th.inks, "底色", "为文字添加色块背景", s.filled) {
-		s.filled = !s.filled
+	if glassChipTip(c, th.inks, "底色", "为文字添加色块背景", s.textFilled) {
+		s.textFilled = !s.textFilled
 		if ann := s.selectedAnn(); !s.textEditing && ann != nil && ann.Kind == canvas.ToolText {
 			s.pushUndo()
-			ann.Filled = s.filled
+			ann.Filled = s.textFilled
 		}
 		if s.textEditing {
 			s.textEditNeedFocus = true
@@ -1457,6 +1458,13 @@ func (s *annotSession) renderCutoutControls(c *ui.Context, th subBarTheme) {
 	})
 }
 
+func (s *annotSession) setShapeFilledPref(on bool) {
+	s.shapeFilled = on
+	if s.onShapeFilledChange != nil {
+		s.onShapeFilledChange(on)
+	}
+}
+
 func (s *annotSession) renderShapeOptionChips(c *ui.Context, th subBarTheme, activeTool canvas.Tool) {
 	if activeTool == canvas.ToolArrow || activeTool == canvas.ToolLine {
 		if th.onSwitchTool != nil {
@@ -1484,11 +1492,20 @@ func (s *annotSession) renderShapeOptionChips(c *ui.Context, th subBarTheme, act
 		return
 	}
 	glassSep(c, th.inks)
-	if glassChipTip(c, th.inks, "填充", "开启或关闭半透明填充", s.filled) {
-		s.filled = !s.filled
-		if ann := s.selectedAnn(); ann != nil && (ann.Kind == canvas.ToolRect || ann.Kind == canvas.ToolEllipse) {
+	selectedShape := s.selectedAnn()
+	if selectedShape != nil && selectedShape.Kind != canvas.ToolRect && selectedShape.Kind != canvas.ToolEllipse {
+		selectedShape = nil
+	}
+	fillActive := s.shapeFilled
+	if selectedShape != nil {
+		fillActive = selectedShape.Filled
+	}
+	if glassChipTip(c, th.inks, "填充", "开启或关闭半透明填充", fillActive) {
+		next := !fillActive
+		s.setShapeFilledPref(next)
+		if selectedShape != nil {
 			s.pushUndo()
-			ann.Filled = s.filled
+			selectedShape.Filled = next
 		}
 	}
 }

@@ -113,6 +113,10 @@ func NewEditorState(a *App) *EditorState {
 	}
 	e.annotSession = newAnnotSession(36, e.pushUndo, func() { e.rasterDirty = true })
 	e.annotSession.fontFamily = e.app.AnnotationFont()
+	e.annotSession.shapeFilled = e.app.ShapeFilled()
+	if e.app != nil {
+		e.annotSession.onShapeFilledChange = e.app.SetShapeFilled
+	}
 	return e
 }
 

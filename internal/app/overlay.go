@@ -1056,7 +1056,11 @@ func newOverlayPane(session *overlaySession, d mygo.Display, cap winapi.MonitorC
 	}
 	p.annotSession = newAnnotSession(32, p.pushUndo, func() { p.effectDirty = true })
 	p.annotSession.displayScale = max(float32(1), (scaleX+scaleY)*0.5)
-	p.annotSession.fontFamily = p.sessionApp().AnnotationFont()
+	if app := p.sessionApp(); app != nil {
+		p.annotSession.fontFamily = app.AnnotationFont()
+		p.annotSession.shapeFilled = app.ShapeFilled()
+		p.annotSession.onShapeFilledChange = app.SetShapeFilled
+	}
 	return p
 }
 

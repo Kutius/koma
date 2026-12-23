@@ -574,7 +574,7 @@ func (s *annotSession) makeSnappedAnnotation(kind canvas.Tool, target smartsnap.
 			End:          canvas.PointF{X: float32(r.Max.X), Y: float32(r.Max.Y)},
 			Color:        s.activeColor(),
 			StrokeWidth:  s.strokeWidth * pxSc,
-			Filled:       s.filled,
+			Filled:       s.shapeFilled,
 			Rounded:      target.CornerRadius >= 2*pxSc,
 			CornerRadius: target.CornerRadius,
 		}, true

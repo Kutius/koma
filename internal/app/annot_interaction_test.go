@@ -4,12 +4,15 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
+	"koma/internal/smartsnap"
 	"koma/internal/winapi"
 )
 
@@ -993,5 +996,148 @@ func TestInlineTextOriginExactAlignmentOnEditAndCommit(t *testing.T) {
 	if math.Abs(float64(landedDipX-sClickX)) > 0.5 || math.Abs(float64(landedDipY-sClickY)) > 0.5 {
 		t.Fatalf("Studio committed text jumped: clicked=(%.2f,%.2f) landed=(%.2f,%.2f)",
 			sClickX, sClickY, landedDipX, landedDipY)
+	}
+}
+
+func TestShapeFilledPreferencePersistsAcrossOverlayStudioAndReload(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "settings.json")
+	img := makeTwoToneTestImage(860, 520)
+
+	// 1. Fresh app defaults to hollow shapes (ShapeFilled == false).
+	a := New()
+	a.SetSettingsPath(cfgPath)
+	if a.ShapeFilled() {
+		t.Fatalf("expected default ShapeFilled() == false")
+	}
+
+	// Legacy settings.json without shape_filled also defaults to false.
+	legacyPath := filepath.Join(dir, "legacy.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"save_format":"png"}`), 0o644); err != nil {
+		t.Fatalf("write legacy settings: %v", err)
+	}
+	leg := New()
+	leg.SetSettingsPath(legacyPath)
+	if err := leg.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings(legacy) failed: %v", err)
+	}
+	if leg.ShapeFilled() {
+		t.Fatalf("expected legacy settings without shape_filled to default to false")
+	}
+
+	// 2. Toggle 填充 ON in Overlay -> persists to settings.json, syncs Studio, applies to new rects.
+	h1 := NewTestOverlayView(a, img, canvas.ToolRect)
+	h1.pane.annotations = nil
+	h1.pane.selectedIdx = -1
+	h1.pane.magneticSnap = false
+	tt1 := newFastUITester(h1.View, 860, 520)
+
+	if err := tt1.Click("填充"); err != nil {
+		t.Fatalf("click 填充 in Overlay failed: %v", err)
+	}
+	if !a.ShapeFilled() || !a.editor.shapeFilled {
+		t.Fatalf("expected 填充 toggle to persist and sync Studio: app=%v editor=%v", a.ShapeFilled(), a.editor.shapeFilled)
+	}
+	dragPoints(tt1, 180, 100, 300, 180)
+	if len(h1.pane.annotations) != 1 || !h1.pane.annotations[0].Filled {
+		t.Fatalf("expected newly drawn rect after 填充 ON to be filled, got %+v", h1.pane.annotations)
+	}
+
+	// 3. ToolText (底色) remains independent of shape 填充 preference.
+	tt1.Key(0, ui.KeyT)
+	tt1.ClickAt(420, 150)
+	tt1.Type("纯文本")
+	tt1.Key(0, ui.KeyEnter)
+	if len(h1.pane.annotations) != 2 || h1.pane.annotations[1].Filled {
+		t.Fatalf("expected new ToolText not to inherit shapeFilled, got %+v", h1.pane.annotations)
+	}
+	if err := tt1.Click("底色"); err != nil {
+		t.Fatalf("click 底色 for ToolText failed: %v", err)
+	}
+	if !h1.pane.annotations[1].Filled || !a.ShapeFilled() {
+		t.Fatalf("expected toggling ToolText 底色 to affect text only, textFilled=%v appShapeFilled=%v",
+			h1.pane.annotations[1].Filled, a.ShapeFilled())
+	}
+
+	// 4. Selecting an existing hollow rect must NOT overwrite the remembered ShapeFilled=true preference.
+	h1.pane.annotations = append(h1.pane.annotations, canvas.Annotation{
+		ID:          99,
+		Kind:        canvas.ToolRect,
+		Start:       canvas.PointF{X: 460, Y: 220},
+		End:         canvas.PointF{X: 580, Y: 300},
+		Color:       canvas.DefaultPalette[0].Color,
+		StrokeWidth: 3,
+		Filled:      false,
+		Rounded:     true,
+	})
+	tt1.Key(0, ui.KeyR)
+	tt1.ClickAt(500, 220) // border of hollow rect #99
+	if h1.pane.selectedIdx != 2 {
+		t.Fatalf("expected hollow rect #99 selected, got sel=%d", h1.pane.selectedIdx)
+	}
+	if !a.ShapeFilled() || !h1.pane.shapeFilled {
+		t.Fatalf("selecting an existing hollow rect must not clobber remembered shapeFilled preference")
+	}
+	dragPoints(tt1, 180, 240, 300, 320)
+	if len(h1.pane.annotations) != 4 || !h1.pane.annotations[3].Filled {
+		t.Fatalf("expected new rect drawn after inspecting hollow rect to stay filled, got %+v", h1.pane.annotations)
+	}
+
+	// 5. Next capture overlay (fresh pane) and restarted App both restore ShapeFilled=true.
+	h2 := NewTestOverlayView(a, img, canvas.ToolRect)
+	h2.pane.annotations = nil
+	h2.pane.selectedIdx = -1
+	h2.pane.magneticSnap = false
+	tt2 := newFastUITester(h2.View, 860, 520)
+	dragPoints(tt2, 200, 120, 340, 220)
+	if len(h2.pane.annotations) != 1 || !h2.pane.annotations[0].Filled {
+		t.Fatalf("expected next capture overlay to remember Filled=true, got %+v", h2.pane.annotations)
+	}
+	if snapped, ok := h2.pane.makeSnappedAnnotation(canvas.ToolRect, smartsnap.Target{
+		Valid: true,
+		Rect:  image.Rect(100, 100, 220, 160),
+	}); !ok || !snapped.Filled {
+		t.Fatalf("expected smart-snapped rect to inherit remembered Filled=true, ok=%v ann=%+v", ok, snapped)
+	}
+
+	reloaded := New()
+	reloaded.SetSettingsPath(cfgPath)
+	if err := reloaded.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings failed: %v", err)
+	}
+	if !reloaded.ShapeFilled() || !reloaded.editor.shapeFilled {
+		t.Fatalf("expected reloaded app & Studio to restore ShapeFilled=true: app=%v editor=%v",
+			reloaded.ShapeFilled(), reloaded.editor.shapeFilled)
+	}
+
+	// 6. Toggling 填充 OFF in Studio persists false and propagates to subsequent captures.
+	reloaded.editor.LoadImage(img, "studio-fill-pref")
+	reloaded.editor.selectTool(canvas.ToolRect)
+	reloaded.editor.magneticSnap = false
+	ttStudio := newFastUITester(reloaded.editor.View, 1120, 720)
+	ttStudio.Frame()
+	if err := ttStudio.Click("填充"); err != nil {
+		t.Fatalf("click 填充 in Studio failed: %v", err)
+	}
+	if reloaded.ShapeFilled() {
+		t.Fatalf("expected Studio 填充 toggle to persist ShapeFilled=false")
+	}
+
+	reloaded2 := New()
+	reloaded2.SetSettingsPath(cfgPath)
+	if err := reloaded2.LoadSettings(); err != nil {
+		t.Fatalf("second LoadSettings failed: %v", err)
+	}
+	if reloaded2.ShapeFilled() {
+		t.Fatalf("expected second reload to restore ShapeFilled=false")
+	}
+	h3 := NewTestOverlayView(reloaded2, img, canvas.ToolRect)
+	h3.pane.annotations = nil
+	h3.pane.selectedIdx = -1
+	h3.pane.magneticSnap = false
+	tt3 := newFastUITester(h3.View, 860, 520)
+	dragPoints(tt3, 200, 120, 340, 220)
+	if len(h3.pane.annotations) != 1 || h3.pane.annotations[0].Filled {
+		t.Fatalf("expected overlay after disabling 填充 to draw hollow rect, got %+v", h3.pane.annotations)
 	}
 }
