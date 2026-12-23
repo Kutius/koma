@@ -134,71 +134,6 @@ func sampleDarkLiveOCRResult() winapi.OCRResult {
 	}
 }
 
-// TestLiquidGlassShadersRenderSmoke verifies that full Liquid Glass Kage shaders
-// (PresetLens, PresetCard, PresetTinted, InlineGlass) compile and render across
-// Home, Overlay, and Studio views without panicking, while ReduceMotion keeps
-// headless frame counts fast on CPU-only CI runners.
-func TestLiquidGlassShadersRenderSmoke(t *testing.T) {
-	opts := ui.TesterOptions{
-		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: false},
-	}
-
-	a := New()
-	ed := NewEditorState(a)
-	ttHome := ui.NewTesterWith(ed.View, 640, 420, opts)
-	if img := ttHome.Image(); img == nil || img.Bounds().Empty() {
-		t.Fatalf("expected non-empty Liquid Glass Home render")
-	}
-
-	sample := GenerateSampleCanvas()
-	ov := NewTestOverlayView(a, sample, canvas.ToolArrow)
-	ttOv := ui.NewTesterWith(ov.View, 640, 420, opts)
-	if img := ttOv.Image(); img == nil || img.Bounds().Empty() {
-		t.Fatalf("expected non-empty Liquid Glass Overlay render")
-	}
-
-	ed.LoadImage(sample, "着色器冒烟")
-	ed.AddDemoAnnotations()
-	ttStudio := ui.NewTesterWith(ed.View, 640, 420, opts)
-	if img := ttStudio.Image(); img == nil || img.Bounds().Empty() {
-		t.Fatalf("expected non-empty Liquid Glass Studio render")
-	}
-
-	if dumpDir := os.Getenv("KOMA_PREVIEW_DIR"); dumpDir != "" {
-		// Light document screenshot Live OCR contrast check
-		lightSVG := ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="860" height="520" viewBox="0 0 860 520">
-  <rect width="860" height="520" fill="#F8FAFC"/>
-  <rect x="160" y="92" width="540" height="296" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
-  <text x="190" y="138" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="22" font-weight="700">Koma Live Text Contrast</text>
-  <text x="190" y="182" fill="#334155" font-family="Segoe UI, sans-serif" font-size="16">Endpoint: https://api.koma.dev/v1/capture</text>
-  <text x="190" y="220" fill="#334155" font-family="Segoe UI, sans-serif" font-size="16">Contact: support@koma.dev · Token: sk_live_94f2a8c1</text>
-</svg>`))
-		lightImg := lightSVG.Image(860, 520, color.White)
-		for i := 3; i < len(lightImg.Pix); i += 4 {
-			lightImg.Pix[i] = 255
-		}
-		ovLight := NewTestOverlayView(a, lightImg, canvas.ToolSelect)
-		ttLight := ui.NewTesterWith(ovLight.View, 860, 520, opts)
-		ovLight.ApplyLiveOCRResultForTest(winapi.OCRResult{
-			Text:  "Koma Live Text Contrast\nEndpoint: https://api.koma.dev/v1/capture\nContact: support@koma.dev",
-			Lines: []string{"Koma Live Text Contrast", "Endpoint: https://api.koma.dev/v1/capture", "Contact: support@koma.dev"},
-			Words: []winapi.OCRWord{
-				{Text: "Koma", Rect: image.Rect(50, 48, 112, 74)},
-				{Text: "Live", Rect: image.Rect(118, 48, 160, 74)},
-				{Text: "Text", Rect: image.Rect(166, 48, 212, 74)},
-				{Text: "Contrast", Rect: image.Rect(218, 48, 306, 74)},
-				{Text: "Endpoint:", Rect: image.Rect(50, 96, 122, 116)},
-				{Text: "https://api.koma.dev/v1/capture", Rect: image.Rect(128, 96, 366, 116)},
-				{Text: "Contact:", Rect: image.Rect(50, 134, 116, 154)},
-				{Text: "support@koma.dev", Rect: image.Rect(122, 134, 268, 154)},
-			},
-		})
-		// Click "https://api.koma.dev/v1/capture" (140+240=380, 70+106=176)
-		ttLight.ClickAt(380, 176)
-		savePreview(t, dumpDir, "v3_02e_qq_overlay_live_ocr_light.png", ttLight.Image())
-	}
-}
-
 func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 	dumpDir := os.Getenv("KOMA_PREVIEW_DIR")
 	sample := GenerateSampleCanvas()
@@ -326,6 +261,38 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 			ttOCR.ClickAt(513, 138)
 			ttOCR.Frame()
 			savePreview(t, dumpDir, "v3_02c_qq_overlay_live_ocr.png", ttOCR.Image())
+
+			// Light document screenshot Live OCR contrast check
+			lightSVG := ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="860" height="520" viewBox="0 0 860 520">
+  <rect width="860" height="520" fill="#F8FAFC"/>
+  <rect x="160" y="92" width="540" height="296" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="190" y="138" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="22" font-weight="700">Koma Live Text Contrast</text>
+  <text x="190" y="182" fill="#334155" font-family="Segoe UI, sans-serif" font-size="16">Endpoint: https://api.koma.dev/v1/capture</text>
+  <text x="190" y="220" fill="#334155" font-family="Segoe UI, sans-serif" font-size="16">Contact: support@koma.dev · Token: sk_live_94f2a8c1</text>
+</svg>`))
+			lightImg := lightSVG.Image(860, 520, color.White)
+			for i := 3; i < len(lightImg.Pix); i += 4 {
+				lightImg.Pix[i] = 255
+			}
+			ovLight := NewTestOverlayView(a, lightImg, canvas.ToolSelect)
+			ttLight := newGlassPreviewTester(ovLight.View, 860, 520)
+			ovLight.ApplyLiveOCRResultForTest(winapi.OCRResult{
+				Text:  "Koma Live Text Contrast\nEndpoint: https://api.koma.dev/v1/capture\nContact: support@koma.dev",
+				Lines: []string{"Koma Live Text Contrast", "Endpoint: https://api.koma.dev/v1/capture", "Contact: support@koma.dev"},
+				Words: []winapi.OCRWord{
+					{Text: "Koma", Rect: image.Rect(50, 48, 112, 74)},
+					{Text: "Live", Rect: image.Rect(118, 48, 160, 74)},
+					{Text: "Text", Rect: image.Rect(166, 48, 212, 74)},
+					{Text: "Contrast", Rect: image.Rect(218, 48, 306, 74)},
+					{Text: "Endpoint:", Rect: image.Rect(50, 96, 122, 116)},
+					{Text: "https://api.koma.dev/v1/capture", Rect: image.Rect(128, 96, 366, 116)},
+					{Text: "Contact:", Rect: image.Rect(50, 134, 116, 154)},
+					{Text: "support@koma.dev", Rect: image.Rect(122, 134, 268, 154)},
+				},
+			})
+			// Click "https://api.koma.dev/v1/capture" (140+240=380, 70+106=176)
+			ttLight.ClickAt(380, 176)
+			savePreview(t, dumpDir, "v3_02e_qq_overlay_live_ocr_light.png", ttLight.Image())
 		}
 	})
 

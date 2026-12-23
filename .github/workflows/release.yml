@@ -77,8 +77,10 @@ jobs:
           path: |
             ${{ steps.go-env.outputs.build }}
             ${{ steps.go-env.outputs.mod }}
-          key: release-go-linux-${{ hashFiles('go.mod', 'go.sum') }}
-          restore-keys: release-go-linux-
+          # Share CI's Linux cache key on main so tag builds hit main's warm cache
+          # (tag refs are isolated from previous tags in GitHub Actions cache scope).
+          key: ci-go-linux-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: ci-go-linux-
       - name: Install NSIS and zip
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis zip
       - name: Install rcodesign (Linux macOS bundle signer)

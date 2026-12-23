@@ -79,9 +79,7 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           go build ./internal/winapi ./internal/ocr ./internal/canvas ./internal/redact ./internal/stitch ./internal/qr
-          for pkg in ./internal/winapi ./internal/ocr ./internal/canvas ./internal/redact ./internal/stitch ./internal/qr; do
-            go test -c -o /dev/null "$pkg"
-          done
+          go test -exec=true -vet=off -run='^$' ./internal/winapi ./internal/ocr ./internal/canvas ./internal/redact ./internal/stitch ./internal/qr
       - name: Verify macOS (darwin/arm64) compilation
         env:
           CGO_ENABLED: "0"
@@ -89,16 +87,14 @@ jobs:
           GOARCH: arm64
         run: |
           go build -o /dev/null .
-          for pkg in $(go list ./...); do
-            go test -c -o /dev/null "$pkg"
-          done
-      - name: Verify Windows (amd64, arm64) compilation
+          go test -exec=true -vet=off -run='^$' ./...
+      - name: Verify Windows (arm64) compilation
+        # windows/amd64 is already compiled and tested by the Test (Windows) job.
         env:
           CGO_ENABLED: "0"
           GOOS: windows
-        run: |
-          GOARCH=amd64 go build -o /dev/null .
-          GOARCH=arm64 go build -o /dev/null .
+          GOARCH: arm64
+        run: go build -o /dev/null .
 
   test-macos:
     name: Test (macOS, manual)
