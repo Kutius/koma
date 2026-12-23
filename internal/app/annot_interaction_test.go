@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -1140,4 +1141,118 @@ func TestShapeFilledPreferencePersistsAcrossOverlayStudioAndReload(t *testing.T)
 	if len(h3.pane.annotations) != 1 || h3.pane.annotations[0].Filled {
 		t.Fatalf("expected overlay after disabling 填充 to draw hollow rect, got %+v", h3.pane.annotations)
 	}
+}
+
+func TestInlineTextGripDragTracksPointerOneToOneWithMotion(t *testing.T) {
+	// Regression test: with animations enabled (ReduceMotion: false), multi-step
+	// dragging of the inline text composer's grip handle must track the pointer
+	// 1:1 with zero spring-lag feedback oscillation, and restore typing focus on release.
+	runOverlay := func(name string, imgW, imgH, viewW, viewH int) {
+		t.Run(name, func(t *testing.T) {
+			a := New()
+			img := makeTwoToneTestImage(imgW, imgH)
+			session := newOverlaySession(a, captureModeArea)
+			scale := float64(imgW) / float64(viewW)
+			disp := mygo.Display{Bounds: mygo.Rectangle{Width: viewW, Height: viewH}, ScaleFactor: scale, Primary: true}
+			cap := winapi.MonitorCapture{
+				Monitor: winapi.Monitor{Bounds: img.Bounds(), DPI: int(96 * scale), Scale: scale, Primary: true},
+				Image:   img,
+			}
+			p := newOverlayPane(session, disp, cap, nil)
+			session.panes = []*overlayPane{p}
+			p.hasSelection = true
+			p.selX0, p.selY0, p.selX1, p.selY1 = 80, 50, float32(viewW-80), float32(viewH-50)
+			p.activeTool = canvas.ToolText
+
+			tt := ui.NewTesterWith(p.view, viewW, viewH, ui.TesterOptions{
+				Preferences: ui.Preferences{ReduceMotion: false, ReduceTransparency: true},
+			})
+			tt.Frame()
+			tt.ClickAt(320, 220)
+			if !p.textEditing {
+				t.Fatalf("expected inline text editor open")
+			}
+			tt.Type("Hello")
+			startPt := p.textEditPt
+
+			// Grab the leading grip immediately (while Enter animation may still be active)
+			// and drag right-down then back left-up across multiple frames.
+			gx, gy := float32(320-inlineTextOriginOffX+15), float32(220-inlineTextOriginOffY+15)
+			tt.Press(gx, gy)
+			deltas := [][2]float32{
+				{15, 8}, {30, 16}, {55, 28}, {90, 44}, {135, 64},
+				{100, 40}, {60, 10}, {20, -25}, {-30, -40},
+			}
+			var lastX, lastY float32
+			for i, d := range deltas {
+				tt.Advance(16 * time.Millisecond)
+				lastX, lastY = gx+d[0], gy+d[1]
+				tt.Move(lastX, lastY)
+				wantX := startPt.X + d[0]*float32(scale)
+				wantY := startPt.Y + d[1]*float32(scale)
+				if math.Abs(float64(p.textEditPt.X-wantX)) > 1.0 || math.Abs(float64(p.textEditPt.Y-wantY)) > 1.0 {
+					t.Fatalf("step %d: textEditPt=(%.2f,%.2f), want (%.2f,%.2f)",
+						i, p.textEditPt.X, p.textEditPt.Y, wantX, wantY)
+				}
+			}
+			tt.Release(lastX, lastY)
+			if p.textEditDragging || !p.textEditing {
+				t.Fatalf("expected drag ended while staying in text editing: dragging=%v editing=%v", p.textEditDragging, p.textEditing)
+			}
+			// Focus must return to the TextArea so typing continues seamlessly.
+			tt.Type("!")
+			tt.Key(0, ui.KeyEnter)
+			if len(p.annotations) != 1 || p.annotations[0].Text != "Hello!" {
+				t.Fatalf("expected committed text 'Hello!' after grip drag, got %+v", p.annotations)
+			}
+		})
+	}
+
+	runOverlay("Overlay_1x", 860, 520, 860, 520)
+	runOverlay("Overlay_2x_HiDPI", 1720, 1040, 860, 520)
+
+	t.Run("Studio_Zoomed", func(t *testing.T) {
+		a := New()
+		ed := NewEditorState(a)
+		ed.LoadImage(makeTwoToneTestImage(800, 500), "studio-grip-drag")
+		ed.selectTool(canvas.ToolText)
+
+		tt := ui.NewTesterWith(ed.View, 1120, 720, ui.TesterOptions{
+			Preferences: ui.Preferences{ReduceMotion: false, ReduceTransparency: true},
+		})
+		tt.Frame()
+		ed.zoom = 1.5
+		tt.Frame()
+
+		cx := ed.panX + 220*ed.zoom
+		cy := ed.panY + 150*ed.zoom
+		tt.ClickAt(cx, cy)
+		if !ed.textEditing {
+			t.Fatalf("expected Studio inline text editor open")
+		}
+		tt.Type("Studio")
+		startPt := ed.textEditPt
+
+		gx, gy := cx-inlineTextOriginOffX+15, cy-inlineTextOriginOffY+15
+		tt.Press(gx, gy)
+		deltas := [][2]float32{{18, 9}, {42, 24}, {78, 45}, {120, 66}, {60, 30}}
+		var lastX, lastY float32
+		for i, d := range deltas {
+			tt.Advance(16 * time.Millisecond)
+			lastX, lastY = gx+d[0], gy+d[1]
+			tt.Move(lastX, lastY)
+			wantX := startPt.X + d[0]/ed.zoom
+			wantY := startPt.Y + d[1]/ed.zoom
+			if math.Abs(float64(ed.textEditPt.X-wantX)) > 1.0 || math.Abs(float64(ed.textEditPt.Y-wantY)) > 1.0 {
+				t.Fatalf("Studio step %d: textEditPt=(%.2f,%.2f), want (%.2f,%.2f)",
+					i, ed.textEditPt.X, ed.textEditPt.Y, wantX, wantY)
+			}
+		}
+		tt.Release(lastX, lastY)
+		tt.Type(" OK")
+		tt.Key(0, ui.KeyEnter)
+		if len(ed.annotations) != 1 || ed.annotations[0].Text != "Studio OK" {
+			t.Fatalf("expected committed Studio text 'Studio OK', got %+v", ed.annotations)
+		}
+	})
 }

@@ -73,10 +73,10 @@ type annotSession struct {
 	textEditVal        string
 	textEditHandle     ui.Handle
 	textEditNeedFocus  bool
-	textEditDragging   bool
-	textEditDragStartX float32
-	textEditDragStartY float32
-	textEditDragOrig   canvas.PointF
+	textEditDragging  bool
+	textEditDragAccX  float32
+	textEditDragAccY  float32
+	textEditDragOrig  canvas.PointF
 
 	maxBlockSize        int
 	displayScale        float32 // physical image pixels per logical DIP (e.g. 2.0 on macOS Retina)
@@ -956,13 +956,15 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 		radius = clamp32(cfg.fontSize*0.48, 10, 14)
 	}
 
+	wrapTr := glasswork.ToolbarAppearTransition(4)
+	wrapTr.Colors = true // animate enter/exit & fill colors only; keep Position/Size immediate during drag & typing
 	wrap := ui.Row(c.Key(cfg.keyPrefix+"-wrap")).
 		Absolute().Left(cfg.left).Top(cfg.top).MaxWidth(cfg.maxWrapW).
 		Padding(inlineTextWrapPadTop, inlineTextWrapPadRight, inlineTextWrapPadBot, inlineTextWrapPadLeft).
 		Gap(inlineTextWrapGap).
 		Radius(radius).
 		AlignItems(ui.Start).
-		Transition(glasswork.ToolbarAppearTransition(4))
+		Transition(wrapTr)
 
 	if s.textFilled {
 		ringTint := accentCol.Alpha(0.34)
@@ -992,6 +994,22 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 			Size(inlineTextGripW, singleLineH).
 			Shrink(0).
 			Cursor(ui.CursorMove)
+		dx, dy, dragging := grip.Dragged()
+		if dragging {
+			if !s.textEditDragging {
+				s.textEditDragging = true
+				s.textEditDragOrig = s.textEditPt
+				s.textEditDragAccX, s.textEditDragAccY = 0, 0
+			}
+			if dx != 0 || dy != 0 {
+				s.textEditDragAccX += dx
+				s.textEditDragAccY += dy
+				s.textEditPt = cfg.clampDrag(s.textEditDragOrig, s.textEditDragAccX, s.textEditDragAccY)
+			}
+		} else if s.textEditDragging {
+			s.textEditDragging = false
+			s.textEditNeedFocus = true
+		}
 		gripAlpha := float32(0.36)
 		if grip.Hovered() || s.textEditDragging {
 			gripAlpha = 0.72
@@ -1000,31 +1018,6 @@ func (s *annotSession) renderInlineTextEditorWidget(c *ui.Context, cfg inlineTex
 		if !s.textFilled {
 			dotCol = glassKind.Inks().Secondary.Alpha(gripAlpha + 0.10)
 		}
-		grip.HandleInput(func(ev ui.InputEvent) bool {
-			switch ev.Kind {
-			case ui.InputPointerDown:
-				if ev.Button != 0 {
-					return false
-				}
-				s.textEditDragging = true
-				s.textEditDragStartX, s.textEditDragStartY = cfg.left+ev.X, cfg.top+ev.Y
-				s.textEditDragOrig = s.textEditPt
-				return true
-			case ui.InputPointerMove:
-				if !s.textEditDragging {
-					return false
-				}
-				s.textEditPt = cfg.clampDrag(s.textEditDragOrig, cfg.left+ev.X-s.textEditDragStartX, cfg.top+ev.Y-s.textEditDragStartY)
-				return true
-			case ui.InputPointerUp:
-				if s.textEditDragging {
-					s.textEditDragging = false
-					s.textEditNeedFocus = true
-					return true
-				}
-			}
-			return false
-		})
 		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
 			drawInlineTextGrip(pt, r, dotCol)
 		})
