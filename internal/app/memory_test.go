@@ -290,3 +290,82 @@ func TestOverlaySplicedImgCollectedOnClose(t *testing.T) {
 	}
 	runtime.KeepAlive(ov)
 }
+
+func TestEditorCloseToTrayReturnsHomeAndReleasesAllBuffers(t *testing.T) {
+	a := New()
+	img := makeSolidTestImage(400, 300, color.RGBA{R: 42, G: 128, B: 210, A: 255})
+	a.OpenImageInEditor(img, "dismissed-edit")
+	if a.editor.baseImg == nil || a.editor.activeHistoryID == 0 {
+		t.Fatalf("expected Studio to hold opened image and linked history ID")
+	}
+	a.editor.annotations = []canvas.Annotation{
+		{ID: 1, Kind: canvas.ToolRect, Start: canvas.PointF{X: 20, Y: 20}, End: canvas.PointF{X: 120, Y: 90}, Color: ui.Hex("#FF3B30"), StrokeWidth: 3},
+	}
+	a.editor.pushUndo()
+	a.editor.historyOpen = true
+	a.editor.captureOpen = true
+	a.editor.OpenSettings()
+	a.editor.SetToast("临时提示")
+
+	weakBase := weak.Make(a.editor.baseImg)
+	weakBmp := weak.Make(a.editor.rasterBmp)
+	img = nil
+
+	a.editor.CloseToTray()
+	if a.editor.baseImg != nil || len(a.editor.basePNG) != 0 || a.editor.rasterImg != nil || a.editor.rasterBmp != nil {
+		t.Fatalf("expected CloseToTray to release all document image/PNG/bitmap buffers")
+	}
+	if len(a.editor.annotations) != 0 || a.editor.activeHistoryID != 0 {
+		t.Fatalf("expected CloseToTray to clear dismissed annotations and activeHistoryID")
+	}
+	if a.editor.historyOpen || a.editor.captureOpen || a.editor.settingsOpen || a.editor.toastMsg != "" {
+		t.Fatalf("expected CloseToTray to dismiss transient panels and toast")
+	}
+
+	runtime.GC()
+	runtime.GC()
+	if weakBase.Value() != nil || weakBmp.Value() != nil {
+		t.Fatalf("expected dismissed baseImg and rasterBmp to be garbage-collected after CloseToTray")
+	}
+
+	// Reopening Studio from tray must land cleanly on the Home stage rather than resurrecting the closed page.
+	a.ShowEditor()
+	if a.editor.baseImg != nil || len(a.editor.basePNG) != 0 {
+		t.Fatalf("expected ShowEditor after CloseToTray to stay on Home stage (baseImg == nil)")
+	}
+	// The screenshot remains available in Recent Captures if the user wants it later.
+	if len(a.history) != 1 {
+		t.Fatalf("expected closed capture to remain accessible in History, got %d entries", len(a.history))
+	}
+	runtime.KeepAlive(a)
+}
+
+func TestDeleteActiveHistoryEntryDismissesStudioDocument(t *testing.T) {
+	a := New()
+	img1 := makeSolidTestImage(320, 200, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+	img2 := makeSolidTestImage(320, 200, color.RGBA{R: 40, G: 50, B: 60, A: 255})
+
+	a.OpenImageInEditor(img1, "first")
+	id1 := a.editor.activeHistoryID
+	a.OpenImageInEditor(img2, "second")
+	id2 := a.editor.activeHistoryID
+	if id1 == 0 || id2 == 0 || id1 == id2 {
+		t.Fatalf("expected distinct history IDs, got id1=%d id2=%d", id1, id2)
+	}
+
+	// Deleting a different (inactive) history entry must keep the active Studio document intact.
+	a.DeleteHistoryEntry(id1)
+	if a.editor.baseImg == nil || a.editor.activeHistoryID != id2 {
+		t.Fatalf("deleting inactive history entry should not clear active Studio document")
+	}
+
+	// Deleting the currently open history entry dismisses Studio back to Home and won't reappear on tray open.
+	a.DeleteHistoryEntry(id2)
+	if a.editor.baseImg != nil || len(a.editor.basePNG) != 0 || a.editor.activeHistoryID != 0 {
+		t.Fatalf("expected deleting active history entry to dismiss Studio document back to Home")
+	}
+	a.ShowEditor()
+	if a.editor.baseImg != nil {
+		t.Fatalf("expected ShowEditor after deleting active history entry to stay on Home stage")
+	}
+}

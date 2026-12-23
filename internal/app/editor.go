@@ -20,8 +20,9 @@ import (
 type EditorState struct {
 	app *App
 
-	baseImg *image.RGBA
-	basePNG []byte // compressed backing copy so ParkForTray drops uncompressed RGBA cleanly
+	baseImg         *image.RGBA
+	basePNG         []byte // compressed backing copy so ParkForTray drops uncompressed RGBA cleanly
+	activeHistoryID int    // history entry ID currently open in Studio (0 when detached)
 	annotSession
 
 	undoStack []canvas.Snapshot
@@ -302,6 +303,7 @@ func (e *EditorState) loadOwnedImage(img *image.RGBA, pngBytes []byte, title str
 		return
 	}
 	e.cancelTextEdit()
+	e.activeHistoryID = 0
 	e.resetDocumentState(true)
 	e.tool = canvas.ToolSelect
 	e.displayScale = float32(canvas.ReadPNGScale(pngBytes))
@@ -316,12 +318,26 @@ func (e *EditorState) loadOwnedImage(img *image.RGBA, pngBytes []byte, title str
 func (e *EditorState) ClearDocument() {
 	e.cancelTextEdit()
 	e.captureOpen = false
+	e.activeHistoryID = 0
 	e.resetDocumentState(true)
 	e.baseImg = nil
 	e.basePNG = nil
 	e.rasterBmp = nil
 	e.loupe.release()
 	reclaimMemoryAsync()
+}
+
+// CloseToTray dismisses the active Studio document and transient overlays when
+// closing the Studio window to the system tray so reopening Koma from the tray
+// opens cleanly on the Home stage rather than resurrecting a closed session.
+func (e *EditorState) CloseToTray() {
+	e.ClearDocument()
+	e.historyOpen = false
+	e.CloseSettings()
+	e.toastMsg = ""
+	e.toastUntil = time.Time{}
+	e.toastHasSwatch = false
+	e.tool = canvas.ToolSelect
 }
 
 // ParkForTray releases uncompressed RGBA buffers, GPU bitmaps, and undo snapshots

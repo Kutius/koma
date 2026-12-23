@@ -477,8 +477,9 @@ func (a *App) openEditorWindow(startHidden bool) *mygo.Window {
 	}
 
 	// Hide Studio to the system tray on close instead of destroying it, keeping
-	// MyGo's shared D3D11 device warm for instant hotkeys while ParkForTray()
-	// releases uncompressed editor bitmaps, raster caches, and undo snapshots.
+	// MyGo's shared D3D11 device warm for instant hotkeys while CloseToTray()
+	// dismisses the closed document and releases all editor buffers so reopening
+	// from the tray lands cleanly on the Home stage.
 	w.OnClose(func(e *mygo.CloseEvent) {
 		a.mu.Lock()
 		quitting := a.quitting
@@ -491,7 +492,7 @@ func (a *App) openEditorWindow(startHidden bool) *mygo.Window {
 			a.mu.Lock()
 			a.editorHidden = true
 			a.mu.Unlock()
-			a.editor.ParkForTray()
+			a.editor.CloseToTray()
 			reclaimMemoryAsync()
 			a.scheduleTrayTrim()
 		}
@@ -507,7 +508,7 @@ func (a *App) openEditorWindow(startHidden bool) *mygo.Window {
 		}
 		a.mu.Unlock()
 		if isCurrent && !quitting {
-			a.editor.ParkForTray()
+			a.editor.CloseToTray()
 			reclaimMemoryAsync()
 			a.scheduleTrayTrim()
 		}
@@ -931,7 +932,7 @@ func (a *App) openImageInEditorWithAnnotationsScaleAndTool(img *image.RGBA, anns
 		displayScale = 1
 	}
 	pngBytes, _ := canvas.EncodePNGWithScale(img, float64(displayScale))
-	a.AddHistoryEntryWithPNG(img, pngBytes, title)
+	histID := a.AddHistoryEntryWithPNG(img, pngBytes, title)
 	w := a.ensureEditorWindow()
 	a.mu.Lock()
 	a.editorHidden = false
@@ -939,6 +940,7 @@ func (a *App) openImageInEditorWithAnnotationsScaleAndTool(img *image.RGBA, anns
 
 	apply := func() {
 		a.editor.loadOwnedImage(img, pngBytes, title)
+		a.editor.activeHistoryID = histID
 		a.editor.displayScale = displayScale
 		if initialTool != canvas.ToolSelect {
 			a.editor.selectTool(initialTool)
@@ -973,15 +975,15 @@ func (a *App) AddHistoryEntry(img *image.RGBA, title string) {
 
 // AddHistoryEntryWithPNG appends a screenshot using already-encoded PNG bytes so callers
 // that just encoded for clipboard or pin avoid a second full PNG compression pass.
-func (a *App) AddHistoryEntryWithPNG(img *image.RGBA, pngBytes []byte, title string) {
+func (a *App) AddHistoryEntryWithPNG(img *image.RGBA, pngBytes []byte, title string) int {
 	if img == nil {
-		return
+		return 0
 	}
 	if len(pngBytes) == 0 {
 		var err error
 		pngBytes, err = canvas.EncodePNG(img)
 		if err != nil {
-			return
+			return 0
 		}
 	}
 	thumbRGBA := canvas.MakeThumbnail(img, 240, 150)
@@ -1012,6 +1014,7 @@ func (a *App) AddHistoryEntryWithPNG(img *image.RGBA, pngBytes []byte, title str
 	if w != nil && !hidden {
 		w.Update(func() {})
 	}
+	return entry.ID
 }
 
 func (a *App) trimHistoryLocked() {
@@ -1036,7 +1039,8 @@ func (a *App) trimHistoryLocked() {
 	}
 }
 
-// DeleteHistoryEntry removes a history item by ID and frees its buffers.
+// DeleteHistoryEntry removes a history item by ID, dismisses it if currently open in Studio,
+// and frees its buffers.
 func (a *App) DeleteHistoryEntry(id int) {
 	a.mu.Lock()
 	removed := false
@@ -1050,7 +1054,21 @@ func (a *App) DeleteHistoryEntry(id int) {
 		}
 	}
 	persist := a.persistHistory
+	w := a.editorWin
+	ed := a.editor
 	a.mu.Unlock()
+	if removed && ed != nil {
+		clearIfActive := func() {
+			if ed.activeHistoryID == id {
+				ed.ClearDocument()
+			}
+		}
+		if w != nil {
+			w.Update(clearIfActive)
+		} else {
+			clearIfActive()
+		}
+	}
 	if removed && persist {
 		a.scheduleHistoryDiskSync()
 	}

@@ -742,6 +742,7 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 					if card.Clicked() && !actionClicked {
 						if img := it.DecodeImage(); img != nil {
 							e.loadOwnedImage(img, it.PNG, it.Title)
+							e.activeHistoryID = it.ID
 						}
 					}
 				}
@@ -1236,6 +1237,7 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 				if card.Clicked() && !actionClicked {
 					if img := it.DecodeImage(); img != nil {
 						e.loadOwnedImage(img, it.PNG, it.Title)
+						e.activeHistoryID = it.ID
 					}
 				}
 			}
