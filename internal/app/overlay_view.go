@@ -263,6 +263,11 @@ func (p *overlayPane) handleOverlayShortcuts(c *ui.Context, viewW, viewH float32
 			p.cancelTextEdit()
 			return true
 		}
+		if p.moreMenuOpen || p.barCtxOpen {
+			p.moreMenuOpen = false
+			p.barCtxOpen = false
+			return true
+		}
 		if p.liveOCR.Active {
 			p.exitLiveOCR()
 			return true
@@ -800,6 +805,11 @@ func (p *overlayPane) handleOverlayPointerDown(ev ui.InputEvent, viewW, viewH fl
 	p.seededHover = false
 	p.pendingRightExit = false
 	p.pendingDblClickCopy = false
+	if (ev.Button == 0 || ev.Button == 1) && (p.moreMenuOpen || p.barCtxOpen) {
+		p.moreMenuOpen = false
+		p.barCtxOpen = false
+		return true
+	}
 	if ev.Button == 1 {
 		if p.eyedropperActive {
 			p.cancelEyedropper()

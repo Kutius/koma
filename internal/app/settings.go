@@ -162,8 +162,11 @@ type persistedSettings struct {
 	RedactKeywords     *string           `json:"redact_keywords,omitempty"`
 	UIFont             *string           `json:"ui_font,omitempty"`
 	AnnotationFont     *string           `json:"annotation_font,omitempty"`
-	ShowMenuBarIcon    *bool             `json:"show_menu_bar_icon,omitempty"`
-	ShowDockIcon       *bool             `json:"show_dock_icon,omitempty"`
+	ShowMenuBarIcon     *bool             `json:"show_menu_bar_icon,omitempty"`
+	ShowDockIcon        *bool             `json:"show_dock_icon,omitempty"`
+	OverlayToolbarPreset *string          `json:"overlay_toolbar_preset,omitempty"`
+	OverlayToolbarItems  *[]string        `json:"overlay_toolbar_items,omitempty"`
+	OverlayAutoHideUndo  *bool            `json:"overlay_auto_hide_undo,omitempty"`
 }
 
 func (ps *persistedSettings) hotkeyField(action HotkeyAction) **string {
@@ -345,6 +348,26 @@ func (a *App) LoadSettings() error {
 	if ps.ShowDockIcon != nil {
 		a.showDockIcon = *ps.ShowDockIcon
 	}
+	autoHideUndo := a.overlayToolbar.AutoHideUndo
+	if ps.OverlayAutoHideUndo != nil {
+		autoHideUndo = *ps.OverlayAutoHideUndo
+	}
+	if ps.OverlayToolbarPreset != nil || ps.OverlayToolbarItems != nil {
+		presetRaw := string(OverlayToolbarPresetStandard)
+		if ps.OverlayToolbarPreset != nil {
+			presetRaw = *ps.OverlayToolbarPreset
+		} else if ps.OverlayToolbarItems != nil {
+			presetRaw = string(OverlayToolbarPresetCustom)
+		}
+		var itemsRaw []string
+		hasItems := ps.OverlayToolbarItems != nil
+		if hasItems {
+			itemsRaw = *ps.OverlayToolbarItems
+		}
+		a.overlayToolbar = overlayToolbarConfigFromPersisted(presetRaw, itemsRaw, hasItems, autoHideUndo)
+	} else {
+		a.overlayToolbar.AutoHideUndo = autoHideUndo
+	}
 	shapeFilled := a.shapeFilled
 	ed := a.editor
 	a.mu.Unlock()
@@ -375,6 +398,18 @@ func (a *App) SaveSettings() error {
 	annotFont := a.annotationFont
 	showMenuBarIcon := a.showMenuBarIcon
 	showDockIcon := a.showDockIcon
+	tbCfg := a.overlayToolbar.Clone()
+	tbPreset := string(tbCfg.Preset)
+	tbAutoHideUndo := tbCfg.AutoHideUndo
+	var tbItems *[]string
+	if tbCfg.Preset == OverlayToolbarPresetCustom {
+		canon := canonicalOverlayToolbarItems(tbCfg.Pinned)
+		raw := make([]string, len(canon))
+		for i, id := range canon {
+			raw[i] = string(id)
+		}
+		tbItems = &raw
+	}
 	var localOverrides map[string]string
 	for _, m := range localActionOrder {
 		val := a.localShortcuts[m.Action]
@@ -402,8 +437,11 @@ func (a *App) SaveSettings() error {
 		RedactKeywords:     &redactKw,
 		UIFont:             &uiFont,
 		AnnotationFont:     &annotFont,
-		ShowMenuBarIcon:    &showMenuBarIcon,
-		ShowDockIcon:       &showDockIcon,
+		ShowMenuBarIcon:      &showMenuBarIcon,
+		ShowDockIcon:         &showDockIcon,
+		OverlayToolbarPreset: &tbPreset,
+		OverlayToolbarItems:  tbItems,
+		OverlayAutoHideUndo:  &tbAutoHideUndo,
 	}
 	for _, m := range hotkeyOrder {
 		val := a.hotkeys[m.Action]
@@ -834,4 +872,139 @@ func (a *App) SetShowDockIcon(show bool) {
 		a.syncPlatformDockVisibility()
 		_ = a.SaveSettings()
 	}
+}
+
+// OverlayToolbarConfig returns a snapshot of the user's capture overlay toolbar configuration.
+func (a *App) OverlayToolbarConfig() OverlayToolbarConfig {
+	if a == nil {
+		return defaultOverlayToolbarConfig()
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.overlayToolbar.Pinned == nil {
+		return defaultOverlayToolbarConfig()
+	}
+	return a.overlayToolbar.Clone()
+}
+
+func (a *App) invalidateOverlayPanes() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	ov := a.activeOverlay
+	a.mu.Unlock()
+	if ov == nil {
+		return
+	}
+	ov.closedMu.Lock()
+	panes := append([]*overlayPane(nil), ov.panes...)
+	ov.closedMu.Unlock()
+	for _, p := range panes {
+		p.invalidateWin()
+	}
+}
+
+// SetOverlayToolbarPreset switches the capture overlay toolbar to Minimal, Standard, or Full.
+func (a *App) SetOverlayToolbarPreset(preset OverlayToolbarPreset) {
+	if a == nil {
+		return
+	}
+	switch preset {
+	case OverlayToolbarPresetMinimal, OverlayToolbarPresetStandard, OverlayToolbarPresetFull:
+	default:
+		preset = OverlayToolbarPresetStandard
+	}
+	a.mu.Lock()
+	autoHide := a.overlayToolbar.AutoHideUndo
+	a.overlayToolbar = overlayToolbarConfigForPreset(preset, autoHide)
+	a.mu.Unlock()
+	a.invalidateOverlayPanes()
+	a.invalidateEditor()
+	_ = a.SaveSettings()
+}
+
+// SetOverlayToolbarItemPinned pins or folds one capture overlay toolbar item and persists settings.
+func (a *App) SetOverlayToolbarItemPinned(id OverlayToolbarItem, pinned bool) bool {
+	if a == nil {
+		return false
+	}
+	if _, ok := overlayToolbarSpecByID[id]; !ok {
+		return false
+	}
+	a.mu.Lock()
+	if a.overlayToolbar.Pinned == nil {
+		a.overlayToolbar = defaultOverlayToolbarConfig()
+	}
+	cur := a.overlayToolbar.Pinned[id]
+	if cur == pinned {
+		a.mu.Unlock()
+		return false
+	}
+	nextPinned := make(map[OverlayToolbarItem]bool, len(a.overlayToolbar.Pinned)+1)
+	for k, v := range a.overlayToolbar.Pinned {
+		if v {
+			nextPinned[k] = true
+		}
+	}
+	if pinned {
+		nextPinned[id] = true
+	} else {
+		delete(nextPinned, id)
+	}
+	a.overlayToolbar = OverlayToolbarConfig{
+		Preset:       matchOverlayToolbarPreset(nextPinned),
+		Pinned:       nextPinned,
+		AutoHideUndo: a.overlayToolbar.AutoHideUndo,
+	}
+	a.mu.Unlock()
+	a.invalidateOverlayPanes()
+	a.invalidateEditor()
+	_ = a.SaveSettings()
+	return true
+}
+
+// ToggleOverlayToolbarItem flips whether id is pinned directly on the overlay toolbar.
+func (a *App) ToggleOverlayToolbarItem(id OverlayToolbarItem) bool {
+	cfg := a.OverlayToolbarConfig()
+	next := !cfg.IsPinned(id)
+	a.SetOverlayToolbarItemPinned(id, next)
+	return next
+}
+
+// OverlayAutoHideUndo reports whether Undo/Redo hide on the capture overlay when empty.
+func (a *App) OverlayAutoHideUndo() bool {
+	return a.OverlayToolbarConfig().AutoHideUndo
+}
+
+// SetOverlayAutoHideUndo updates and persists whether empty Undo/Redo buttons auto-hide.
+func (a *App) SetOverlayAutoHideUndo(on bool) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.overlayToolbar.Pinned == nil {
+		a.overlayToolbar = defaultOverlayToolbarConfig()
+	}
+	changed := a.overlayToolbar.AutoHideUndo != on
+	a.overlayToolbar.AutoHideUndo = on
+	a.mu.Unlock()
+	if changed {
+		a.invalidateOverlayPanes()
+		a.invalidateEditor()
+		_ = a.SaveSettings()
+	}
+}
+
+// ResetOverlayToolbar restores the capture overlay toolbar to its curated Standard defaults.
+func (a *App) ResetOverlayToolbar() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.overlayToolbar = defaultOverlayToolbarConfig()
+	a.mu.Unlock()
+	a.invalidateOverlayPanes()
+	a.invalidateEditor()
+	_ = a.SaveSettings()
 }

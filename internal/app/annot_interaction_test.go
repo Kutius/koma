@@ -306,9 +306,13 @@ func TestOverlayInlineTextSelectionMoveAndNudge(t *testing.T) {
 		t.Fatalf("expected Delete to remove selected text annotation: got %d, want %d", got, initCount)
 	}
 
-	// 2b. Counter tool: clicking existing counter drags it instead of stamping a duplicate!
+	// 2b. Counter tool (folded into "更多" by default): activate from overflow menu,
+	// verify temporary active slot appears on main bar, and verify dragging moves without duplicating!
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("overlay click 更多 failed: %v", err)
+	}
 	if err := tt.Click("序号"); err != nil {
-		t.Fatalf("overlay click 序号 failed: %v", err)
+		t.Fatalf("overlay overflow click 序号 failed: %v", err)
 	}
 	beforeCounters := len(ov.Annotations())
 	// Existing demo counter #1 is at (242, 84)
@@ -322,7 +326,7 @@ func TestOverlayInlineTextSelectionMoveAndNudge(t *testing.T) {
 	if afterCounterAnns[3].Start.X < 275 || afterCounterAnns[3].Start.Y < 108 {
 		t.Fatalf("expected dragged counter to move to ~(282,114), got %+v", afterCounterAnns[3].Start)
 	}
-	// Reset selection back to none for selection box nudge test below
+	// Reset selection back to none via the temporary active 序号 slot on main bar for nudge test below
 	tt.Click("序号")
 	tt.ClickAt(500, 300)
 

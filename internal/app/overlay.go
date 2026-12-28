@@ -133,14 +133,23 @@ type overlayPane struct {
 	lastBadgeRect     ui.Rect
 
 	// Adaptive Glasswork kind cache & measured bar widths so toolbar never flickers or overflows
-	barKind       glasswork.Kind
-	hasBarKind    bool
-	barSurf       glasswork.Surface
-	barInks       glasswork.InkColors
-	lastBarRect   ui.Rect
-	measuredMainW float32
-	measuredSubW  float32
-	loupeKind     glasswork.Kind
+	barKind           glasswork.Kind
+	hasBarKind        bool
+	barSurf           glasswork.Surface
+	barInks           glasswork.InkColors
+	lastBarRect       ui.Rect
+	measuredMainW     float32
+	measuredSubW      float32
+	lastMainLayoutSig uint64
+	moreMenuOpen      bool
+	measuredMoreW     float32
+	measuredMoreH     float32
+	barCtxOpen        bool
+	barCtxItem        OverlayToolbarItem
+	barCtxHasItem     bool
+	barCtxX           float32
+	barCtxY           float32
+	loupeKind         glasswork.Kind
 	hasLoupeKnd   bool
 	loupeInks     glasswork.InkColors
 	lastLoupeAdX  float32
@@ -884,10 +893,10 @@ func ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW float32, sho
 		margin   float32 = 16
 		gap      float32 = 8
 	)
-	if mainW < 520 {
-		mainW = 746
+	if mainW < 120 {
+		mainW = 524
 	}
-	if subW < 180 {
+	if subW < 120 {
 		subW = 420
 	}
 
@@ -1860,6 +1869,8 @@ func (p *overlayPane) resetSelection() {
 	p.cancelTextEdit()
 	p.hasSelection = false
 	p.hasBarKind = false
+	p.moreMenuOpen = false
+	p.barCtxOpen = false
 	p.dragMode = dragNone
 	p.drawing = false
 	p.cutoutDragging = false

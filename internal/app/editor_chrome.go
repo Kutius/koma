@@ -1111,7 +1111,7 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 	if availUpdate != "" {
 		settingsTip = primaryShortcutTip(fmt.Sprintf("设置 · 发现新版本 v%s", availUpdate), ",")
 	}
-	settingsGeneralActive := e.settingsOpen && e.settingsTab == settingsTabGeneral
+	settingsGeneralActive := e.settingsOpen && e.settingsTab != settingsTabShortcuts
 	settingsBtn := ui.Box(c.Key("settings-toggle-btn")).Size(28, 28).Center().Radius(8).
 		Role(ui.RoleButton).Label("设置").
 		Cursor(ui.CursorPointer)

@@ -169,8 +169,33 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 		if _, ok := ttOv.Find("提取文字"); !ok {
 			t.Fatalf("expected 提取文字 (OCR) button on QQ overlay toolbar")
 		}
+		if _, ok := ttOv.Find("更多"); !ok {
+			t.Fatalf("expected 更多 overflow trigger on QQ overlay toolbar")
+		}
+		if err := ttOv.Click("更多"); err != nil {
+			t.Fatalf("overlay click 更多 failed: %v", err)
+		}
 		if _, ok := ttOv.Find("编辑"); !ok {
-			t.Fatalf("expected 编辑 button on QQ overlay toolbar")
+			t.Fatalf("expected 编辑 action inside QQ overlay 更多 popover")
+		}
+		if _, ok := ttOv.Find("自定义工具栏"); !ok {
+			t.Fatalf("expected 自定义工具栏 footer inside QQ overlay 更多 popover")
+		}
+		if dumpDir != "" {
+			ttOv.Advance(300 * time.Millisecond)
+			savePreview(t, dumpDir, "v3_02f_qq_overlay_more_popover.png", ttOv.Image())
+		}
+		if err := ttOv.Click("更多"); err != nil {
+			t.Fatalf("overlay close 更多 failed: %v", err)
+		}
+		if dumpDir != "" {
+			if rEll, ok := ttOv.Find("椭圆"); ok {
+				ttOv.RightClickAt(rEll.X+rEll.W/2, rEll.Y+rEll.H/2)
+				ttOv.Advance(300 * time.Millisecond)
+				savePreview(t, dumpDir, "v3_02g_qq_overlay_bar_ctx.png", ttOv.Image())
+				ttOv.Key(0, ui.KeyEscape)
+				ttOv.Advance(200 * time.Millisecond)
+			}
 		}
 
 		if err := ttOv.Click("箭头"); err != nil {
@@ -180,6 +205,7 @@ func TestKomaGlassworkAndToolbarClicks(t *testing.T) {
 			t.Fatalf("after clicking 箭头: hasSelection=%v tool=%v, want true / ToolArrow", ov.HasSelection(), ov.ActiveTool())
 		}
 		if dumpDir != "" {
+			ttOv.Advance(300 * time.Millisecond)
 			savePreview(t, dumpDir, "v3_02_qq_overlay_glasswork.png", ttOv.Image())
 		}
 

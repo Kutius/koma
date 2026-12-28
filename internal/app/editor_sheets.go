@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -17,6 +18,7 @@ type settingsTab string
 
 const (
 	settingsTabGeneral   settingsTab = "general"
+	settingsTabToolbar   settingsTab = "toolbar"
 	settingsTabShortcuts settingsTab = "shortcuts"
 )
 
@@ -57,6 +59,7 @@ type settingsSheetState struct {
 	quickSaveToggle        bool
 	persistHistoryToggle   bool
 	pinLockAspectToggle    bool
+	autoHideUndoToggle     bool
 	themeSelect            syncedSelect[ThemeMode]
 	formatSelect           syncedSelect[string]
 	winStyleSelect         syncedSelect[WindowCaptureStyle]
@@ -128,7 +131,7 @@ func (e *EditorState) OpenSettings() {
 
 // OpenSettingsTab opens the Settings sheet directly on the requested tab.
 func (e *EditorState) OpenSettingsTab(tab settingsTab) {
-	if tab != settingsTabShortcuts {
+	if tab != settingsTabShortcuts && tab != settingsTabToolbar {
 		tab = settingsTabGeneral
 	}
 	e.app.SyncOpenAtLogin()
@@ -140,6 +143,7 @@ func (e *EditorState) OpenSettingsTab(tab settingsTab) {
 	e.quickSaveToggle = e.app.QuickSave()
 	e.persistHistoryToggle = e.app.PersistHistory()
 	e.pinLockAspectToggle = e.app.PinLockAspectRatio()
+	e.autoHideUndoToggle = e.app.OverlayAutoHideUndo()
 	e.ocrAutoCopyToggle = e.app.OCRAutoCopy()
 	e.redactKeywordsInput = e.app.RedactKeywords()
 	e.settingsHasCrashLog = e.app.HasCrashLog()
@@ -153,7 +157,7 @@ func (e *EditorState) OpenSettingsTab(tab settingsTab) {
 }
 
 func (e *EditorState) setSettingsTab(tab settingsTab) {
-	if tab != settingsTabShortcuts {
+	if tab != settingsTabShortcuts && tab != settingsTabToolbar {
 		tab = settingsTabGeneral
 	}
 	if e.settingsTab == tab {
@@ -420,6 +424,7 @@ func (e *EditorState) renderSettingsTabControl(c *ui.Context, tk appleTokens) {
 			label string
 		}{
 			{settingsTabGeneral, "常规"},
+			{settingsTabToolbar, "工具栏"},
 			{settingsTabShortcuts, "快捷键"},
 		}
 		for _, item := range tabs {
@@ -513,9 +518,12 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 				})
 
 				ui.Scroll(c.Key("settings-body-scroll")).MaxHeight(maxBodyH).Gap(18).Children(func() {
-					if e.settingsTab == settingsTabShortcuts {
+					switch e.settingsTab {
+					case settingsTabShortcuts:
 						e.renderSettingsShortcutsTab(c, tk)
-					} else {
+					case settingsTabToolbar:
+						e.renderSettingsToolbarTab(c, tk)
+					default:
 						e.renderSettingsGeneralTab(c, tk)
 					}
 				})
@@ -981,6 +989,354 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 	if isMacOS {
 		e.renderMacOSPermissionsBar(c, tk)
 	}
+}
+
+func (e *EditorState) renderSettingsToolbarTab(c *ui.Context, tk appleTokens) {
+	cfg := e.app.OverlayToolbarConfig()
+	e.autoHideUndoToggle = cfg.AutoHideUndo
+	pinnedToolsCnt, pinnedActionsCnt := cfg.PinnedCounts()
+	foldedTools, foldedActions := cfg.FoldedItems(false)
+	totalFolded := len(foldedTools) + len(foldedActions)
+
+	// Compute preview bar metrics matching real qq-main-bar (tools + More + optional Undo/Redo + actions + Close + Done).
+	iconBtns := pinnedToolsCnt + 1 + pinnedActionsCnt + 1
+	if !cfg.AutoHideUndo {
+		iconBtns += 2
+	}
+	totalControls := iconBtns + 1 // + Done CTA
+
+	ui.Column(c.Key("settings-toolbar-tab")).Gap(14).Children(func() {
+		// Band 1: 1:1 Interactive Liquid Glass Live Preview Stage
+		ui.Column(c).Gap(7).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "截屏工具栏预览").FontSize(11.5).FontWeight(700).LetterSpacing(0.3).
+					TextColor(tk.textSecondary).Margin(0, 0, 0, 6).Grow(1)
+				ui.Textf(c, "主栏 %d 项", totalControls).
+					FontSize(11).FontWeight(600).TextColor(tk.textTertiary).Margin(0, 6, 0, 0).SingleLine().
+					ContentTransition(glasswork.ContentNumeric)
+			})
+			e.renderSettingsToolbarPreviewStage(c, tk, cfg, iconBtns, foldedTools, foldedActions)
+		})
+
+		// Band 2: Curated Preset Segmented Control + Reset Action
+		ui.Row(c.Key("settings-toolbar-preset-row")).Height(32).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "预设方案").FontSize(12).FontWeight(600).TextColor(tk.textSecondary).Margin(0, 0, 0, 6).SingleLine()
+
+			trackBg := ui.RGBA(118, 118, 128, 0.12)
+			trackBorder := ui.RGBA(0, 0, 0, 0.04)
+			if tk.dark {
+				trackBg = ui.RGBA(0, 0, 0, 0.26)
+				trackBorder = ui.RGBA(255, 255, 255, 0.07)
+			}
+			ui.Row(c.Key("settings-toolbar-presets")).
+				Height(30).Padding(3).Gap(2).Radius(15).
+				Background(trackBg).Border(1, trackBorder).
+				AlignItems(ui.Center).Shrink(0).Children(func() {
+				presets := []struct {
+					preset OverlayToolbarPreset
+					label  string
+					tip    string
+				}{
+					{OverlayToolbarPresetMinimal, "极简", "只保留最常用的 4 个标注与贴图、保存"},
+					{OverlayToolbarPresetStandard, "标准", "保留 6 个常用标注与长截图、识字、贴图、保存"},
+					{OverlayToolbarPresetFull, "全部", "将全部 18 项工具与操作都显示在工具栏"},
+				}
+				for _, item := range presets {
+					active := cfg.Preset == item.preset
+					btn := ui.Row(c.Key("toolbar-preset-"+string(item.preset))).
+						Height(24).Padding(0, 14, 0, 14).Radius(12).
+						AlignItems(ui.Center).Justify(ui.Center).Shrink(0).
+						Role(ui.RoleButton).Label(item.label).
+						Cursor(ui.CursorPointer).Tooltip(item.tip)
+					fg := tk.textSecondary
+					if active {
+						fg = tk.textPrimary
+						if tk.dark {
+							fg = ui.Hex("#FFFFFF")
+						}
+					} else if btn.Hovered() {
+						btn.Background(tk.hoverFill)
+						fg = tk.textPrimary
+					}
+					btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+					glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
+					btn.Children(func() {
+						if active {
+							glasswork.SlidingSegmentLens(c, "toolbar-preset-lens", 12, tk.dark)
+						}
+						ui.Text(c, item.label).FontSize(12).FontWeight(600).TextColor(fg).SingleLine()
+					})
+					if btn.Clicked() && !active {
+						e.app.SetOverlayToolbarPreset(item.preset)
+						e.SetToast("截屏工具栏已切换为「" + item.label + "」")
+					}
+				}
+			})
+
+			if cfg.Preset == OverlayToolbarPresetCustom {
+				settingsBadge(c, "自定义", tk.inks.AccentFill, tk.inks.AccentBorder, tk.inks.Accent, "当前为自定义组合")
+			} else if totalFolded > 0 {
+				settingsBadge(c, fmt.Sprintf("已收纳 %d 项", totalFolded), tk.hoverFill, tk.hairline, tk.textSecondary, "未勾选的功能可在截屏工具栏的「···」中一键使用，快捷键始终有效")
+			}
+
+			ui.Box(c).Grow(1)
+			if settingsHeaderActionBtn(c, tk, "settings-toolbar-reset", "恢复默认", "恢复默认工具栏", "恢复标准默认截屏工具栏") {
+				e.app.ResetOverlayToolbar()
+				e.autoHideUndoToggle = e.app.OverlayAutoHideUndo()
+				e.SetToast("已恢复默认截屏工具栏")
+			}
+		})
+
+		// Band 3: Strictly Balanced 2-Column Item Cards (6 rows left == 6 rows right)
+		toolSpecs := make([]overlayToolbarItemSpec, 0, 12)
+		actionSpecs := make([]overlayToolbarItemSpec, 0, 6)
+		for _, spec := range overlayToolbarItemOrder {
+			if spec.Group == toolbarGroupTool {
+				toolSpecs = append(toolSpecs, spec)
+			} else {
+				actionSpecs = append(actionSpecs, spec)
+			}
+		}
+
+		ui.Row(c.Key("settings-toolbar-columns")).Gap(20).AlignItems(ui.Start).Children(func() {
+			// Left card: 12 Annotation Tools in a crisp 2-column × 6-row grid
+			ui.Column(c).Width(362).Gap(7).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "标注工具").FontSize(11.5).FontWeight(700).LetterSpacing(0.3).
+						TextColor(tk.textSecondary).Margin(0, 0, 0, 6).Grow(1)
+					ui.Textf(c, "%d / %d", pinnedToolsCnt, len(toolSpecs)).
+						FontSize(11).FontWeight(600).TextColor(tk.textTertiary).Margin(0, 6, 0, 0).SingleLine().
+						ContentTransition(glasswork.ContentNumeric)
+				})
+				settingsGroupCard(c, tk, func() {
+					ui.Column(c).Padding(8).Gap(6).Children(func() {
+						for i := 0; i < len(toolSpecs); i += 2 {
+							ui.Row(c).Gap(6).Children(func() {
+								e.renderSettingsToolbarToggleTile(c, tk, toolSpecs[i], cfg.IsPinned(toolSpecs[i].ID), true)
+								if i+1 < len(toolSpecs) {
+									e.renderSettingsToolbarToggleTile(c, tk, toolSpecs[i+1], cfg.IsPinned(toolSpecs[i+1].ID), true)
+								}
+							})
+						}
+					})
+				})
+			})
+
+			// Right card: 6 Workflow & Output Actions in a 1-column × 6-row list (exact height match!)
+			ui.Column(c).Grow(1).Gap(7).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "截图操作").FontSize(11.5).FontWeight(700).LetterSpacing(0.3).
+						TextColor(tk.textSecondary).Margin(0, 0, 0, 6).Grow(1)
+					ui.Textf(c, "%d / %d", pinnedActionsCnt, len(actionSpecs)).
+						FontSize(11).FontWeight(600).TextColor(tk.textTertiary).Margin(0, 6, 0, 0).SingleLine().
+						ContentTransition(glasswork.ContentNumeric)
+				})
+				settingsGroupCard(c, tk, func() {
+					ui.Column(c).Padding(8).Gap(6).Children(func() {
+						for _, spec := range actionSpecs {
+							e.renderSettingsToolbarToggleTile(c, tk, spec, cfg.IsPinned(spec.ID), false)
+						}
+					})
+				})
+			})
+		})
+
+		// Band 4: Single-row behavioral policy card
+		settingsGroupCard(c, tk, func() {
+			e.renderLiquidSwitchRowTip(c, tk, "settings-toolbar-autohide-undo", "无标注时隐藏撤销与重做",
+				"开启后，只有画了标注或撤销过时才显示撤销与重做按钮，平时工具栏更紧凑",
+				&e.autoHideUndoToggle, func(on bool) {
+					e.app.SetOverlayAutoHideUndo(on)
+					if on {
+						e.SetToast("已开启无标注时隐藏撤销与重做")
+					} else {
+						e.SetToast("已关闭隐藏，撤销与重做按钮将常驻显示")
+					}
+				})
+		})
+	})
+}
+
+func (e *EditorState) renderSettingsToolbarToggleTile(
+	c *ui.Context,
+	tk appleTokens,
+	spec overlayToolbarItemSpec,
+	pinned bool,
+	compact bool,
+) {
+	sc := spec.ShortcutDisplay(e.app)
+	actionHint := "点击显示在工具栏"
+	if pinned {
+		actionHint = "点击收纳到「更多」"
+	}
+	tip := fmt.Sprintf("%s「%s」· 快捷键始终可用", actionHint, spec.MenuLabel)
+	if sc != "" {
+		tip = fmt.Sprintf("%s「%s」(%s) · 快捷键始终可用", actionHint, spec.MenuLabel, sc)
+	}
+	tile := ui.Row(c.Key("toolbar-toggle-"+string(spec.ID))).
+		Height(34).Padding(0, 10, 0, 10).Gap(8).Radius(10).
+		AlignItems(ui.Center).
+		Role(ui.RoleButton).Label(spec.MenuLabel).
+		Cursor(ui.CursorPointer).Tooltip(tip)
+	if compact {
+		tile.Grow(1)
+	}
+
+	hov := tile.Hovered()
+	fg := tk.textSecondary
+	icCol := tk.textTertiary
+	if pinned {
+		tile.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
+		fg = tk.textPrimary
+		icCol = tk.inks.Accent
+	} else if hov {
+		tile.Background(tk.hoverFill).Border(1, tk.hairline)
+		fg = tk.textPrimary
+		icCol = tk.textSecondary
+	} else {
+		bg := ui.RGBA(255, 255, 255, 0.45)
+		if tk.dark {
+			bg = ui.RGBA(255, 255, 255, 0.03)
+		}
+		tile.Background(bg).Border(1, tk.hairline.Alpha(0.75))
+	}
+	tile.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+	glasswork.ApplyLiquidButton(tile, glasswork.CompactButtonOpts())
+
+	tile.Children(func() {
+		ui.Icon(c, spec.Icon.For(pinned || tile.Pressed())).Size(15.5, 15.5).TextColor(icCol).Shrink(0).
+			ContentTransition(glasswork.ContentIcon)
+		ui.Text(c, spec.MenuLabel).FontSize(12.5).FontWeight(500).TextColor(fg).Grow(1).SingleLine()
+		if sc != "" {
+			scCol := tk.textTertiary
+			if pinned {
+				scCol = tk.textSecondary
+			}
+			ui.Text(c, sc).FontSize(10.5).FontWeight(600).TextColor(scCol).SingleLine().Shrink(0)
+		}
+		if pinned {
+			ui.Icon(c, icons.CheckMark.Active).Size(11.5, 11.5).TextColor(tk.inks.Accent).Shrink(0)
+		}
+	})
+	if tile.Clicked() {
+		e.app.ToggleOverlayToolbarItem(spec.ID)
+	}
+}
+
+func (e *EditorState) renderSettingsToolbarPreviewStage(
+	c *ui.Context,
+	tk appleTokens,
+	cfg OverlayToolbarConfig,
+	iconBtns int,
+	foldedTools, foldedActions []overlayToolbarItemSpec,
+) {
+	// Adaptive compact scaling keeps even the 22-button "全部" preset centered inside the 744px stage with zero clipping.
+	compactPreview := iconBtns > 17
+	barH := float32(44)
+	btnSz := float32(32)
+	icSz := float32(17)
+	barGap := float32(2)
+	padH := float32(8)
+	ctaH := float32(32)
+	ctaFont := float32(12.5)
+	ctaIc := float32(16)
+	ctaPadR, ctaPadL := float32(13), float32(10)
+	if compactPreview {
+		barH = 38
+		btnSz = 25
+		icSz = 14
+		barGap = 1.5
+		padH = 6
+		ctaH = 26
+		ctaFont = 11
+		ctaIc = 13.5
+		ctaPadR, ctaPadL = 10, 8
+	}
+
+	// Build concise tooltip for the preview's "···" button listing folded items.
+	moreTip := "全部功能已显示在工具栏"
+	if len(foldedTools)+len(foldedActions) > 0 {
+		names := make([]string, 0, len(foldedTools)+len(foldedActions))
+		for _, s := range foldedTools {
+			names = append(names, s.Label)
+		}
+		for _, s := range foldedActions {
+			names = append(names, s.Label)
+		}
+		moreTip = fmt.Sprintf("已收纳 %d 项：%s（快捷键始终有效）", len(names), strings.Join(names, "、"))
+	}
+
+	stageBg := ui.RGBA(24, 24, 28, 0.045)
+	dotCol := ui.RGBA(24, 24, 28, 0.09)
+	frameCol := ui.RGBA(24, 24, 28, 0.08)
+	if tk.dark {
+		stageBg = ui.RGBA(0, 0, 0, 0.34)
+		dotCol = ui.RGBA(255, 255, 255, 0.09)
+		frameCol = ui.RGBA(255, 255, 255, 0.08)
+	}
+
+	previewSurf := glasswork.Light()
+	previewInks := glasswork.KindLight.Inks()
+	if tk.dark {
+		previewSurf = glasswork.Dark()
+		previewInks = glasswork.KindDark.Inks()
+	}
+
+	ui.Box(c.Key("settings-toolbar-preview-stage")).
+		Height(92).Radius(16).Clip().Center().
+		Border(1, tk.groupBorder).
+		Draw(func(pt *ui.Painter, r ui.Rect) {
+			pt.Fill(r, stageBg, 16)
+			// Subtle precision optical calibration dots matching Studio's light-table language
+			for y := r.Y + 14; y < r.Y+r.H-10; y += 16 {
+				for x := r.X + 16; x < r.X+r.W-12; x += 16 {
+					pt.Fill(ui.Rect{X: x, Y: y, W: 1.5, H: 1.5}, dotCol, 0.75)
+				}
+			}
+			// Quiet viewfinder corner brackets framing the simulated toolbar
+			drawCornerBrackets(pt, r.X+14, r.Y+12, r.X+r.W-14, r.Y+r.H-12, 10, 2, 1.1, frameCol)
+		}).Children(func() {
+		bar := ui.Row(c.Key("settings-toolbar-preview-bar")).
+			Height(barH).Padding(4, padH, 4, padH).Gap(barGap).
+			Radius(barH / 2).
+			Material(previewSurf).
+			AlignItems(ui.Center)
+		glasswork.WithTooltipGroup(c, bar, "settings-toolbar-preview-bar", func() {
+			for _, spec := range overlayToolbarItemOrder {
+				if spec.Group != toolbarGroupTool || !cfg.IsPinned(spec.ID) {
+					continue
+				}
+				tip := "点击将「" + spec.Label + "」收纳到「更多」"
+				if glassToolBtnSized(c, previewInks, btnSz, icSz, spec.Icon, "预览 "+spec.Label, tip, false, false, "") {
+					e.app.SetOverlayToolbarItemPinned(spec.ID, false)
+				}
+			}
+
+			// Preview More button ("···")
+			glassToolBtnSized(c, previewInks, btnSz, icSz, icons.More, "预览 更多", moreTip, false, false, "")
+
+			if !cfg.AutoHideUndo {
+				glassSep(c, previewInks)
+				glassToolBtnSizedDisabled(c, previewInks, btnSz, icSz, icons.Undo, "预览 撤销", "撤销（画下标注后启用）", true)
+				glassToolBtnSizedDisabled(c, previewInks, btnSz, icSz, icons.Redo, "预览 重做", "重做（撤销后启用）", true)
+			}
+
+			glassSep(c, previewInks)
+
+			for _, spec := range overlayToolbarItemOrder {
+				if spec.Group != toolbarGroupAction || !cfg.IsPinned(spec.ID) {
+					continue
+				}
+				tip := "点击将「" + spec.Label + "」收纳到「更多」"
+				if glassToolBtnSized(c, previewInks, btnSz, icSz, spec.Icon, "预览 "+spec.Label, tip, false, false, "") {
+					e.app.SetOverlayToolbarItemPinned(spec.ID, false)
+				}
+			}
+
+			glassToolBtnSized(c, previewInks, btnSz, icSz, icons.Close, "预览 取消", "固定按钮，始终保留", false, true, "")
+			glassCTABtn(c, "settings-preview-done", "完成", "预览 完成", "固定按钮，始终保留", icons.Check.Idle, ctaH, ctaIc, ctaFont, ctaPadR, ctaPadL, 4, 3, previewInks, compactPreview)
+		})
+	})
 }
 
 func (e *EditorState) refreshMacOSPermissions(force bool) {

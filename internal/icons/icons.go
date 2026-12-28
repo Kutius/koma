@@ -294,4 +294,9 @@ var (
 		`<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.72"><rect x="3" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3.5" width="7.5" height="7.5" rx="2" opacity=".55"/><rect x="3" y="13.5" width="7.5" height="7" rx="2" opacity=".55"/><rect x="13.5" y="13.5" width="7.5" height="7" rx="2"/></g>`,
 		`<g fill="currentColor"><rect x="2.8" y="3.2" width="8" height="8" rx="2.2"/><rect x="13.2" y="3.2" width="8" height="8" rx="2.2" opacity=".5"/><rect x="2.8" y="13.2" width="8" height="7.6" rx="2.2" opacity=".5"/><rect x="13.2" y="13.2" width="8" height="7.6" rx="2.2"/></g>`,
 	)
+	// More: Solar-matched duotone horizontal ellipsis for overflow & toolbar customization
+	More = pair(
+		`<g fill="none" stroke="currentColor" stroke-width="1.72"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2" opacity=".5"/><circle cx="19" cy="12" r="2"/></g>`,
+		`<circle cx="5" cy="12" r="2.25" fill="currentColor"/><circle cx="12" cy="12" r="2.25" fill="currentColor" opacity=".55"/><circle cx="19" cy="12" r="2.25" fill="currentColor"/>`,
+	)
 )

@@ -131,6 +131,7 @@ type App struct {
 	pinStyle           PinStyle
 	pinLockAspectRatio bool
 	shapeFilled        bool
+	overlayToolbar     OverlayToolbarConfig
 
 	// Offline OCR engine selection, preferences & on-demand PP-OCRv6 model manager
 	ocrEngine       ocr.Engine
@@ -191,6 +192,7 @@ func New() *App {
 		windowCaptureStyle: WindowCaptureRounded,
 		pinStyle:           PinStyleCard,
 		pinLockAspectRatio: true,
+		overlayToolbar:     defaultOverlayToolbarConfig(),
 		ocrEngine:          ocr.EngineSystem,
 		hotkeys:            hotkeys,
 		localShortcuts:     localShortcuts,
@@ -738,6 +740,11 @@ func (a *App) ToggleSettings() {
 
 // ShowSettings brings Studio to the front and opens the Liquid Glass Settings sheet.
 func (a *App) ShowSettings() {
+	a.ShowSettingsTab(settingsTabGeneral)
+}
+
+// ShowSettingsTab brings Studio to the front and opens Settings on the requested tab.
+func (a *App) ShowSettingsTab(tab settingsTab) {
 	a.SyncOpenAtLogin()
 	w := a.ensureEditorWindow()
 	a.mu.Lock()
@@ -746,13 +753,13 @@ func (a *App) ShowSettings() {
 	if w != nil {
 		w.Update(func() {
 			a.editor.RestoreFromTray()
-			a.editor.OpenSettings()
+			a.editor.OpenSettingsTab(tab)
 		})
 		w.Show()
 		w.Focus()
 	} else {
 		a.editor.RestoreFromTray()
-		a.editor.OpenSettings()
+		a.editor.OpenSettingsTab(tab)
 	}
 }
 

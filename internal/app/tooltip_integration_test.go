@@ -13,10 +13,14 @@ import (
 
 func TestOverlayToolbarHorizontalTooltipSweep(t *testing.T) {
 	a := New()
+	// Exercise the full bar with persistent Undo/Redo so we verify tooltip continuity
+	// across gaps, glassSep dividers, and disabled buttons.
+	a.SetOverlayToolbarPreset(OverlayToolbarPresetFull)
+	a.SetOverlayAutoHideUndo(false)
 	sample := GenerateSampleCanvas()
 	ov := NewTestOverlayView(a, sample, canvas.ToolSelect)
 
-	tt := ui.NewTesterWith(ov.View, 860, 520, ui.TesterOptions{
+	tt := ui.NewTesterWith(ov.View, 1020, 520, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: false, ReduceTransparency: true},
 	})
 	// Let the toolbar measure its width and finish its appear transition.
@@ -34,9 +38,9 @@ func TestOverlayToolbarHorizontalTooltipSweep(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing 箭头 button on overlay toolbar")
 	}
-	rMeasure, ok := tt.Find("测距")
+	rMore, ok := tt.Find("更多")
 	if !ok {
-		t.Fatalf("missing 测距 button on overlay toolbar")
+		t.Fatalf("missing 更多 button on overlay toolbar")
 	}
 	rLong, ok := tt.Find("长截图")
 	if !ok {
@@ -81,21 +85,21 @@ func TestOverlayToolbarHorizontalTooltipSweep(t *testing.T) {
 		t.Fatalf("expected rightward glide from 矩形 to 箭头: rectX=%.1f midX=%.1f endX=%.1f", tipRect.X, tipMid.X, tipEnd.X)
 	}
 
-	// 5. Cross the glassSep divider between 测距 and disabled 撤销, then onto 长截图:
+	// 5. Cross the glassSep divider between 更多 and disabled 撤销, then onto 长截图:
 	//    tooltip stays open over the separator and includes disabled 撤销.
-	tt.Move(rMeasure.X+rMeasure.W/2, rMeasure.Y+rMeasure.H/2)
+	tt.Move(rMore.X+rMore.W/2, rMore.Y+rMore.H/2)
 	tt.Advance(350 * time.Millisecond)
-	if _, ok := tt.Find("测距 (M)"); !ok {
-		t.Fatalf("expected 测距 (M) tooltip, texts=%q", tt.Texts())
+	if _, ok := tt.Find("自定义工具栏"); !ok {
+		t.Fatalf("expected 自定义工具栏 tooltip on 更多 in Full mode, texts=%q", tt.Texts())
 	}
-	sepX := rMeasure.X + rMeasure.W + 6
-	tt.Move(sepX, rMeasure.Y+rMeasure.H/2)
+	sepX := rMore.X + rMore.W + 6
+	tt.Move(sepX, rMore.Y+rMore.H/2)
 	tt.Advance(150 * time.Millisecond)
-	if _, ok := tt.Find("测距 (M)"); !ok {
+	if _, ok := tt.Find("自定义工具栏"); !ok {
 		t.Fatalf("expected tooltip to stay open while crossing separator to 撤销, texts=%q", tt.Texts())
 	}
-	undoCenterX := rMeasure.X + rMeasure.W + 13 + 15
-	tt.Move(undoCenterX, rMeasure.Y+rMeasure.H/2)
+	undoCenterX := rMore.X + rMore.W + 13 + 15
+	tt.Move(undoCenterX, rMore.Y+rMore.H/2)
 	if _, ok := tt.Find(primaryShortcutTip("撤销", "Z")); !ok {
 		t.Fatalf("expected disabled 撤销 button to display tooltip continuously, texts=%q", tt.Texts())
 	}

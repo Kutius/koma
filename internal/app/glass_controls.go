@@ -7,9 +7,9 @@ import (
 	"koma/internal/icons"
 )
 
-// glassToolBtnSized renders Koma's standard circular Liquid Glass icon button
-// (adopted from the capture overlay toolbar) at the given diameter and icon size.
-func glassToolBtnSized(
+// glassToolBtnSizedInteract renders Koma's standard circular Liquid Glass icon button
+// and reports left-click, right-click, and committed layout bounds.
+func glassToolBtnSizedInteract(
 	c *ui.Context,
 	inks glasswork.InkColors,
 	size, iconSize float32,
@@ -17,7 +17,7 @@ func glassToolBtnSized(
 	label, tip string,
 	active, danger bool,
 	lensScope string,
-) bool {
+) (clicked, rightClicked bool, bounds ui.Rect) {
 	rad := size / 2
 	btn := ui.Box(c).Size(size, size).Center().Radius(rad).
 		Role(ui.RoleButton).Label(label).
@@ -46,7 +46,22 @@ func glassToolBtnSized(
 		}
 		ui.Icon(c, glyph).Size(iconSize, iconSize).TextColor(iconCol).ContentTransition(glasswork.ContentIcon)
 	})
-	return btn.Clicked()
+	return btn.Clicked(), btn.RightClicked(), btn.Bounds()
+}
+
+// glassToolBtnSized renders Koma's standard circular Liquid Glass icon button
+// (adopted from the capture overlay toolbar) at the given diameter and icon size.
+func glassToolBtnSized(
+	c *ui.Context,
+	inks glasswork.InkColors,
+	size, iconSize float32,
+	ic icons.IconPair,
+	label, tip string,
+	active, danger bool,
+	lensScope string,
+) bool {
+	clicked, _, _ := glassToolBtnSizedInteract(c, inks, size, iconSize, ic, label, tip, active, danger, lensScope)
+	return clicked
 }
 
 // glassToolBtn renders the standard 32×32 (17px icon) toolbar icon button.
