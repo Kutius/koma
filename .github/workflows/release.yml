@@ -81,6 +81,13 @@ jobs:
           # (tag refs are isolated from previous tags in GitHub Actions cache scope).
           key: ci-go-linux-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: ci-go-linux-
+      - name: Prevent Go GOCACHE 5-day trim on restored cache
+        # Go's cache.Trim runs once per 24h (tracked by trim.txt's unix timestamp) and
+        # evicts entries older than 5 days. Exact-key GitHub caches are immutable, so
+        # without refreshing trim.txt the first go build wipes other targets' caches.
+        run: |
+          mkdir -p "${{ steps.go-env.outputs.build }}"
+          date +%s > "${{ steps.go-env.outputs.build }}/trim.txt"
       - name: Install NSIS and zip
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis zip
       - name: Install rcodesign (Linux macOS bundle signer)

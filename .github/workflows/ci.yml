@@ -43,6 +43,10 @@ jobs:
             ${{ steps.go-env.outputs.mod }}
           key: ci-go-windows-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: ci-go-windows-
+      - name: Prevent Go GOCACHE 5-day trim on restored cache
+        run: |
+          mkdir -p "${{ steps.go-env.outputs.build }}"
+          date +%s > "${{ steps.go-env.outputs.build }}/trim.txt"
       - name: Run tests
         env:
           CGO_ENABLED: "0"
@@ -74,6 +78,10 @@ jobs:
             ${{ steps.go-env.outputs.mod }}
           key: ci-go-linux-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: ci-go-linux-
+      - name: Prevent Go GOCACHE 5-day trim on restored cache
+        run: |
+          mkdir -p "${{ steps.go-env.outputs.build }}"
+          date +%s > "${{ steps.go-env.outputs.build }}/trim.txt"
       - name: Verify Linux (!windows && !darwin) package compilation
         env:
           CGO_ENABLED: "0"
@@ -120,6 +128,10 @@ jobs:
             ${{ steps.go-env.outputs.mod }}
           key: ci-go-macos-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: ci-go-macos-
+      - name: Prevent Go GOCACHE 5-day trim on restored cache
+        run: |
+          mkdir -p "${{ steps.go-env.outputs.build }}"
+          date +%s > "${{ steps.go-env.outputs.build }}/trim.txt"
       - name: Run tests
         env:
           CGO_ENABLED: "0"
