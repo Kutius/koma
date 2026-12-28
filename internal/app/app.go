@@ -92,6 +92,8 @@ type App struct {
 	historyIORunning bool
 	historyIODone    chan struct{}
 	thumbSem         chan struct{}
+	thumbGen         uint64
+	thumbsInFlight   int
 	fullscreenSem    chan struct{}
 
 	// Silent background OCR indexer for Koma Roll full-text search & category refinement
@@ -126,6 +128,7 @@ type App struct {
 	persistHistory     bool
 	historyDataDir     string
 	windowCaptureStyle WindowCaptureStyle
+	pinStyle           PinStyle
 	pinLockAspectRatio bool
 	shapeFilled        bool
 
@@ -186,6 +189,7 @@ func New() *App {
 		saveFormat:         SaveFormatPNG,
 		fullscreenMode:     FullscreenSaveAndCopy,
 		windowCaptureStyle: WindowCaptureRounded,
+		pinStyle:           PinStyleCard,
 		pinLockAspectRatio: true,
 		ocrEngine:          ocr.EngineSystem,
 		hotkeys:            hotkeys,
@@ -872,8 +876,7 @@ func (a *App) captureFullscreenWithOpts(hideEditorFirst, restoreIfStudioWasOpen 
 		if hideEditorFirst && wasVisible && !(isMacOS && winapi.HasScreenCaptureKit()) {
 			sleepMs(190)
 		}
-		fgWin := winapi.ForegroundWindowInfo()
-		img, mon, err := winapi.CaptureActiveMonitor()
+		img, mon, fgWin, err := winapi.CaptureActiveMonitorWithWindow()
 		if err != nil || img == nil {
 			if errors.Is(err, winapi.ErrScreenCapturePermissionDenied) {
 				a.handleScreenCapturePermissionDenied()
@@ -1164,7 +1167,9 @@ func (a *App) AddHistoryEntryWithMeta(img *image.RGBA, pngBytes []byte, title st
 	a.history = append([]HistoryEntry{entry}, a.history...)
 	a.trimHistoryLocked()
 	persist := a.persistHistory
-	autoOCR := a.historyAutoOCR && meta.OCRText == ""
+	// Skip background 4K RGBA decode + OCR indexing for game captures so rapid F12 bursts
+	// add zero background CPU/memory pressure during active gameplay.
+	autoOCR := a.historyAutoOCR && meta.OCRText == "" && !meta.IsGame
 	w := a.editorWin
 	hidden := a.editorHidden
 	a.mu.Unlock()
@@ -1247,23 +1252,6 @@ func (a *App) trimHotHistoryMemoryLocked() {
 			hotBytes -= n
 			hotCount--
 			a.history[i].PNG = nil
-		}
-	}
-	// If unpersisted bursts still exceed 24 MiB before disk sync finishes, drop oldest
-	// unpersisted PNGs beyond the first entry only when we cannot cool them yet.
-	for hotCount > 1 && hotBytes > maxHistoryBytes {
-		cooled := false
-		for i := len(a.history) - 1; i >= 1; i-- {
-			if len(a.history[i].PNG) > 0 && a.history[i].persisted && a.history[i].diskFile != "" {
-				hotBytes -= len(a.history[i].PNG)
-				hotCount--
-				a.history[i].PNG = nil
-				cooled = true
-				break
-			}
-		}
-		if !cooled {
-			break
 		}
 	}
 }

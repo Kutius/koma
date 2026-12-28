@@ -417,6 +417,8 @@ type Snapshot struct {
 	Image       *image.RGBA
 	Annotations []Annotation
 	NextCounter int
+	StripFrames []StripFrame
+	StripOpts   StripOptions
 }
 
 func CloneAnnotations(in []Annotation) []Annotation {

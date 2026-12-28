@@ -65,10 +65,40 @@ func TestRuleClassifierAndFullTextSearch(t *testing.T) {
 			want: CategoryCode,
 		},
 		{
-			name: "ocr receipt fallback",
+			name: "ocr receipt without qr stays general instead of mislabeling qr",
 			meta: HistoryMeta{OCRText: "快递单号 SF1234567890 取件码 8842"},
 			w:    400, h: 200,
-			want: CategoryQR,
+			want: CategoryGeneral,
+		},
+		{
+			name: "short app token substring false positives avoided",
+			meta: HistoryMeta{SourceApp: "QuickTime Player", SourceTitle: "Screen Recording"},
+			w:    800, h: 600,
+			want: CategoryGeneral,
+		},
+		{
+			name: "qqmusic not misclassified as qq chat",
+			meta: HistoryMeta{SourceApp: "QQMusic", SourceTitle: "Playlist"},
+			w:    800, h: 600,
+			want: CategoryGeneral,
+		},
+		{
+			name: "qqbrowser classified as web instead of qq chat",
+			meta: HistoryMeta{SourceApp: "QQBrowser", SourceTitle: "News"},
+			w:    1000, h: 700,
+			want: CategoryWeb,
+		},
+		{
+			name: "rawtherapee not misclassified as wt terminal",
+			meta: HistoryMeta{SourceApp: "RawTherapee", SourceTitle: "photo.cr3"},
+			w:    1000, h: 700,
+			want: CategoryGeneral,
+		},
+		{
+			name: "hxd hex editor not misclassified as adobe xd",
+			meta: HistoryMeta{SourceApp: "HxD", SourceTitle: "dump.bin"},
+			w:    800, h: 600,
+			want: CategoryGeneral,
 		},
 		{
 			name: "tall long capture fallback",

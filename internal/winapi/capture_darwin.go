@@ -562,12 +562,17 @@ func CaptureAllMonitors() ([]MonitorCapture, error) {
 }
 
 func CaptureActiveMonitor() (*image.RGBA, Monitor, error) {
+	img, mon, _, err := CaptureActiveMonitorWithWindow()
+	return img, mon, err
+}
+
+func CaptureActiveMonitorWithWindow() (*image.RGBA, Monitor, WindowInfo, error) {
 	if !HasScreenCapturePermission() {
-		return nil, Monitor{}, ErrScreenCapturePermissionDenied
+		return nil, Monitor{}, WindowInfo{}, ErrScreenCapturePermissionDenied
 	}
 	geos := snapshotMonitors()
 	if len(geos) == 0 {
-		return nil, Monitor{}, errors.New("winapi: no active displays found")
+		return nil, Monitor{}, WindowInfo{}, errors.New("winapi: no active displays found")
 	}
 	mons := make([]Monitor, len(geos))
 	for i, g := range geos {
@@ -581,9 +586,9 @@ func CaptureActiveMonitor() (*image.RGBA, Monitor, error) {
 	}
 	mc, err := CaptureMonitor(targetMon)
 	if err != nil {
-		return nil, Monitor{}, err
+		return nil, Monitor{}, fg, err
 	}
-	return mc.Image, mc.Monitor, nil
+	return mc.Image, mc.Monitor, fg, nil
 }
 
 // TrimWorkingSet is a no-op on macOS; Go's debug.FreeOSMemory already returns unused

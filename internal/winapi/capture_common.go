@@ -139,7 +139,7 @@ func ParseProcessImagePath(fullPath string) (appName string, isGame bool) {
 			} else {
 				folderGame = strings.TrimSpace(rest)
 			}
-			if !isNonGameSteamTool(folderGame) {
+			if !isNonGameSteamTool(folderGame) && !isLauncherOrHelperBinary(lowBase) {
 				isGame = true
 			}
 			break
@@ -151,7 +151,7 @@ func ParseProcessImagePath(fullPath string) (appName string, isGame bool) {
 			"/star rail/", "/honkai impact", "/zenlesszonezero", "/wuthering waves/",
 			"/minecraft",
 		} {
-			if strings.Contains(lowNorm, hint) && !strings.Contains(lowBase, "launcher") {
+			if strings.Contains(lowNorm, hint) && !isLauncherOrHelperBinary(lowBase) {
 				isGame = true
 				break
 			}
@@ -176,11 +176,24 @@ func isGenericGameBinary(lowBase string) bool {
 	return false
 }
 
+func isLauncherOrHelperBinary(lowBase string) bool {
+	for _, k := range []string{"launcher", "unins", "crashreport", "updater", "helper", "setup", "install"} {
+		if strings.Contains(lowBase, k) {
+			return true
+		}
+	}
+	return false
+}
+
 func isNonGameSteamTool(folder string) bool {
 	low := strings.ToLower(strings.TrimSpace(folder))
+	if low == "launcher" || strings.HasSuffix(low, " launcher") {
+		return true
+	}
 	for _, tool := range []string{
 		"wallpaper_engine", "wallpaper engine", "steamworks shared", "proton",
 		"steamvr", "obs studio", "aseprite", "blender", "godot", "lossless scaling",
+		"epic games launcher", "directx",
 	} {
 		if strings.Contains(low, tool) {
 			return true

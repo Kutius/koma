@@ -121,6 +121,11 @@ func TestParseProcessImagePathExtractsCleanGameNames(t *testing.T) {
 			wantGame: true,
 		},
 		{
+			path:     `C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe`,
+			wantName: "EpicGamesLauncher",
+			wantGame: false,
+		},
+		{
 			path:     `D:\Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe`,
 			wantName: "Client",
 			wantGame: true,

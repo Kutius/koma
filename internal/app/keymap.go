@@ -65,7 +65,7 @@ var localActionOrder = []localActionMeta{
 	{LocalActionOCR, "提取文字", DefaultLocalOCR},
 	{LocalActionPin, "贴图到桌面", DefaultLocalPin},
 	{LocalActionLongCapture, "转为长截图", DefaultLocalLongCapture},
-	{LocalActionStripFrame, "收格拼分镜", DefaultLocalStripFrame},
+	{LocalActionStripFrame, "加入多图拼接", DefaultLocalStripFrame},
 	{LocalActionEditStudio, "在工作台编辑", DefaultLocalEditStudio},
 	{LocalActionSmartRedact, "智能打码", DefaultLocalSmartRedact},
 	{LocalActionWindowStyle, "切换窗口样式", DefaultLocalWindowStyle},
@@ -752,7 +752,7 @@ func localShortcutConflict(mods ui.Modifiers, key ui.Key) string {
 		case ui.KeyD:
 			return "克隆标注"
 		case ui.KeyF:
-			return "搜索胶卷"
+			return "搜索历史截图"
 		case ui.KeyA:
 			return "全选文字"
 		case ui.KeyO:

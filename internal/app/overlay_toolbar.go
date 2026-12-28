@@ -198,11 +198,11 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		}
 		stripCnt := p.session.stripFrameCount()
 		stripAcc := appRef.LocalShortcut(LocalActionStripFrame)
-		stripTip := FormatHotkeyTooltip("收格拼分镜", stripAcc) + " · 连续框选多格自动排版"
+		stripTip := FormatHotkeyTooltip("加入多图拼接", stripAcc) + " · 连续框选多处拼成一张图"
 		if stripCnt > 0 {
-			stripTip = FormatHotkeyTooltip(fmt.Sprintf("继续收格（已收 %d/%d 格）", stripCnt, maxStripFrames), stripAcc)
+			stripTip = FormatHotkeyTooltip(fmt.Sprintf("继续加入拼图（已选 %d/%d 张）", stripCnt, maxStripFrames), stripAcc)
 		}
-		if glassToolBtn(c, inks, icons.Strip, "收格", stripTip, stripCnt > 0, false) {
+		if glassToolBtn(c, inks, icons.Strip, "加入拼图", stripTip, stripCnt > 0, false) {
 			p.collectStripFrame(viewW, viewH)
 			return
 		}
@@ -273,8 +273,8 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		doneTip := "完成并复制到剪贴板 (" + enterKeyLabel + " / 双击选区)"
 		doneGlyph := icons.Check.Idle
 		if stripCnt > 0 {
-			doneText = fmt.Sprintf("合成 %d 格", stripCnt+1)
-			doneTip = fmt.Sprintf("将已收 %d 格与当前选区合成分镜并复制 (%s / 双击选区)", stripCnt, enterKeyLabel)
+			doneText = fmt.Sprintf("拼合 %d 张", stripCnt+1)
+			doneTip = fmt.Sprintf("将已选 %d 张与当前选区拼成一张图并复制 (%s / 双击选区)", stripCnt, enterKeyLabel)
 			doneGlyph = icons.Strip.Active
 		}
 		if glassCTABtn(c, "qq-done-btn", doneText, "完成", doneTip, doneGlyph, 32, 17, 12.5, 14, 11, 5, 4, inks, false) {

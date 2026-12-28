@@ -194,7 +194,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 		}
 
 		// History trigger (clean icon + tabular count, no nested badge box)
-		histTip := fmt.Sprintf("Koma 胶卷 (%d)", histCount)
+		histTip := primaryShortcutTip(fmt.Sprintf("历史截图 (%d)", histCount), "F")
 		histBtn := ui.Row(c.Key("studio-history-btn")).
 			Height(32).Padding(0, 8, 0, 8).Gap(4).Radius(8).
 			AlignItems(ui.Center).
@@ -1187,7 +1187,7 @@ func (e *EditorState) toggleRollStripSelection(id int) {
 		}
 	}
 	if len(e.rollStripIDs) >= maxStripFrames {
-		e.SetToast(fmt.Sprintf("分镜最多选择 %d 格", maxStripFrames))
+		e.SetToast(fmt.Sprintf("单次最多选择 %d 张截图", maxStripFrames))
 		return
 	}
 	e.rollStripIDs = append(e.rollStripIDs, id)
@@ -1256,7 +1256,7 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 	drawer.Children(func() {
 		// Header: Title + Count + Strip Mode Toggle + Close
 		ui.Row(c).Padding(0, 0, 0, 2).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Koma 胶卷").FontSize(14).FontWeight(700).TextColor(tk.textPrimary).SingleLine()
+			ui.Text(c, "历史截图").FontSize(14).FontWeight(700).TextColor(tk.textPrimary).SingleLine()
 			if len(allItems) > 0 {
 				if len(items) != len(allItems) {
 					ui.Textf(c, "%d/%d", len(items), len(allItems)).FontSize(11.5).FontWeight(600).TextColor(tk.textSecondary).SingleLine()
@@ -1267,31 +1267,49 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 			ui.Box(c).Grow(1)
 			unstarredCount := len(allItems) - starredCount
 			if len(allItems) >= 2 && unstarredCount > 0 && !e.rollStripMode {
+				confirming := !e.confirmClearRollUntil.IsZero() && time.Now().Before(e.confirmClearRollUntil)
+				clearText := "清理"
+				clearLabel := "清理历史"
 				clearTip := "清理未收藏截图（保留 ★ 收藏）"
 				if starredCount == 0 {
 					clearTip = "清空全部历史截图"
 				}
+				if confirming {
+					clearText = "确认清理"
+					clearLabel = "确认清理历史"
+					clearTip = "再次点击以确认删除"
+				}
 				clrAllBtn := ui.Row(c.Key("roll-clear-unstarred-btn")).
 					Height(26).Padding(0, 8, 0, 8).Radius(13).
 					AlignItems(ui.Center).
-					Role(ui.RoleButton).Label("清理历史").
+					Role(ui.RoleButton).Label(clearLabel).
 					Cursor(ui.CursorPointer).Tooltip(clearTip)
 				cFg := tk.textTertiary
-				if clrAllBtn.Hovered() {
+				if confirming || clrAllBtn.Hovered() {
 					clrAllBtn.Background(tk.inks.DangerFill)
 					cFg = tk.inks.Danger
 				}
 				clrAllBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
 				glasswork.ApplyLiquidButton(clrAllBtn, glasswork.CompactButtonOpts())
 				clrAllBtn.Children(func() {
-					ui.Text(c, "清理").FontSize(11.5).FontWeight(600).TextColor(cFg).SingleLine()
+					ui.Text(c, clearText).FontSize(11.5).FontWeight(600).TextColor(cFg).SingleLine()
 				})
+				if confirming {
+					clrAllBtn.Draw(func(pt *ui.Painter, _ ui.Rect) {
+						pt.After(time.Until(e.confirmClearRollUntil) + 20*time.Millisecond)
+					})
+				}
 				if clrAllBtn.Clicked() {
-					if removed := e.app.ClearUnstarredHistory(); removed > 0 {
-						if starredCount > 0 {
-							e.SetToast(fmt.Sprintf("已清理 %d 张未收藏截图", removed))
-						} else {
-							e.SetToast("已清空历史截图")
+					if !confirming {
+						e.confirmClearRollUntil = time.Now().Add(3 * time.Second)
+					} else {
+						e.confirmClearRollUntil = time.Time{}
+						if removed := e.app.ClearUnstarredHistory(); removed > 0 {
+							if starredCount > 0 {
+								e.SetToast(fmt.Sprintf("已清理 %d 张未收藏截图", removed))
+							} else {
+								e.SetToast("已清空历史截图")
+							}
 						}
 					}
 				}
@@ -1300,9 +1318,9 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 				stripBtn := ui.Row(c.Key("roll-strip-mode-btn")).
 					Height(26).Padding(0, 8, 0, 8).Gap(4).Radius(13).
 					AlignItems(ui.Center).
-					Role(ui.RoleButton).Label("多格拼图").
+					Role(ui.RoleButton).Label("多图拼接").
 					Cursor(ui.CursorPointer).
-					Tooltip("勾选 2–6 帧拼成多格分镜")
+					Tooltip("勾选 2–6 张截图拼成一张图")
 				sFg := tk.textSecondary
 				if e.rollStripMode {
 					stripBtn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
@@ -1315,7 +1333,7 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 				glasswork.ApplyLiquidButton(stripBtn, glasswork.CompactButtonOpts())
 				stripBtn.Children(func() {
 					ui.Icon(c, icons.Strip.For(e.rollStripMode || stripBtn.Pressed())).Size(14, 14).TextColor(sFg).ContentTransition(glasswork.ContentIcon)
-					ui.Text(c, "拼格").FontSize(11.5).FontWeight(600).TextColor(sFg).SingleLine()
+					ui.Text(c, "拼图").FontSize(11.5).FontWeight(600).TextColor(sFg).SingleLine()
 				})
 				if stripBtn.Clicked() {
 					e.rollStripMode = !e.rollStripMode
@@ -1328,10 +1346,12 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 				e.historyOpen = false
 				e.rollStripMode = false
 				e.rollStripIDs = nil
+				e.confirmClearRollUntil = time.Time{}
 			}
 		})
 
 		if len(allItems) == 0 {
+			e.pendingFocusRollSearch = false
 			ui.Column(c).Grow(1).Center().Children(func() {
 				ui.Icon(c, icons.History.Idle).Size(28, 28).TextColor(tk.textTertiary)
 			})
@@ -1409,7 +1429,7 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 		if len(items) == 0 {
 			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
 				ui.Icon(c, icons.Search.Idle).Size(24, 24).TextColor(tk.textTertiary)
-				ui.Text(c, "没有匹配的帧").FontSize(12).TextColor(tk.textSecondary)
+				ui.Text(c, "未找到匹配的截图").FontSize(12).TextColor(tk.textSecondary)
 			})
 		} else {
 			ui.Scroll(c.Key("apple-history-scroll")).Grow(1).Gap(8).Children(func() {
@@ -1445,11 +1465,15 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 								})
 							}
 							if !e.rollStripMode && (it.Starred || hov) {
+								starLabel, starTip := "收藏截图", "收藏（清理时保留）"
+								if it.Starred {
+									starLabel, starTip = "取消收藏", "取消收藏"
+								}
 								starBtn := ui.Box(c.Key(fmt.Sprintf("roll-star-%d", it.ID))).
 									Absolute().Top(6).Right(6).Size(24, 24).Radius(12).Center().
 									Background(ui.RGBA(18, 20, 26, 0.56)).
-									Role(ui.RoleButton).Label("收藏此帧").
-									Cursor(ui.CursorPointer).Tooltip("收藏（永久保留不被自动清理）")
+									Role(ui.RoleButton).Label(starLabel).
+									Cursor(ui.CursorPointer).Tooltip(starTip)
 								starCol := ui.Hex("#FFFFFF")
 								if it.Starred {
 									starCol = ui.Hex("#FBBF24")
@@ -1544,15 +1568,15 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 			ui.Row(c.Key("roll-strip-footer")).
 				Height(36).Padding(4, 4, 4, 6).Gap(6).Radius(14).
 				Background(tk.hoverFill).AlignItems(ui.Center).Children(func() {
-				ui.Textf(c, "已选 %d/%d 格", len(e.rollStripIDs), maxStripFrames).
+				ui.Textf(c, "已选 %d/%d 张", len(e.rollStripIDs), maxStripFrames).
 					FontSize(11.5).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Grow(1)
 				if len(e.rollStripIDs) > 0 {
-					if glassChipTip(c, tk.inks, "清空", "清空已选分镜帧", false) {
+					if glassChipTip(c, tk.inks, "清空", "清空已选截图", false) {
 						e.rollStripIDs = nil
 					}
 				}
 				if len(e.rollStripIDs) >= 2 {
-					if glassCTABtn(c, "roll-compose-strip-btn", "合成分镜", "合成分镜", "将选中的帧按顺序拼成多格分镜", icons.Strip.Active, 28, 14, 11.5, 10, 8, 4, 0, tk.inks, false) {
+					if glassCTABtn(c, "roll-compose-strip-btn", "开始拼图", "开始拼图", "将选中的截图按顺序拼成一张图", icons.Strip.Active, 28, 14, 11.5, 10, 8, 4, 0, tk.inks, false) {
 						ids := append([]int(nil), e.rollStripIDs...)
 						e.rollStripMode = false
 						e.rollStripIDs = nil

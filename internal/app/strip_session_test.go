@@ -69,8 +69,9 @@ func TestRollDrawerFilterStarCleanupSearchAndStripUndoHeadless(t *testing.T) {
 
 	// Switch live strip layout & reverse order in Studio, then verify Undo restores prior layout!
 	origW, origH := a.editor.baseImg.Bounds().Dx(), a.editor.baseImg.Bounds().Dy()
-	a.editor.stripOpts.Layout = canvas.StripLayoutVertical
-	a.editor.recomputeStripDocument(true)
+	a.editor.mutateStrip(func() {
+		a.editor.stripOpts.Layout = canvas.StripLayoutVertical
+	})
 	tt.Frame()
 	vertW, vertH := a.editor.baseImg.Bounds().Dx(), a.editor.baseImg.Bounds().Dy()
 	if vertH <= origH && vertW >= origW {
@@ -81,18 +82,38 @@ func TestRollDrawerFilterStarCleanupSearchAndStripUndoHeadless(t *testing.T) {
 	if a.editor.stripFrames[0].Caption == firstCap {
 		t.Fatalf("expected reverseStripFrames to swap frame order")
 	}
-	// Undo x2 returns to original horizontal baseImg dimensions.
+	// Undo x2 returns to original horizontal baseImg dimensions AND restores stripOpts + stripFrames order!
 	a.editor.undo()
 	a.editor.undo()
 	if a.editor.baseImg.Bounds().Dx() != origW || a.editor.baseImg.Bounds().Dy() != origH {
 		t.Fatalf("expected undo to restore original strip layout %dx%d, got %v", origW, origH, a.editor.baseImg.Bounds())
 	}
+	if a.editor.stripOpts.Layout != canvas.StripLayoutAuto || a.editor.stripFrames[0].Caption != firstCap {
+		t.Fatalf("expected undo to restore stripOpts.Layout=auto & original frame order %q, got layout=%q first=%q",
+			firstCap, a.editor.stripOpts.Layout, a.editor.stripFrames[0].Caption)
+	}
+	// Redo x2 re-applies vertical layout and reversed frame order cleanly.
+	a.editor.redo()
+	a.editor.redo()
+	if a.editor.stripOpts.Layout != canvas.StripLayoutVertical || a.editor.stripFrames[0].Caption == firstCap {
+		t.Fatalf("expected redo to restore vertical layout & reversed frame order")
+	}
 
-	// ClearUnstarredHistory removes unstarred items while preserving ★ starred keepsake id1.
-	removed := a.ClearUnstarredHistory()
-	// id2, id3, and the newly composed strip entry were unstarred -> removed >= 2, only id1 remains.
-	if removed < 2 || len(a.history) != 1 || a.history[0].ID != id1 {
-		t.Fatalf("ClearUnstarredHistory removed=%d remaining=%d, want only starred id=%d", removed, len(a.history), id1)
+	// Two-click inline confirmation on "清理历史" -> "确认清理历史" prevents accidental 1-click wipe.
+	a.editor.historyOpen = true
+	tt.Frame()
+	if err := tt.Click("清理历史"); err != nil {
+		t.Fatalf("1st click 清理历史 failed: %v", err)
+	}
+	if len(a.history) < 3 {
+		t.Fatalf("1st click on 清理历史 must arm confirmation without deleting entries, got len=%d", len(a.history))
+	}
+	if err := tt.Click("确认清理历史"); err != nil {
+		t.Fatalf("2nd click 确认清理历史 failed: %v", err)
+	}
+	// Only ★ starred keepsake id1 remains!
+	if len(a.history) != 1 || a.history[0].ID != id1 {
+		t.Fatalf("2nd click 确认清理历史 remaining=%d, want only starred id=%d", len(a.history), id1)
 	}
 
 	// Clearing document must release strip source frames cleanly for GC.

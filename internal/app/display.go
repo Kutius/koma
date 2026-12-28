@@ -166,8 +166,22 @@ func computePinPlacement(iw, ih, reqX, reqY int, hasPos bool, reqScale float64, 
 		}
 	}
 
-	dipW := math.Max(96, float64(iw)/scale)
-	dipH := math.Max(64, float64(ih)/scale)
+	dipW := float64(iw) / scale
+	dipH := float64(ih) / scale
+	if hasPos {
+		// In-place capture pins preserve exact 1:1 DIP geometry over the selected screen pixels;
+		// only ultra-tiny sub-16px selections scale up proportionally to stay grabbable.
+		if minSide := math.Min(dipW, dipH); minSide < 16 {
+			up := 16.0 / math.Max(1.0, minSide)
+			dipW *= up
+			dipH *= up
+		}
+	} else if maxSide := math.Max(dipW, dipH); maxSide < 64 {
+		// Centered clipboard/history icons scale up proportionally without warping aspect ratio.
+		up := 96.0 / math.Max(1.0, maxSide)
+		dipW *= up
+		dipH *= up
+	}
 	tallScroll := false
 
 	work := displayWorkArea(d)

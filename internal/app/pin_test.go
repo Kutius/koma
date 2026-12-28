@@ -4,6 +4,8 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"testing"
@@ -577,5 +579,226 @@ func TestPinAspectSnapBoundsAndResizeScaleSync(t *testing.T) {
 	pw.resizingUntil = time.Now().Add(-time.Millisecond)
 	if pw.isActivelyResizing() {
 		t.Fatalf("expected expired resize window to clear active resize state")
+	}
+}
+
+func TestPinStylesPixelFidelityCycleMenuAndTransparentCutout(t *testing.T) {
+	a := New()
+	a.skipPinNativeWindowForTest = true
+
+	// Build a crisp 160x100 opaque screenshot with pure #FF3B30 red on its outer 1px perimeter
+	// and #1E62F0 blue inside, so any corner clipping or painted border immediately alters edge pixels.
+	const w, h = 160, 100
+	edgeRed := color.RGBA{R: 0xFF, G: 0x3B, B: 0x30, A: 0xFF}
+	fillBlue := color.RGBA{R: 0x1E, G: 0x62, B: 0xF0, A: 0xFF}
+	src := makeSolidTestImage(w, h, fillBlue)
+	for x := range w {
+		src.SetRGBA(x, 0, edgeRed)
+		src.SetRGBA(x, h-1, edgeRed)
+	}
+	for y := range h {
+		src.SetRGBA(0, y, edgeRed)
+		src.SetRGBA(w-1, y, edgeRed)
+	}
+
+	a.OpenPin(src, 100, 120, 1.0)
+	pins := a.snapshotPins()
+	if len(pins) != 1 {
+		t.Fatalf("expected 1 pin, got %d", len(pins))
+	}
+	pw := pins[0]
+	if pw.pinStyle() != PinStyleCard || !pw.effectiveHasShadow() || pw.effectiveCornerRadius() <= 0 {
+		t.Fatalf("unexpected default card pin state: style=%q shadow=%v radius=%.1f",
+			pw.pinStyle(), pw.effectiveHasShadow(), pw.effectiveCornerRadius())
+	}
+
+	tt := newFastUITester(pw.view, w, h)
+	// Move pointer outside so idle (unhovered) rendering is tested.
+	tt.Move(-20, -20)
+	tt.Frame()
+	if gotA := tt.Image().RGBAAt(0, 0).A; gotA != 0 {
+		t.Fatalf("PinStyleCard corner (0,0) alpha = %d, want 0 (transparent rounded corner)", gotA)
+	}
+
+	// Press B -> PinStyleShadow (直角投影): sharp 90-degree corners, shadow on, zero idle border.
+	tt.Key(0, ui.KeyB)
+	pw.hudUntil = time.Time{} // clear transient HUD pill to inspect raw pixels cleanly
+	tt.Frame()
+	if pw.pinStyle() != PinStyleShadow || !pw.effectiveHasShadow() || pw.effectiveCornerRadius() != 0 {
+		t.Fatalf("after 1st B: style=%q shadow=%v radius=%.1f",
+			pw.pinStyle(), pw.effectiveHasShadow(), pw.effectiveCornerRadius())
+	}
+	for _, pt := range [][2]int{{0, 0}, {w - 1, 0}, {0, h - 1}, {w - 1, h - 1}, {w / 2, 0}, {0, h / 2}} {
+		if got := tt.Image().RGBAAt(pt[0], pt[1]); got != edgeRed {
+			t.Fatalf("PinStyleShadow idle pixel (%d,%d) = %+v, want exact raw %+v", pt[0], pt[1], got, edgeRed)
+		}
+	}
+
+	// Press B -> PinStyleSeamless (无框原图): sharp 90-degree corners, shadow off, 100% raw pixels when idle.
+	tt.Key(0, ui.KeyB)
+	pw.hudUntil = time.Time{}
+	tt.Frame()
+	if pw.pinStyle() != PinStyleSeamless || pw.effectiveHasShadow() || pw.effectiveCornerRadius() != 0 {
+		t.Fatalf("after 2nd B: style=%q shadow=%v radius=%.1f",
+			pw.pinStyle(), pw.effectiveHasShadow(), pw.effectiveCornerRadius())
+	}
+	for _, pt := range [][2]int{{0, 0}, {w - 1, 0}, {0, h - 1}, {w - 1, h - 1}, {w / 2, 0}, {80, 50}} {
+		want := edgeRed
+		if pt[0] == 80 && pt[1] == 50 {
+			want = fillBlue
+		}
+		if got := tt.Image().RGBAAt(pt[0], pt[1]); got != want {
+			t.Fatalf("PinStyleSeamless idle pixel (%d,%d) = %+v, want exact raw %+v", pt[0], pt[1], got, want)
+		}
+	}
+
+	// Hovering a seamless pin draws the accent boundary so camouflaged pins stay discoverable;
+	// moving pointer away restores pure unmodified edge pixels.
+	tt.Move(w/2, h/2)
+	tt.Frame()
+	if got := tt.Image().RGBAAt(w/2, 0); got == edgeRed {
+		t.Fatalf("expected hovered seamless pin top edge to show accent focus hairline, still got %+v", got)
+	}
+	tt.Move(-20, -20)
+	tt.Frame()
+	if got := tt.Image().RGBAAt(w/2, 0); got != edgeRed {
+		t.Fatalf("expected unhovered seamless pin top edge to restore raw %+v, got %+v", edgeRed, got)
+	}
+
+	// Collapsing a seamless pin temporarily switches effective chrome to rounded pill with shadow,
+	// and expanding restores PinStyleSeamless.
+	pw.toggleCollapse()
+	if !pw.collapsed || !pw.effectiveHasShadow() || pw.effectiveCornerRadius() <= 0 {
+		t.Fatalf("collapsed seamless pin should use rounded shadowed pill chrome")
+	}
+	pw.toggleCollapse()
+	if pw.collapsed || pw.effectiveHasShadow() || pw.effectiveCornerRadius() != 0 {
+		t.Fatalf("expanded seamless pin should restore shadowless 0-radius chrome")
+	}
+
+	// Context menu "贴图样式" submenu exposes radio options and switches style cleanly.
+	var styleMenu *mygo.MenuItem
+	for _, it := range pw.buildContextMenuItems() {
+		if it.Label == "贴图样式" {
+			styleMenu = it
+			break
+		}
+	}
+	if styleMenu == nil || len(styleMenu.Submenu) != 3 {
+		t.Fatalf("expected 贴图样式 submenu with 3 radio items, got %+v", styleMenu)
+	}
+	if !styleMenu.Submenu[2].Checked || styleMenu.Submenu[0].Checked {
+		t.Fatalf("expected 无框原图 checked in context menu")
+	}
+	styleMenu.Submenu[0].Click(styleMenu.Submenu[0], nil)
+	if pw.pinStyle() != PinStyleCard {
+		t.Fatalf("clicking 圆角卡片 radio item should switch style to PinStyleCard, got %q", pw.pinStyle())
+	}
+
+	// Transparent die-cut sticker (transparent corners + opaque center) auto-defaults to PinStyleSeamless
+	// and preserves alpha=0 transparent background without dark #1C1C1E box fill.
+	sticker := image.NewRGBA(image.Rect(0, 0, 120, 120))
+	for y := 30; y < 90; y++ {
+		for x := 30; x < 90; x++ {
+			sticker.SetRGBA(x, y, fillBlue)
+		}
+	}
+	a.OpenPin(sticker, 0, 0, 1.0)
+	stickerPin := a.snapshotPins()[1]
+	if stickerPin.pinStyle() != PinStyleSeamless || !stickerPin.autoCutout || !stickerPin.hasAlpha {
+		t.Fatalf("expected transparent cutout sticker to auto-open as PinStyleSeamless: style=%q cutout=%v alpha=%v",
+			stickerPin.pinStyle(), stickerPin.autoCutout, stickerPin.hasAlpha)
+	}
+	stickerTT := newFastUITester(stickerPin.view, 120, 120)
+	stickerTT.Move(-20, -20)
+	stickerTT.Frame()
+	if gotA := stickerTT.Image().RGBAAt(10, 10).A; gotA != 0 {
+		t.Fatalf("expected transparent sticker background at (10,10) to remain alpha=0, got %d", gotA)
+	}
+	if got := stickerTT.Image().RGBAAt(60, 60); got != fillBlue {
+		t.Fatalf("expected sticker center at (60,60) = %+v, got %+v", fillBlue, got)
+	}
+
+	// Compact & tiny in-place pins render hover state cleanly without panic or overflow.
+	compactTT := newFastUITester(pw.view, 92, 42)
+	compactTT.Move(46, 21)
+	compactTT.Frame()
+	tinyTT := newFastUITester(pw.view, 48, 28)
+	tinyTT.Move(24, 14)
+	tinyTT.Frame()
+}
+
+func TestPinStyleSettingPersistenceLivePropagationAndUI(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "pin_style.json")
+
+	a := New()
+	a.SetSettingsPath(cfgPath)
+	a.skipPinNativeWindowForTest = true
+	if got := a.PinStyle(); got != PinStyleCard {
+		t.Fatalf("default PinStyle() = %q, want %q", got, PinStyleCard)
+	}
+
+	// Open a normal screenshot pin and a transparent cutout sticker pin.
+	opaqueImg := makeSolidTestImage(240, 160, color.RGBA{R: 30, G: 98, B: 240, A: 255})
+	a.OpenPin(opaqueImg, 0, 0, 1.0)
+	sticker := image.NewRGBA(image.Rect(0, 0, 100, 100))
+	for y := 25; y < 75; y++ {
+		for x := 25; x < 75; x++ {
+			sticker.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	a.OpenPin(sticker, 0, 0, 1.0)
+	pins := a.snapshotPins()
+	normalPin, stickerPin := pins[0], pins[1]
+
+	// Switch global PinStyle via headless Settings UI dropdown ("选择贴图样式" -> "无框原图").
+	ed := NewEditorState(a)
+	ed.OpenSettings()
+	tt := newFastUITester(ed.View, 1220, 820)
+	if err := tt.Click("选择贴图样式"); err != nil {
+		t.Fatalf("open 选择贴图样式 select failed: %v", err)
+	}
+	if err := tt.Click("无框原图"); err != nil {
+		t.Fatalf("select 无框原图 option failed: %v", err)
+	}
+	if got := a.PinStyle(); got != PinStyleSeamless {
+		t.Fatalf("after UI select, PinStyle() = %q, want %q", got, PinStyleSeamless)
+	}
+	if got := normalPin.pinStyle(); got != PinStyleSeamless {
+		t.Fatalf("expected open normal pin to update live to %q, got %q", PinStyleSeamless, got)
+	}
+
+	// Changing global PinStyle back to Straight Shadow keeps auto-cutout sticker seamless.
+	a.SetPinStyle(PinStyleShadow)
+	if normalPin.pinStyle() != PinStyleShadow {
+		t.Fatalf("expected normal pin to update to PinStyleShadow, got %q", normalPin.pinStyle())
+	}
+	if stickerPin.pinStyle() != PinStyleSeamless {
+		t.Fatalf("expected auto-cutout sticker pin to remain PinStyleSeamless, got %q", stickerPin.pinStyle())
+	}
+
+	// Reload persisted PinStyleShadow from disk.
+	b := New()
+	b.SetSettingsPath(cfgPath)
+	if err := b.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings failed: %v", err)
+	}
+	if got := b.PinStyle(); got != PinStyleShadow {
+		t.Fatalf("reloaded PinStyle() = %q, want %q", got, PinStyleShadow)
+	}
+
+	// Legacy settings.json without pin_style falls back cleanly to PinStyleCard.
+	legacyPath := filepath.Join(dir, "legacy.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"save_format":"png"}`), 0o644); err != nil {
+		t.Fatalf("write legacy settings: %v", err)
+	}
+	leg := New()
+	leg.SetSettingsPath(legacyPath)
+	if err := leg.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings(legacy) failed: %v", err)
+	}
+	if got := leg.PinStyle(); got != PinStyleCard {
+		t.Fatalf("legacy PinStyle() = %q, want %q", got, PinStyleCard)
 	}
 }

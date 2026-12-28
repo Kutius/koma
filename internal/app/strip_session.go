@@ -79,6 +79,10 @@ func (s *overlaySession) cycleStripLayout() canvas.StripLayout {
 }
 
 func (s *overlaySession) addStripFrame(img *image.RGBA, meta HistoryMeta) (int, bool) {
+	return s.addStripFrameOpts(img, meta, false)
+}
+
+func (s *overlaySession) addStripFrameOpts(img *image.RGBA, meta HistoryMeta, allowFinalOverflow bool) (int, bool) {
 	if s == nil || img == nil {
 		return 0, false
 	}
@@ -93,7 +97,7 @@ func (s *overlaySession) addStripFrame(img *image.RGBA, meta HistoryMeta) (int, 
 	}
 
 	s.stripMu.Lock()
-	if len(s.stripFrames) >= maxStripFrames {
+	if !allowFinalOverflow && len(s.stripFrames) >= maxStripFrames {
 		n := len(s.stripFrames)
 		s.stripMu.Unlock()
 		return n, false
@@ -257,16 +261,18 @@ func (p *overlayPane) collectStripFrame(viewW, viewH float32) bool {
 	}
 	count, added := p.session.addStripFrame(finalImg, meta)
 	if !added {
-		p.setRedactNotice(fmt.Sprintf("分镜最多支持 %d 格", maxStripFrames))
+		p.setRedactNotice(fmt.Sprintf("单次最多拼接 %d 张", maxStripFrames))
 		return false
 	}
 	p.resetSelection()
-	p.setRedactNotice(fmt.Sprintf("已收第 %02d 格 · 继续框选或按 %s 合成", count, enterKeyLabel))
+	p.setRedactNotice(fmt.Sprintf("已加入第 %d 张 · 继续框选下一处，按 %s 完成拼图", count, enterKeyLabel))
 	return true
 }
 
 // commitStrip composes collected frames (plus the active selection when includeCurrent
-// is true) into a Koma Strip storyboard and routes it to Copy, Studio, Pin, or Save.
+// is true) into a multi-image strip and routes it to Copy, Studio, Pin, or Save.
+// If only a single frame exists, it commits cleanly as a plain single screenshot
+// without baking a strip border or 01 corner badge.
 func (p *overlayPane) commitStrip(viewW, viewH float32, includeCurrent bool, target stripFinishTarget) {
 	if p.session == nil {
 		return
@@ -276,7 +282,7 @@ func (p *overlayPane) commitStrip(viewW, viewH float32, includeCurrent bool, tar
 		p.rememberSelection(viewW, viewH)
 		meta := p.captureHistoryMeta(viewW, viewH)
 		if finalImg := p.renderFinalSelection(viewW, viewH); finalImg != nil {
-			_, _ = p.session.addStripFrame(finalImg, meta)
+			_, _ = p.session.addStripFrameOpts(finalImg, meta, true)
 		}
 	}
 	frames, firstMeta, lay := p.session.takeStripFrames()
@@ -297,10 +303,39 @@ func (p *overlayPane) commitStrip(viewW, viewH float32, includeCurrent bool, tar
 	}
 	p.session.closeAll()
 
+	if len(frames) == 1 {
+		single := frames[0].Image
+		if single == nil {
+			return
+		}
+		if target == stripFinishStudio {
+			app.openImageInEditorWithMeta(single, nil, "截图编辑", float32(scale), canvas.ToolSelect, firstMeta)
+			return
+		}
+		pngBytes, err := canvas.EncodePNGWithScale(single, scale)
+		histID := app.AddHistoryEntryWithMeta(single, pngBytes, "快捷截图", firstMeta)
+		switch target {
+		case stripFinishPin:
+			pinScale := p.display.ScaleFactor
+			if pinScale <= 0 {
+				pinScale = 1
+			}
+			app.OpenPinWithPNG(single, pngBytes, pinX, pinY, pinScale)
+		case stripFinishSave:
+			go app.SaveImagePreferredForHistory(single, pngBytes, scale, nil, histID)
+		default:
+			if err == nil {
+				_ = app.writeClipboardImage(pngBytes)
+			}
+			app.NotifyToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", single.Bounds().Dx(), single.Bounds().Dy()))
+		}
+		return
+	}
+
 	opts := canvas.DefaultStripOptions(app != nil && app.IsDarkMode())
 	opts.Layout = lay
 	opts.Scale = scale
-	title := fmt.Sprintf("多格分镜 (%d 格)", len(frames))
+	title := fmt.Sprintf("多图拼接 (%d 张)", len(frames))
 
 	if target == stripFinishStudio {
 		app.OpenStripInEditor(frames, opts, title, float32(scale), firstMeta)
@@ -327,7 +362,7 @@ func (p *overlayPane) commitStrip(viewW, viewH float32, includeCurrent bool, tar
 		if err == nil {
 			_ = app.writeClipboardImage(pngBytes)
 		}
-		app.NotifyToast(fmt.Sprintf("已合成 %d 格分镜并复制到剪贴板", len(frames)))
+		app.NotifyToast(fmt.Sprintf("已拼合 %d 张截图并复制到剪贴板", len(frames)))
 	}
 }
 
@@ -407,9 +442,9 @@ func (p *overlayPane) renderOverlayStripDock(c *ui.Context, viewW, viewH float32
 						Size(44, 34).Radius(7).Clip().
 						Background(inks.Hover).
 						Border(1, inks.Hairline).
-						Role(ui.RoleButton).Label(fmt.Sprintf("移除第 %d 格", idx+1)).
+						Role(ui.RoleButton).Label(fmt.Sprintf("移除第 %d 张", idx+1)).
 						Cursor(ui.CursorPointer)
-					glasswork.AttachTooltip(c, cell, fmt.Sprintf("第 %02d 格（点击移除）", idx+1))
+					glasswork.AttachTooltip(c, cell, fmt.Sprintf("第 %d 张（点击移除）", idx+1))
 					cell.Children(func() {
 						if tb != nil {
 							ui.Image(c, tb).Fill().Fit(ui.Cover).Radius(7)
@@ -427,16 +462,16 @@ func (p *overlayPane) renderOverlayStripDock(c *ui.Context, viewW, viewH float32
 
 			glassSep(c, inks)
 
-			if glassChipTip(c, inks, lay.Label(), "切换分镜布局（自动 / 横排 / 竖排 / 四格）", false) {
+			if glassChipTip(c, inks, lay.Label(), "切换拼图排版（自动 / 横排 / 竖排 / 宫格）", false) {
 				p.session.cycleStripLayout()
 			}
 
 			appRef := p.sessionApp()
-			if glassToolBtn(c, inks, icons.EditStudio, "编辑分镜", FormatHotkeyTooltip("在工作台调整分镜布局并标注", appRef.LocalShortcut(LocalActionEditStudio)), false, false) {
+			if glassToolBtn(c, inks, icons.EditStudio, "在工作台编辑拼图", FormatHotkeyTooltip("在工作台调整拼图排版并标注", appRef.LocalShortcut(LocalActionEditStudio)), false, false) {
 				p.commitStrip(viewW, viewH, p.hasSelection, stripFinishStudio)
 				return
 			}
-			if glassToolBtn(c, inks, icons.Close, "清空分镜", "清空已收分镜格（返回普通单张截图）", false, true) {
+			if glassToolBtn(c, inks, icons.Close, "清空拼图", "清空已选截图（返回普通单张截图）", false, true) {
 				p.session.clearStripFrames()
 				return
 			}
@@ -445,8 +480,13 @@ func (p *overlayPane) renderOverlayStripDock(c *ui.Context, viewW, viewH float32
 			if p.hasSelection {
 				totalPanels++
 			}
-			doneLabel := fmt.Sprintf("合成 %d 格", totalPanels)
-			if glassCTABtn(c, "overlay-strip-done", doneLabel, doneLabel, "合成分镜并复制到剪贴板 ("+enterKeyLabel+")", icons.Strip.Active, 32, 16, 12, 12, 10, 5, 2, inks, false) {
+			doneLabel := "完成"
+			doneTip := "完成并复制到剪贴板 (" + enterKeyLabel + ")"
+			if totalPanels >= 2 {
+				doneLabel = fmt.Sprintf("拼合 %d 张", totalPanels)
+				doneTip = "拼合图片并复制到剪贴板 (" + enterKeyLabel + ")"
+			}
+			if glassCTABtn(c, "overlay-strip-done", doneLabel, doneLabel, doneTip, icons.Strip.Active, 32, 16, 12, 12, 10, 5, 2, inks, false) {
 				p.commitStrip(viewW, viewH, p.hasSelection, stripFinishCopy)
 				return
 			}
@@ -552,19 +592,28 @@ func (a *App) ComposeStripFromHistory(ids []int) bool {
 	}
 	opts := canvas.DefaultStripOptions(a.IsDarkMode())
 	opts.Scale = maxScale
-	title := fmt.Sprintf("多格分镜 (%d 格)", len(frames))
+	title := fmt.Sprintf("多图拼接 (%d 张)", len(frames))
 	a.OpenStripInEditor(frames, opts, title, float32(maxScale), firstMeta)
 	return true
 }
 
-func (e *EditorState) reverseStripFrames() {
-	if len(e.stripFrames) < 2 {
+func (e *EditorState) mutateStrip(fn func()) {
+	if len(e.stripFrames) < 2 || fn == nil {
 		return
 	}
-	for l, r := 0, len(e.stripFrames)-1; l < r; l, r = l+1, r-1 {
-		e.stripFrames[l], e.stripFrames[r] = e.stripFrames[r], e.stripFrames[l]
+	if e.baseImg != nil {
+		e.pushUndo()
 	}
-	e.recomputeStripDocument(true)
+	fn()
+	e.recomputeStripDocument(false)
+}
+
+func (e *EditorState) reverseStripFrames() {
+	e.mutateStrip(func() {
+		for l, r := 0, len(e.stripFrames)-1; l < r; l, r = l+1, r-1 {
+			e.stripFrames[l], e.stripFrames[r] = e.stripFrames[r], e.stripFrames[l]
+		}
+	})
 }
 
 func (e *EditorState) recomputeStripDocument(recordUndo bool) {
@@ -611,38 +660,35 @@ func (e *EditorState) renderStudioStripBar(c *ui.Context, tk appleTokens) {
 
 			glasswork.WithTooltipGroup(c, bar, "studio-strip-bar", func() {
 				ui.Icon(c, icons.Strip.Active).Size(15, 15).TextColor(tk.inks.Accent).Shrink(0)
-				ui.Textf(c, "%d 格", len(e.stripFrames)).FontSize(12).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0)
+				ui.Textf(c, "%d 张", len(e.stripFrames)).FontSize(12).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Shrink(0)
 				glassSep(c, tk.inks)
 
 				for _, lay := range canvas.StripLayoutOrder {
-					if glassChipScopedTip(c, tk.inks, lay.Label(), "分镜布局："+lay.Label(), e.stripOpts.Layout == lay, "studio-strip-layout") {
-						if e.stripOpts.Layout != lay {
-							e.stripOpts.Layout = lay
-							e.recomputeStripDocument(true)
+					l := lay
+					if glassChipScopedTip(c, tk.inks, l.Label(), "拼图排版："+l.Label(), e.stripOpts.Layout == l, "studio-strip-layout") {
+						if e.stripOpts.Layout != l {
+							e.mutateStrip(func() { e.stripOpts.Layout = l })
 						}
 					}
 				}
 
 				glassSep(c, tk.inks)
 
-				if glassChipTip(c, tk.inks, "倒序", "反转分镜排列顺序（如将倒序历史调整为时间正序）", false) {
+				if glassChipTip(c, tk.inks, "倒序", "反转图片先后顺序", false) {
 					e.reverseStripFrames()
 				}
-				if glassChipTip(c, tk.inks, "编号", "切换 01 / 02 分镜角标", e.stripOpts.ShowNumbers) {
-					e.stripOpts.ShowNumbers = !e.stripOpts.ShowNumbers
-					e.recomputeStripDocument(true)
+				if glassChipTip(c, tk.inks, "编号", "显示或隐藏左上角 01 / 02 序号", e.stripOpts.ShowNumbers) {
+					e.mutateStrip(func() { e.stripOpts.ShowNumbers = !e.stripOpts.ShowNumbers })
 				}
-				if glassChipTip(c, tk.inks, "注脚", "切换每格下方来源注脚", e.stripOpts.ShowCaptions) {
-					e.stripOpts.ShowCaptions = !e.stripOpts.ShowCaptions
-					e.recomputeStripDocument(true)
+				if glassChipTip(c, tk.inks, "来源", "显示或隐藏每张图下方的来源名称", e.stripOpts.ShowCaptions) {
+					e.mutateStrip(func() { e.stripOpts.ShowCaptions = !e.stripOpts.ShowCaptions })
 				}
 				matLabel := "浅底"
 				if e.stripOpts.Dark {
 					matLabel = "深底"
 				}
-				if glassChipTip(c, tk.inks, matLabel, "切换分镜底板浅色 / 深色", e.stripOpts.Dark) {
-					e.stripOpts.Dark = !e.stripOpts.Dark
-					e.recomputeStripDocument(true)
+				if glassChipTip(c, tk.inks, matLabel, "切换拼图背景底色（浅色 / 深色）", e.stripOpts.Dark) {
+					e.mutateStrip(func() { e.stripOpts.Dark = !e.stripOpts.Dark })
 				}
 			})
 		})

@@ -39,6 +39,9 @@ type PinWindow struct {
 	scrollY         float32
 	scale           float64
 	opacity         float64
+	style           PinStyle
+	hasAlpha        bool
+	autoCutout      bool
 	lockAspect      bool
 	clickThrough    bool
 	hidden          bool
@@ -112,6 +115,14 @@ func (a *App) OpenPinWithPNG(img *image.RGBA, pngBytes []byte, x, y int, scaleFa
 		bmp = ui.NewBitmap(img)
 	}
 
+	style := a.PinStyle()
+	hasAlpha, cutout := analyzeImageAlpha(img)
+	if cutout {
+		// Transparent die-cut stickers, icons, and pre-shadowed window captures float
+		// cleanly without wrapping a second rectangular card frame or shadow around empty air.
+		style = PinStyleSeamless
+	}
+
 	pw := &PinWindow{
 		app:          a,
 		kind:         pinKindImage,
@@ -126,10 +137,57 @@ func (a *App) OpenPinWithPNG(img *image.RGBA, pngBytes []byte, x, y int, scaleFa
 		tallScroll:   place.tallScroll,
 		scale:        1.0,
 		opacity:      1.0,
+		style:        style,
+		hasAlpha:     hasAlpha,
+		autoCutout:   cutout,
 		lockAspect:   a.PinLockAspectRatio(),
 	}
 	a.registerPinWindow(pw, "Koma 贴图", place.x, place.y, place.winW, place.winH)
 	pw.startQRScanAsync()
+}
+
+// analyzeImageAlpha checks in O(1) whether all four outer corners are transparent
+// alongside visible interior pixels (die-cut stickers, icons, or pre-shadowed captures),
+// and samples a sparse grid to detect any translucent pixels.
+func analyzeImageAlpha(img *image.RGBA) (hasAlpha, transparentCutout bool) {
+	if img == nil {
+		return false, false
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return false, false
+	}
+	alphaAt := func(x, y int) uint8 {
+		return img.Pix[(y-b.Min.Y)*img.Stride+(x-b.Min.X)*4+3]
+	}
+	cornersClear := alphaAt(b.Min.X, b.Min.Y) < 16 &&
+		alphaAt(b.Max.X-1, b.Min.Y) < 16 &&
+		alphaAt(b.Min.X, b.Max.Y-1) < 16 &&
+		alphaAt(b.Max.X-1, b.Max.Y-1) < 16
+
+	stepX := max(1, w/24)
+	stepY := max(1, h/24)
+	hasOpaqueInterior := false
+	for y := b.Min.Y; y < b.Max.Y; y += stepY {
+		row := (y - b.Min.Y) * img.Stride
+		for x := b.Min.X; x < b.Max.X; x += stepX {
+			a := img.Pix[row+(x-b.Min.X)*4+3]
+			if a < 255 {
+				hasAlpha = true
+			}
+			if a >= 32 {
+				hasOpaqueInterior = true
+			}
+			if !cornersClear && hasAlpha {
+				return true, false
+			}
+			if cornersClear && hasOpaqueInterior {
+				return true, true
+			}
+		}
+	}
+	return hasAlpha, cornersClear && hasOpaqueInterior
 }
 
 func (p *PinWindow) window() *mygo.Window {
@@ -143,6 +201,12 @@ func (p *PinWindow) setWindow(w *mygo.Window) {
 	p.qrMu.Lock()
 	p.win = w
 	p.qrMu.Unlock()
+}
+
+func (p *PinWindow) closeWindow() {
+	if w := p.window(); w != nil {
+		w.Close()
+	}
 }
 
 func (p *PinWindow) isClickThrough() bool {
@@ -163,6 +227,105 @@ func (p *PinWindow) isLockAspect() bool {
 	v := p.lockAspect
 	p.app.mu.Unlock()
 	return v
+}
+
+func (p *PinWindow) pinStyle() PinStyle {
+	if p.app == nil {
+		return normalizePinStyle(string(p.style))
+	}
+	p.app.mu.Lock()
+	st := normalizePinStyle(string(p.style))
+	p.app.mu.Unlock()
+	return st
+}
+
+// effectiveStyle returns the active visual frame style of the pin window.
+// Collapsed pills and text/color cards always render as rounded shadowed cards.
+func (p *PinWindow) effectiveStyle() PinStyle {
+	if p.collapsed || p.kind != pinKindImage {
+		return PinStyleCard
+	}
+	return p.pinStyle()
+}
+
+func (p *PinWindow) effectiveHasShadow() bool {
+	return p.effectiveStyle() != PinStyleSeamless
+}
+
+// effectiveCornerRadius returns the concentric corner radius in DIPs:
+// 0 for rectangular styles, 8 on Windows (matching Windows 11 DWM DWMWCP_ROUND),
+// and 11 on macOS (matching AppKit continuous corner curve).
+func (p *PinWindow) effectiveCornerRadius() float32 {
+	if p.effectiveStyle() != PinStyleCard {
+		return 0
+	}
+	if isMacOS {
+		return 11
+	}
+	return 8
+}
+
+func (p *PinWindow) syncNativeWindowChrome() {
+	w := p.window()
+	if w == nil {
+		return
+	}
+	st := p.effectiveStyle()
+	rounded := st == PinStyleCard
+	shadow := st != PinStyleSeamless
+	w.SetHasShadow(shadow)
+	if mygo.App.IsReady() {
+		mygo.RunOnMain(func() {
+			if h := w.NativeHandle(); h != 0 {
+				winapi.ConfigurePinWindow(h, rounded, shadow)
+			}
+		})
+	}
+}
+
+func (p *PinWindow) setStyle(style PinStyle, announce bool) {
+	if p.kind != pinKindImage {
+		return
+	}
+	style = normalizePinStyle(string(style))
+	if p.app != nil {
+		p.app.mu.Lock()
+		p.style = style
+		p.autoCutout = false
+		p.app.mu.Unlock()
+	} else {
+		p.style = style
+		p.autoCutout = false
+	}
+	p.syncNativeWindowChrome()
+	if announce {
+		p.flashHUD("样式：" + pinStyleLabel(style))
+		return
+	}
+	if w := p.window(); w != nil {
+		w.Update(func() {})
+	}
+}
+
+func (p *PinWindow) cycleStyle() {
+	if p.kind != pinKindImage {
+		return
+	}
+	p.setStyle(nextPinStyle(p.pinStyle()), true)
+}
+
+func (p *PinWindow) contentBounds() mygo.Rectangle {
+	if w := p.window(); w != nil {
+		return w.ContentBounds()
+	}
+	return mygo.Rectangle{}
+}
+
+func (p *PinWindow) setContentBounds(r mygo.Rectangle) {
+	p.lastWinW, p.lastWinH = r.Width, r.Height
+	if w := p.window(); w != nil {
+		w.SetContentBounds(r)
+	}
 }
 
 // imageAspectRatio returns width/height for normal image pins, or 0 for pins
@@ -201,10 +364,10 @@ func (p *PinWindow) minWindowSize() (int, int) {
 	}
 	minW, minH := 80, 54
 	if p.baseW > 0 {
-		minW = min(minW, max(24, int(math.Floor(p.baseW))))
+		minW = min(minW, max(16, int(math.Floor(p.baseW))))
 	}
 	if p.baseH > 0 {
-		minH = min(minH, max(24, int(math.Floor(p.baseH))))
+		minH = min(minH, max(16, int(math.Floor(p.baseH))))
 	}
 	if ratio := p.effectiveAspectRatio(); ratio > 0 {
 		natW := max(minW, int(math.Round(p.baseW)))
@@ -225,6 +388,15 @@ func (p *PinWindow) syncWindowConstraints() {
 		return
 	}
 	minW, minH := p.minWindowSize()
+	if minW > 0 || minH > 0 {
+		// MyGo's SetMinimumSize constrains outer window MinTrackSize; add any invisible
+		// non-client resize frame thickness so content minimum matches (minW, minH).
+		ob, cb := w.Bounds(), w.ContentBounds()
+		if cb.Width > 0 && cb.Height > 0 {
+			minW += max(0, ob.Width-cb.Width)
+			minH += max(0, ob.Height-cb.Height)
+		}
+	}
 	w.SetMinimumSize(minW, minH)
 	w.SetAspectRatio(p.effectiveAspectRatio())
 }
@@ -280,12 +452,11 @@ func (p *PinWindow) setLockAspect(on bool) {
 		snapped := false
 		if w := p.window(); w != nil && !p.collapsed {
 			if ratio := p.imageAspectRatio(); ratio > 0 {
-				cur := w.Bounds()
+				cur := p.contentBounds()
 				minW, minH := p.minWindowSize()
 				wa := displayWorkArea(displayForPoint(cur.X+cur.Width/2, cur.Y+cur.Height/2, true))
 				if next, changed := computeAspectLockedBounds(cur, ratio, minW, minH, wa); changed {
-					p.lastWinW, p.lastWinH = next.Width, next.Height
-					w.SetBounds(next)
+					p.setContentBounds(next)
 					p.syncScaleFromSize(next.Width, next.Height)
 					snapped = true
 				}
@@ -338,7 +509,7 @@ func (p *PinWindow) handleWindowResize() {
 	if w == nil || p.collapsed {
 		return
 	}
-	b := w.Bounds()
+	b := w.ContentBounds()
 	if b.Width <= 0 || b.Height <= 0 {
 		return
 	}
@@ -439,12 +610,12 @@ func computeExpandedPinBounds(cur, saved, workArea mygo.Rectangle) mygo.Rectangl
 func (p *PinWindow) toggleCollapse() {
 	if p.collapsed {
 		p.collapsed = false
-		if p.win != nil && p.savedBounds.Width > 0 && p.savedBounds.Height > 0 {
-			cur := p.win.Bounds()
+		p.syncNativeWindowChrome()
+		if p.window() != nil && p.savedBounds.Width > 0 && p.savedBounds.Height > 0 {
+			cur := p.contentBounds()
 			wa := displayWorkArea(displayForPoint(cur.X+cur.Width/2, cur.Y+cur.Height/2, true))
 			next := computeExpandedPinBounds(cur, p.savedBounds, wa)
-			p.lastWinW, p.lastWinH = next.Width, next.Height
-			p.win.SetBounds(next)
+			p.setContentBounds(next)
 		}
 		p.syncWindowConstraints()
 		return
@@ -452,17 +623,17 @@ func (p *PinWindow) toggleCollapse() {
 	p.exitLiveOCR()
 	p.collapsed = true
 	p.syncWindowConstraints()
-	if p.win != nil {
-		b := p.win.Bounds()
+	p.syncNativeWindowChrome()
+	if p.window() != nil {
+		b := p.contentBounds()
 		p.savedBounds = b
 		cw := winapi.ClampInt(b.Width, 180, 260)
-		p.lastWinW, p.lastWinH = cw, 36
-		p.win.SetBounds(mygo.Rectangle{X: b.X, Y: b.Y, Width: cw, Height: 36})
+		p.setContentBounds(mygo.Rectangle{X: b.X, Y: b.Y, Width: cw, Height: 36})
 	}
 }
 
 func (p *PinWindow) liveOCRHost() liveOCRHost {
-	winRef := p.win
+	winRef := p.window()
 	return liveOCRHost{
 		App:   p.app,
 		State: &p.liveOCR,
@@ -584,7 +755,7 @@ func (p *PinWindow) saveImage() {
 		return
 	}
 	pngCopy := append([]byte(nil), p.pngBytes...)
-	win := p.win
+	win := p.window()
 	go p.app.SaveImagePreferred(img, pngCopy, win)
 }
 
@@ -615,18 +786,18 @@ func (p *PinWindow) setClickThrough(on bool) {
 }
 
 func (p *PinWindow) recenterToScale() bool {
-	if p.win == nil {
+	if p.window() == nil {
 		return false
 	}
-	b := p.win.Bounds()
-	nw := max(80, int(math.Round(p.baseW*p.scale)))
-	nh := max(54, int(math.Round(p.baseH*p.scale)))
+	b := p.contentBounds()
+	minW, minH := p.minWindowSize()
+	nw := max(max(16, minW), int(math.Round(p.baseW*p.scale)))
+	nh := max(max(16, minH), int(math.Round(p.baseH*p.scale)))
 	if nw == b.Width && nh == b.Height {
 		return false
 	}
 	cx, cy := b.X+b.Width/2, b.Y+b.Height/2
-	p.lastWinW, p.lastWinH = nw, nh
-	p.win.SetBounds(mygo.Rectangle{X: cx - nw/2, Y: cy - nh/2, Width: nw, Height: nh})
+	p.setContentBounds(mygo.Rectangle{X: cx - nw/2, Y: cy - nh/2, Width: nw, Height: nh})
 	return true
 }
 
@@ -675,8 +846,10 @@ func (p *PinWindow) transformImage(fn func(*image.RGBA) *image.RGBA, hudLabel st
 		p.syncWindowConstraints()
 	}
 	p.startQRScanAsync()
-	if !resized && p.win != nil {
-		p.win.Update(func() {})
+	if !resized {
+		if w := p.window(); w != nil {
+			w.Update(func() {})
+		}
 	}
 }
 
@@ -692,19 +865,20 @@ func (p *PinWindow) resetTransform() {
 	}
 	p.setHUD("已重置为 100%")
 	resized := false
-	if p.win != nil {
-		p.win.SetOpacity(1.0)
-		b := p.win.Bounds()
+	if w := p.window(); w != nil {
+		w.SetOpacity(1.0)
+		b := p.contentBounds()
 		nw, nh := int(math.Round(p.baseW)), int(math.Round(p.baseH))
 		if nw != b.Width || nh != b.Height {
-			p.lastWinW, p.lastWinH = nw, nh
-			p.win.SetBounds(mygo.Rectangle{X: b.X, Y: b.Y, Width: nw, Height: nh})
+			p.setContentBounds(mygo.Rectangle{X: b.X, Y: b.Y, Width: nw, Height: nh})
 			resized = true
 		}
 	}
 	p.syncWindowConstraints()
-	if !resized && p.win != nil {
-		p.win.Update(func() {})
+	if !resized {
+		if w := p.window(); w != nil {
+			w.Update(func() {})
+		}
 	}
 }
 
@@ -769,7 +943,22 @@ func (p *PinWindow) buildContextMenuItems() []*mygo.MenuItem {
 				Click:   func(*mygo.MenuItem, *mygo.Window) { p.setLockAspect(!locked) },
 			})
 		}
+		curStyle := p.pinStyle()
+		styleSub := make([]*mygo.MenuItem, 0, 3)
+		for _, st := range []PinStyle{PinStyleCard, PinStyleShadow, PinStyleSeamless} {
+			s := st
+			styleSub = append(styleSub, &mygo.MenuItem{
+				Label:   pinStyleLabel(s),
+				Type:    mygo.MenuItemRadio,
+				Checked: curStyle == s,
+				Click:   func(*mygo.MenuItem, *mygo.Window) { p.setStyle(s, true) },
+			})
+		}
 		items = append(items,
+			&mygo.MenuItem{
+				Label:   "贴图样式",
+				Submenu: styleSub,
+			},
 			trayItem(collapseLabel, "H", p.toggleCollapse),
 			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.isClickThrough()) }),
 			trayItem("重置缩放与透明度", "0", p.resetTransform),
@@ -778,11 +967,7 @@ func (p *PinWindow) buildContextMenuItems() []*mygo.MenuItem {
 	items = append(items,
 		mygo.Separator(),
 		trayItem("隐藏全部贴图", "", func() { p.app.SetAllPinsVisible(false) }),
-		trayItem("关闭当前贴图", "Esc", func() {
-			if p.win != nil {
-				p.win.Close()
-			}
-		}),
+		trayItem("关闭当前贴图", "Esc", p.closeWindow),
 		trayItem("关闭全部贴图", "", p.app.CloseAllPins),
 	)
 	return items
@@ -793,11 +978,12 @@ func (p *PinWindow) popupContextMenu() {
 		p.onContextMenu()
 		return
 	}
-	if p.win == nil {
+	w := p.window()
+	if w == nil {
 		return
 	}
 	menu := mygo.NewMenu(p.buildContextMenuItems())
-	menu.Popup(p.win)
+	menu.Popup(w)
 }
 
 // RotateRGBA90CW rotates an RGBA image 90 degrees clockwise.
@@ -954,8 +1140,8 @@ func (p *PinWindow) setHUD(text string) {
 
 func (p *PinWindow) flashHUD(text string) {
 	p.setHUD(text)
-	if p.win != nil {
-		p.win.Update(func() {})
+	if w := p.window(); w != nil {
+		w.Update(func() {})
 	}
 }
 
@@ -965,8 +1151,8 @@ func (p *PinWindow) flashHUDColor(text string, col ui.Color) {
 	p.hudSwatch = col
 	p.hudHasSwatch = true
 	p.hudUntil = time.Now().Add(1300 * time.Millisecond)
-	if p.win != nil {
-		p.win.Update(func() {})
+	if w := p.window(); w != nil {
+		w.Update(func() {})
 	}
 }
 
@@ -980,8 +1166,10 @@ func (p *PinWindow) applyZoom(factor float64) {
 	p.scale = next
 	p.markResizing()
 	p.setHUD(fmt.Sprintf("%d%%", int(math.Round(p.scale*100))))
-	if !p.recenterToScale() && p.win != nil {
-		p.win.Update(func() {})
+	if !p.recenterToScale() {
+		if w := p.window(); w != nil {
+			w.Update(func() {})
+		}
 	}
 }
 
@@ -1024,8 +1212,8 @@ func (p *PinWindow) applyOpacityWheel(ev ui.InputEvent) {
 
 func (p *PinWindow) applyOpacityDelta(delta float64) {
 	p.opacity = math.Max(0.2, math.Min(1.0, p.opacity+delta))
-	if p.win != nil {
-		p.win.SetOpacity(p.opacity)
+	if w := p.window(); w != nil {
+		w.SetOpacity(p.opacity)
 	}
 	p.flashHUD(fmt.Sprintf("不透明度 %d%%", int(math.Round(p.opacity*100))))
 }
@@ -1039,15 +1227,15 @@ func (p *PinWindow) copyImage() {
 
 func (p *PinWindow) view(c *ui.Context) {
 	c.SetTheme(p.app.applyThemeFont(ui.DarkTheme()))
+	// Transparent windows MUST clear root background immediately after SetTheme.
+	c.Root().Background(ui.Transparent)
 	if p.kind == pinKindImage && p.liveOCR.Active && p.ocrImg != nil {
 		p.liveOCR.Drain(p.ocrImg, nil)
 	}
 
 	if !p.pendingEscClose {
 		if matchPrimaryShortcut(c, ui.KeyW) {
-			if p.win != nil {
-				p.win.Close()
-			}
+			p.closeWindow()
 			return
 		}
 		if c.Shortcut(0, ui.KeyEscape) {
@@ -1056,9 +1244,7 @@ func (p *PinWindow) view(c *ui.Context) {
 				return
 			}
 			if !p.rootHandle.FocusWithin(c) {
-				if p.win != nil {
-					p.win.Close()
-				}
+				p.closeWindow()
 				return
 			}
 			p.pendingEscClose = true
@@ -1093,6 +1279,9 @@ func (p *PinWindow) view(c *ui.Context) {
 			if c.Shortcut(0, ui.KeyH) {
 				p.toggleCollapse()
 			}
+			if p.kind == pinKindImage && !p.collapsed && c.Shortcut(0, ui.KeyB) {
+				p.cycleStyle()
+			}
 			if p.kind == pinKindImage && !p.collapsed && c.Shortcut(0, ui.KeyC) {
 				p.pickColorAtHover()
 			}
@@ -1103,9 +1292,7 @@ func (p *PinWindow) view(c *ui.Context) {
 	outer.ObserveInput(func(ev ui.InputEvent) {
 		if ev.Kind == ui.InputKeyUp && ev.Key == ui.KeyEscape && p.pendingEscClose {
 			p.pendingEscClose = false
-			if p.win != nil {
-				p.win.Close()
-			}
+			p.closeWindow()
 		}
 		if p.kind == pinKindImage && !p.liveOCR.Active && !p.collapsed && ev.Kind == ui.InputKeyDown && !ev.Repeat && (ev.Code == ui.CodeShiftLeft || ev.Code == ui.CodeShiftRight) {
 			p.colorFmt = (p.colorFmt + 1) % 3
@@ -1137,7 +1324,7 @@ func (p *PinWindow) view(c *ui.Context) {
 		// In MyGo, RightClicked() sets flagClickable, which disables DragWindow's native
 		// window drag (ui/input.go requires flags&(interactive&^flagDragWindow) == 0).
 		// Right-click is handled inside HandleInput so left-drag moves the pin smoothly.
-		card := ui.Box(c.Key("pin-drag-card")).Absolute().Fill().Background(ui.Hex("#1C1C1E")).DragWindow().Cursor(ui.CursorMove)
+		card := ui.Box(c.Key("pin-drag-card")).Absolute().Fill().DragWindow().Cursor(ui.CursorMove)
 
 		if card.WindowDoubleClicked() {
 			p.copyImage()
@@ -1189,12 +1376,19 @@ func (p *PinWindow) view(c *ui.Context) {
 		})
 
 		card.Draw(func(pt *ui.Painter, r ui.Rect) {
+			style := p.effectiveStyle()
+			effR := p.effectiveCornerRadius()
+			if p.hasAlpha && pt.Accelerated() {
+				// Imperceptible 1/255 alpha backing keeps DirectComposition pointer hit-testing
+				// solid across transparent gaps inside die-cut stickers without altering appearance.
+				pt.Fill(r, ui.RGBA(0, 0, 0, 1.0/255.0), effR)
+			}
 			if p.bmp != nil {
 				if p.tallScroll {
 					contentH := r.W * float32(p.imgAspect)
 					maxScroll := max(float32(0), contentH-r.H)
 					sy := clamp32(p.scrollY, 0, maxScroll)
-					pt.Clip(r, 11, func() {
+					pt.Clip(r, effR, func() {
 						pt.Image(p.bmp, ui.Rect{X: r.X, Y: r.Y - sy, W: r.W, H: contentH}, ui.FillBox)
 						if maxScroll > 4 && r.H > 40 {
 							ratio := clamp32(r.H/contentH, 0.08, 1.0)
@@ -1204,6 +1398,10 @@ func (p *PinWindow) view(c *ui.Context) {
 							pt.Fill(ui.Rect{X: thumbR.X - 1, Y: thumbR.Y - 1, W: thumbR.W + 2, H: thumbR.H + 2}, ui.RGBA(0, 0, 0, 0.34), 3.2)
 							pt.Fill(thumbR, ui.RGBA(255, 255, 255, 0.86), 2.25)
 						}
+					})
+				} else if effR > 0 {
+					pt.Clip(r, effR, func() {
+						pt.Image(p.bmp, r, ui.FillBox)
 					})
 				} else {
 					pt.Image(p.bmp, r, ui.FillBox)
@@ -1217,12 +1415,13 @@ func (p *PinWindow) view(c *ui.Context) {
 					}
 				}
 			}
-			rimCol := ui.RGBA(0, 0, 0, 0.28)
-			if hovered || p.liveOCR.Active {
-				rimCol = glasswork.KindDark.Inks().Accent.Alpha(0.92)
+			activeFocus := (hovered && !p.isActivelyResizing()) || p.liveOCR.Active
+			if activeFocus {
+				pt.Stroke(r, glasswork.KindDark.Inks().Accent.Alpha(0.92), effR, 1.5)
+			} else if style == PinStyleCard {
+				pt.Stroke(r, ui.RGBA(0, 0, 0, 0.26), effR, 1.2)
+				pt.Stroke(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, ui.RGBA(255, 255, 255, 0.22), max(0, effR-1), 1)
 			}
-			pt.Stroke(r, rimCol, 11, 1.5)
-			pt.Stroke(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, ui.RGBA(255, 255, 255, 0.26), 10, 1)
 			p.drawHUDIfActive(pt, r)
 			p.scheduleResizeEndIfNeeded(pt)
 		})
@@ -1274,7 +1473,7 @@ func (p *PinWindow) view(c *ui.Context) {
 			})
 			ocrLayer.Draw(func(pt *ui.Painter, r ui.Rect) {
 				ox, oy, sx, sy := p.imgToDipTransform(r)
-				pt.Clip(r, 11, func() {
+				pt.Clip(r, p.effectiveCornerRadius(), func() {
 					p.liveOCR.Draw(pt, r, ox, oy, sx, sy, c.Preferences().ReduceMotion)
 				})
 				p.drawHUDIfActive(pt, r)
@@ -1325,11 +1524,17 @@ func (p *PinWindow) view(c *ui.Context) {
 		}
 
 		// Sibling floating Glasswork action pill (isolated from DragWindow card!)
-		// Suppress backdrop-blur glass bar during active resize/zoom so each frame stays a pure textured quad.
-		if (hovered && !p.isActivelyResizing()) || p.liveOCR.Active {
+		// Suppress backdrop-blur glass bar during active resize/zoom so each frame stays a pure textured quad,
+		// and adapt density on small in-place pins so the pill never clips or obscures tiny UI diffs.
+		if ((hovered && !p.isActivelyResizing()) || p.liveOCR.Active) && p.viewW >= 76 && p.viewH >= 38 {
+			compactBar := p.viewW < 196 || p.viewH < 48
+			inset := float32(10)
+			if compactBar {
+				inset = 4
+			}
 			qrRes, hasQR := p.qrSnapshot()
 			bar := ui.Row(c.Key("pin-action-bar")).
-				Absolute().Top(10).Right(10).
+				Absolute().Top(inset).Right(inset).
 				Padding(4, 6, 4, 6).Gap(3).
 				Radius(16).
 				Material(glasswork.Dark()).
@@ -1338,7 +1543,7 @@ func (p *PinWindow) view(c *ui.Context) {
 			bar.Clicked()
 			glasswork.WithTooltipGroup(c, bar, "pin-action-bar", func() {
 				inks := glasswork.KindDark.Inks()
-				if hasQR {
+				if !compactBar && hasQR {
 					tip := "复制二维码内容"
 					if qrRes.IsURL() {
 						tip = "打开二维码链接"
@@ -1350,24 +1555,24 @@ func (p *PinWindow) view(c *ui.Context) {
 				if glassMiniBtn(c, inks, icons.Copy, primaryShortcutTip("复制", "C"), false, false) {
 					p.copyImage()
 				}
-				if glassMiniBtn(c, inks, icons.Save, primaryShortcutTip("保存", "S"), false, false) {
-					p.saveImage()
-				}
-				if glassMiniBtn(c, inks, icons.OCR, "提取文字", p.liveOCR.Active, false) {
-					p.toggleLiveOCR()
-				}
-				if glassMiniBtn(c, inks, icons.Pen, "在工作台编辑", false, false) {
-					p.withDecodedImage(func(img *image.RGBA) {
-						p.app.OpenImageInEditorWithAnnotationsScale(img, nil, "贴图编辑", float32(p.displayScale))
-					})
-				}
-				if glassMiniBtn(c, inks, icons.Collapse, "收起为标题条 (H)", false, false) {
-					p.toggleCollapse()
+				if !compactBar {
+					if glassMiniBtn(c, inks, icons.Save, primaryShortcutTip("保存", "S"), false, false) {
+						p.saveImage()
+					}
+					if glassMiniBtn(c, inks, icons.OCR, "提取文字", p.liveOCR.Active, false) {
+						p.toggleLiveOCR()
+					}
+					if glassMiniBtn(c, inks, icons.Pen, "在工作台编辑", false, false) {
+						p.withDecodedImage(func(img *image.RGBA) {
+							p.app.OpenImageInEditorWithAnnotationsScale(img, nil, "贴图编辑", float32(p.displayScale))
+						})
+					}
+					if glassMiniBtn(c, inks, icons.Collapse, "收起为标题条 (H)", false, false) {
+						p.toggleCollapse()
+					}
 				}
 				if glassMiniBtn(c, inks, icons.Close, "关闭贴图 (Esc)", false, true) {
-					if p.win != nil {
-						p.win.Close()
-					}
+					p.closeWindow()
 				}
 			})
 		}

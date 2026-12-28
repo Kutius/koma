@@ -38,7 +38,7 @@ func (l StripLayout) Label() string {
 	case StripLayoutVertical:
 		return "竖排"
 	case StripLayoutGrid2x2:
-		return "四格"
+		return "宫格"
 	default:
 		return "自动"
 	}

@@ -65,6 +65,7 @@ func (a *App) SetPersistHistory(on bool) {
 	a.mu.Lock()
 	a.persistHistory = on
 	if !on {
+		a.thumbGen++
 		// Drop cold disk-only entries that no longer have PNGs in memory, then apply privacy cap.
 		kept := a.history[:0]
 		for _, h := range a.history {
@@ -202,6 +203,7 @@ func (a *App) ClearUnstarredHistory() int {
 		a.history[i] = HistoryEntry{}
 	}
 	a.history = kept
+	a.thumbGen++
 	persist := a.persistHistory
 	w := a.editorWin
 	ed := a.editor
@@ -238,12 +240,14 @@ func (a *App) ReleaseColdHistoryThumbs(keepTop int) {
 		keepTop = 0
 	}
 	a.mu.Lock()
+	a.thumbGen++
 	released := false
 	for i := keepTop; i < len(a.history); i++ {
-		if a.history[i].Thumb != nil && !a.history[i].thumbLoading {
+		if a.history[i].Thumb != nil {
 			a.history[i].Thumb = nil
 			released = true
 		}
+		a.history[i].thumbLoading = false
 	}
 	a.mu.Unlock()
 	if released {
@@ -721,21 +725,31 @@ func (a *App) storeHistoryThumbLocked(id int, bmp *ui.Bitmap, clearLoading bool)
 
 // RequestHistoryThumb schedules non-blocking, concurrency-bounded background
 // decoding of a lazily restored (hot or cold on-disk) history thumbnail and
-// notifies Studio when ready. Undecodable entries are marked failed once so
-// View() never loops on corrupt PNGs.
+// notifies Studio when ready. At most 8 decode jobs queue at once so opening a
+// 120-item drawer never triggers a 120-file decode storm, and bumped thumbGen
+// cancels in-flight cold decodes immediately when Studio closes to the tray.
 func (a *App) RequestHistoryThumb(id int) {
+	const maxQueuedThumbs = 8
 	a.mu.Lock()
 	var pngBytes []byte
 	var canLoadCold bool
-	if idx := a.findHistoryIndexLocked(id); idx >= 0 {
-		h := &a.history[idx]
-		if h.Thumb == nil && !h.thumbFailed && !h.thumbLoading {
-			if len(h.PNG) > 0 {
-				h.thumbLoading = true
-				pngBytes = h.PNG
-			} else if h.diskFile != "" {
-				h.thumbLoading = true
-				canLoadCold = true
+	gen := a.thumbGen
+	if !a.editorHidden && a.thumbsInFlight < maxQueuedThumbs {
+		if idx := a.findHistoryIndexLocked(id); idx >= 0 {
+			drawerOpen := a.editor == nil || a.editor.historyOpen
+			if drawerOpen || idx < 4 {
+				h := &a.history[idx]
+				if h.Thumb == nil && !h.thumbFailed && !h.thumbLoading {
+					if len(h.PNG) > 0 {
+						h.thumbLoading = true
+						a.thumbsInFlight++
+						pngBytes = h.PNG
+					} else if h.diskFile != "" {
+						h.thumbLoading = true
+						a.thumbsInFlight++
+						canLoadCold = true
+					}
+				}
 			}
 		}
 	}
@@ -751,17 +765,40 @@ func (a *App) RequestHistoryThumb(id int) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 		}
+		a.mu.Lock()
+		idx := a.findHistoryIndexLocked(id)
+		drawerOpen := a.editor == nil || a.editor.historyOpen
+		stale := a.thumbGen != gen || a.editorHidden || idx < 0 || (!drawerOpen && idx >= 4)
+		if stale {
+			a.thumbsInFlight = max(0, a.thumbsInFlight-1)
+			if idx >= 0 {
+				a.history[idx].thumbLoading = false
+			}
+			a.mu.Unlock()
+			return
+		}
+		a.mu.Unlock()
+
 		if len(pngBytes) == 0 && canLoadCold {
 			pngBytes = a.LoadHistoryPNG(id)
 		}
 		bmp := buildHistoryThumbBitmap(pngBytes)
 
 		a.mu.Lock()
-		a.storeHistoryThumbLocked(id, bmp, true)
-		w := a.editorWin
+		a.thumbsInFlight = max(0, a.thumbsInFlight-1)
+		var w *mygo.Window
+		idx = a.findHistoryIndexLocked(id)
+		drawerOpen = a.editor == nil || a.editor.historyOpen
+		if a.thumbGen == gen && !a.editorHidden && idx >= 0 && (drawerOpen || idx < 4) {
+			a.storeHistoryThumbLocked(id, bmp, true)
+			w = a.editorWin
+		} else if idx >= 0 {
+			a.history[idx].thumbLoading = false
+			bmp = nil
+		}
 		a.mu.Unlock()
 
-		if bmp != nil && w != nil {
+		if w != nil {
 			w.Update(func() {})
 		}
 	}()

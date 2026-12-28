@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,6 +95,7 @@ type EditorState struct {
 	rollStripIDs           []int
 	rollSearchHandle       ui.Handle
 	pendingFocusRollSearch bool
+	confirmClearRollUntil  time.Time
 	stripFrames            []canvas.StripFrame
 	stripOpts        canvas.StripOptions
 	captureOpen      bool
@@ -356,6 +358,7 @@ func (e *EditorState) CloseToTray() {
 	e.rollStripMode = false
 	e.rollStripIDs = nil
 	e.pendingFocusRollSearch = false
+	e.confirmClearRollUntil = time.Time{}
 	if e.app != nil {
 		e.app.ReleaseColdHistoryThumbs(4)
 	}
@@ -418,12 +421,14 @@ func (e *EditorState) pushUndo() {
 	if e.baseImg == nil {
 		return
 	}
-	// Share the immutable baseImg pointer (only applyCrop allocates a new image)
-	// so drawing annotations never duplicates 15–35 MB of RGBA pixels per step!
+	// Share the immutable baseImg & strip frame pointers (only applyCrop / ComposeStrip
+	// allocate a new composite image) so undo snapshots never duplicate RGBA pixels!
 	snap := canvas.Snapshot{
 		Image:       e.baseImg,
 		Annotations: canvas.CloneAnnotations(e.annotations),
 		NextCounter: e.nextCounter,
+		StripFrames: slices.Clone(e.stripFrames),
+		StripOpts:   e.stripOpts,
 	}
 	e.undoStack = append(e.undoStack, snap)
 	if len(e.undoStack) > 24 {
@@ -441,6 +446,8 @@ func (e *EditorState) applyHistoryStep(from, to *[]canvas.Snapshot) {
 		Image:       e.baseImg,
 		Annotations: canvas.CloneAnnotations(e.annotations),
 		NextCounter: e.nextCounter,
+		StripFrames: slices.Clone(e.stripFrames),
+		StripOpts:   e.stripOpts,
 	})
 	snap := (*from)[len(*from)-1]
 	*from = (*from)[:len(*from)-1]
@@ -455,6 +462,8 @@ func (e *EditorState) applyHistoryStep(from, to *[]canvas.Snapshot) {
 	e.baseImg = snap.Image
 	e.annotations = snap.Annotations
 	e.nextCounter = snap.NextCounter
+	e.stripFrames = slices.Clone(snap.StripFrames)
+	e.stripOpts = snap.StripOpts
 	e.selectedIdx = -1
 	e.cutoutDragging = false
 	e.rasterDirty = true

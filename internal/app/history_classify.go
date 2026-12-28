@@ -105,7 +105,6 @@ type RuleClassifier struct{}
 var (
 	codeSyntaxRe = regexp.MustCompile(`(?m)(\bfunc\s+\w+|\bimport\s+["'(]|\bconst\s+\w+|\bclass\s+\w+|\bdef\s+\w+|\bSELECT\s+.+\s+FROM\b|^\s*[$#>]\s*(git|go|npm|pnpm|cargo|docker|kubectl|python|curl)\b|panic:|Traceback\s*\(|Error:|Exception:|:[0-9]+:[0-9]+)`)
 	urlSignalRe  = regexp.MustCompile(`(?i)\bhttps?://[^\s]+|\bwww\.[a-z0-9.-]+\.[a-z]{2,}\b`)
-	receiptRe    = regexp.MustCompile(`(?i)(订单号|快递单号|运单号|发票代码|验证码|取件码|核销码|实付款|合计\s*[¥￥$])`)
 )
 
 // Classify assigns a semantic HistoryCategory using capture context and OCR text.
@@ -136,9 +135,6 @@ func (RuleClassifier) Classify(meta HistoryMeta, width, height int) HistoryCateg
 		if hasCodeWindowTitle(titleLower) || (ocrText != "" && codeSyntaxRe.MatchString(ocrText)) {
 			return CategoryCode
 		}
-		if ocrText != "" && receiptRe.MatchString(ocrText) {
-			return CategoryQR
-		}
 		return CategoryWeb
 	}
 	// True taskbar-covering fullscreen surfaces that are not browsers/IDEs/chat/design tools
@@ -149,9 +145,6 @@ func (RuleClassifier) Classify(meta HistoryMeta, width, height int) HistoryCateg
 
 	// 2. OCR / content fallback when source app is generic or unknown (e.g. pasted images).
 	if ocrText != "" {
-		if receiptRe.MatchString(ocrText) {
-			return CategoryQR
-		}
 		if codeSyntaxRe.MatchString(ocrText) {
 			return CategoryCode
 		}
@@ -167,17 +160,46 @@ func (RuleClassifier) Classify(meta HistoryMeta, width, height int) HistoryCateg
 	return CategoryGeneral
 }
 
-func isCodeApp(appLower, titleLower string) bool {
-	codeApps := []string{
-		"code", "vs code", "cursor", "windsurf", "zed", "antigravity",
-		"windowsterminal", "wt", "powershell", "pwsh", "cmd", "alacritty", "wezterm", "kitty", "iterm", "terminal",
-		"goland", "idea", "pycharm", "webstorm", "clion", "rider", "datagrip", "android studio", "studio64",
-		"devenv", "xcode", "sublime_text", "notepad++", "neovide", "postman", "insomnia", "dbeaver",
+func matchAppNameTokens(appLower string, exactOrWordTokens, substrTokens []string) bool {
+	if appLower == "" {
+		return false
 	}
-	for _, k := range codeApps {
-		if appLower == k || strings.Contains(appLower, k) {
+	for _, sub := range substrTokens {
+		if strings.Contains(appLower, sub) {
 			return true
 		}
+	}
+	if len(exactOrWordTokens) == 0 {
+		return false
+	}
+	for _, k := range exactOrWordTokens {
+		if appLower == k {
+			return true
+		}
+	}
+	words := strings.FieldsFunc(appLower, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && (r < 0x4e00 || r > 0x9fff)
+	})
+	for _, w := range words {
+		for _, k := range exactOrWordTokens {
+			if w == k {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isCodeApp(appLower, titleLower string) bool {
+	exactTokens := []string{"code", "vs code", "zed", "wt", "cmd", "pwsh", "idea", "rider", "kitty"}
+	substrTokens := []string{
+		"cursor", "windsurf", "antigravity", "windowsterminal", "powershell",
+		"alacritty", "wezterm", "iterm", "terminal", "goland", "pycharm", "webstorm",
+		"clion", "datagrip", "android studio", "studio64", "devenv", "xcode",
+		"sublime_text", "notepad++", "neovide", "postman", "insomnia", "dbeaver",
+	}
+	if matchAppNameTokens(appLower, exactTokens, substrTokens) {
+		return true
 	}
 	return hasCodeWindowTitle(titleLower)
 }
@@ -199,14 +221,13 @@ func hasCodeWindowTitle(titleLower string) bool {
 }
 
 func isChatApp(appLower, titleLower string) bool {
-	chatApps := []string{
-		"wechat", "weixin", "微信", "qq", "tim", "dingtalk", "钉钉", "feishu", "飞书", "lark",
-		"slack", "discord", "telegram", "teams", "whatsapp", "line", "messages", "mail", "outlook", "thunderbird",
+	exactTokens := []string{"qq", "tim", "lark", "line", "mail", "teams", "messages"}
+	substrTokens := []string{
+		"wechat", "weixin", "微信", "dingtalk", "钉钉", "feishu", "飞书",
+		"slack", "discord", "telegram", "whatsapp", "outlook", "thunderbird",
 	}
-	for _, k := range chatApps {
-		if appLower == k || strings.Contains(appLower, k) {
-			return true
-		}
+	if matchAppNameTokens(appLower, exactTokens, substrTokens) {
+		return true
 	}
 	for _, s := range []string{"微信", "飞书", "钉钉", "slack", "discord", "telegram"} {
 		if strings.Contains(titleLower, s) {
@@ -217,14 +238,13 @@ func isChatApp(appLower, titleLower string) bool {
 }
 
 func isDesignApp(appLower, titleLower string) bool {
-	designApps := []string{
-		"figma", "photoshop", "illustrator", "blender", "sketch", "xd",
-		"affinity", "gimp", "inkscape", "krita", "aseprite", "pixso", "mastergo", "jsdesign",
+	exactTokens := []string{"xd", "sketch", "gimp", "krita"}
+	substrTokens := []string{
+		"figma", "photoshop", "illustrator", "blender",
+		"affinity", "inkscape", "aseprite", "pixso", "mastergo", "jsdesign",
 	}
-	for _, k := range designApps {
-		if appLower == k || strings.Contains(appLower, k) {
-			return true
-		}
+	if matchAppNameTokens(appLower, exactTokens, substrTokens) {
+		return true
 	}
 	for _, s := range []string{"figma", "mastergo", "pixso", "dribbble", "behance"} {
 		if strings.Contains(titleLower, s) {
@@ -235,14 +255,13 @@ func isDesignApp(appLower, titleLower string) bool {
 }
 
 func isWebOrDocApp(appLower, titleLower string) bool {
-	webApps := []string{
-		"chrome", "msedge", "edge", "firefox", "brave", "arc", "safari", "opera", "vivaldi", "chromium",
-		"notion", "obsidian", "typora", "winword", "excel", "powerpnt", "wps", "acrobat", "foxit", "preview",
+	exactTokens := []string{"arc", "edge", "wps", "opera", "brave", "excel", "preview"}
+	substrTokens := []string{
+		"chrome", "msedge", "firefox", "safari", "vivaldi", "chromium", "qqbrowser",
+		"notion", "obsidian", "typora", "winword", "powerpnt", "acrobat", "foxit",
 	}
-	for _, k := range webApps {
-		if appLower == k || strings.Contains(appLower, k) {
-			return true
-		}
+	if matchAppNameTokens(appLower, exactTokens, substrTokens) {
+		return true
 	}
 	return strings.Contains(titleLower, "http://") || strings.Contains(titleLower, "https://")
 }

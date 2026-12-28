@@ -38,6 +38,16 @@ const (
 	WindowCaptureRect    WindowCaptureStyle = "rect"    // plain unmodified rectangle
 )
 
+// PinStyle controls the corner rounding, optical rim, and native drop shadow of
+// desktop image pins.
+type PinStyle string
+
+const (
+	PinStyleCard     PinStyle = "card"     // rounded corners + subtle optical rim + native drop shadow (default)
+	PinStyleShadow   PinStyle = "shadow"   // sharp 90-degree original pixels + native drop shadow, zero border
+	PinStyleSeamless PinStyle = "seamless" // pure 1:1 pixels: zero rounded corners, zero border, zero shadow
+)
+
 // FullscreenCaptureMode controls what happens on Fullscreen Capture (e.g. Ctrl+Shift+S or F12):
 // silent Steam-F12-style auto-save + clipboard copy (default), silent clipboard-only copy,
 // or opening directly in the Studio editor.
@@ -68,6 +78,39 @@ func normalizeWindowCaptureStyle(s string) WindowCaptureStyle {
 		return WindowCaptureRect
 	default:
 		return WindowCaptureRounded
+	}
+}
+
+func normalizePinStyle(s string) PinStyle {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case string(PinStyleShadow):
+		return PinStyleShadow
+	case string(PinStyleSeamless), "rect", "raw", "none":
+		return PinStyleSeamless
+	default:
+		return PinStyleCard
+	}
+}
+
+func pinStyleLabel(s PinStyle) string {
+	switch normalizePinStyle(string(s)) {
+	case PinStyleShadow:
+		return "直角投影"
+	case PinStyleSeamless:
+		return "无框原图"
+	default:
+		return "圆角卡片"
+	}
+}
+
+func nextPinStyle(s PinStyle) PinStyle {
+	switch normalizePinStyle(string(s)) {
+	case PinStyleCard:
+		return PinStyleShadow
+	case PinStyleShadow:
+		return PinStyleSeamless
+	default:
+		return PinStyleCard
 	}
 }
 
@@ -108,8 +151,9 @@ type persistedSettings struct {
 	QuickSave             *bool             `json:"quick_save,omitempty"`
 	FullscreenCaptureMode *string           `json:"fullscreen_capture_mode,omitempty"`
 	PersistHistory        *bool             `json:"persist_history,omitempty"`
-	WindowCaptureStyle *string           `json:"window_capture_style,omitempty"`
-	PinLockAspectRatio *bool             `json:"pin_lock_aspect_ratio,omitempty"`
+	WindowCaptureStyle    *string           `json:"window_capture_style,omitempty"`
+	PinStyle              *string           `json:"pin_style,omitempty"`
+	PinLockAspectRatio    *bool             `json:"pin_lock_aspect_ratio,omitempty"`
 	ShapeFilled        *bool             `json:"shape_filled,omitempty"`
 	OCREngine          *string           `json:"ocr_engine,omitempty"`
 	OCRAutoCopy        *bool             `json:"ocr_auto_copy,omitempty"`
@@ -232,6 +276,9 @@ func (a *App) LoadSettings() error {
 	if ps.WindowCaptureStyle != nil {
 		a.windowCaptureStyle = normalizeWindowCaptureStyle(*ps.WindowCaptureStyle)
 	}
+	if ps.PinStyle != nil {
+		a.pinStyle = normalizePinStyle(*ps.PinStyle)
+	}
 	if ps.PinLockAspectRatio != nil {
 		a.pinLockAspectRatio = *ps.PinLockAspectRatio
 	}
@@ -318,6 +365,7 @@ func (a *App) SaveSettings() error {
 	fullscreenMode := string(normalizeFullscreenCaptureMode(string(a.fullscreenMode)))
 	persistHistory := a.persistHistory
 	winCapStyle := string(normalizeWindowCaptureStyle(string(a.windowCaptureStyle)))
+	pinStyle := string(normalizePinStyle(string(a.pinStyle)))
 	pinLockAspect := a.pinLockAspectRatio
 	shapeFilled := a.shapeFilled
 	ocrEng := string(ocr.NormalizeEngine(string(a.ocrEngine)))
@@ -344,8 +392,9 @@ func (a *App) SaveSettings() error {
 		QuickSave:             &quickSave,
 		FullscreenCaptureMode: &fullscreenMode,
 		PersistHistory:        &persistHistory,
-		WindowCaptureStyle: &winCapStyle,
-		PinLockAspectRatio: &pinLockAspect,
+		WindowCaptureStyle:    &winCapStyle,
+		PinStyle:              &pinStyle,
+		PinLockAspectRatio:    &pinLockAspect,
 		ShapeFilled:        &shapeFilled,
 		OCREngine:          &ocrEng,
 		OCRAutoCopy:        &ocrAutoCopy,
@@ -388,6 +437,43 @@ func (a *App) SetWindowCaptureStyle(style WindowCaptureStyle) {
 	a.mu.Lock()
 	a.windowCaptureStyle = style
 	a.mu.Unlock()
+	_ = a.SaveSettings()
+}
+
+// PinStyle returns the preferred visual frame style for desktop image pins.
+func (a *App) PinStyle() PinStyle {
+	if a == nil {
+		return PinStyleCard
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return normalizePinStyle(string(a.pinStyle))
+}
+
+// SetPinStyle updates and persists the default visual style for desktop image pins,
+// and immediately updates all currently open image pins (preserving auto-seamless
+// cutout pins unless explicitly toggled on the pin itself).
+func (a *App) SetPinStyle(style PinStyle) {
+	if a == nil {
+		return
+	}
+	style = normalizePinStyle(string(style))
+	a.mu.Lock()
+	a.pinStyle = style
+	pins := make([]*PinWindow, 0, len(a.pins))
+	for _, p := range a.pins {
+		if p.kind == pinKindImage && !p.autoCutout {
+			p.style = style
+			pins = append(pins, p)
+		}
+	}
+	a.mu.Unlock()
+	for _, p := range pins {
+		p.syncNativeWindowChrome()
+		if w := p.window(); w != nil {
+			w.Update(func() {})
+		}
+	}
 	_ = a.SaveSettings()
 }
 

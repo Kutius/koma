@@ -103,60 +103,79 @@ func hslToRGB(h, s, l float64) (uint8, uint8, uint8) {
 	return toU8(r1), toU8(g1), toU8(b1)
 }
 
+func (pw *PinWindow) createNativeWindow(title string, x, y, w, h int) *mygo.Window {
+	return mygo.NewWindow(mygo.WindowOptions{
+		Title:          title,
+		X:              x,
+		Y:              y,
+		Width:          w,
+		Height:         h,
+		UseContentSize: true,
+		Frameless:      true,
+		Transparent:    true,
+		AlwaysOnTop:    true,
+		Panel:          isMacOS,
+		SkipTaskbar:    true,
+		DisableShadow:  !pw.effectiveHasShadow(),
+		CornerRadius:   0,
+		Hidden:         true,
+		Content:        ui.View(pw.view),
+	})
+}
+
 func (a *App) registerPinWindow(pw *PinWindow, title string, x, y, w, h int) {
+	pw.lastWinW, pw.lastWinH = w, h
 	if a.skipPinNativeWindowForTest {
 		a.mu.Lock()
 		a.pins = append(a.pins, pw)
 		a.mu.Unlock()
 		return
 	}
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:        title,
-		X:            x,
-		Y:            y,
-		Width:        w,
-		Height:       h,
-		Frameless:    true,
-		AlwaysOnTop:  true,
-		Panel:        isMacOS,
-		SkipTaskbar:  true,
-		CornerRadius: 12,
-		Content:      ui.View(pw.view),
-	})
-	pw.lastWinW, pw.lastWinH = w, h
-	pw.setWindow(win)
-	pw.syncWindowConstraints()
-	configureFloatingWindow(win, false)
-	win.OnResize(pw.handleWindowResize)
+	// Always construct and wire the native window on the main thread so pw.setWindow
+	// completes before pw.view ever executes its first frame, even when invoked from
+	// background goroutines such as scrollSession.finishPin.
+	mountOnMain := func() {
+		win := pw.createNativeWindow(title, x, y, w, h)
+		pw.setWindow(win)
+		win.SetContentBounds(mygo.Rectangle{X: x, Y: y, Width: w, Height: h})
+		pw.syncWindowConstraints()
+		pw.syncNativeWindowChrome()
+		configureFloatingWindow(win, false)
+		win.OnResize(pw.handleWindowResize)
 
-	a.mu.Lock()
-	a.pins = append(a.pins, pw)
-	a.mu.Unlock()
-	a.refreshTrayMenu()
-
-	win.OnBlur(func() {
-		if pw.pendingEscClose {
-			pw.pendingEscClose = false
-			if w := pw.window(); w != nil {
-				w.Close()
-			}
-		}
-	})
-
-	win.OnClosed(func() {
 		a.mu.Lock()
-		for i, p := range a.pins {
-			if p == pw {
-				a.pins = append(a.pins[:i], a.pins[i+1:]...)
-				break
-			}
-		}
+		a.pins = append(a.pins, pw)
 		a.mu.Unlock()
 		a.refreshTrayMenu()
-		pw.releaseResources()
-		reclaimMemoryAsync()
-		a.scheduleTrayTrim()
-	})
+
+		win.OnBlur(func() {
+			if pw.pendingEscClose {
+				pw.pendingEscClose = false
+				pw.closeWindow()
+			}
+		})
+
+		win.OnClosed(func() {
+			a.mu.Lock()
+			for i, p := range a.pins {
+				if p == pw {
+					a.pins = append(a.pins[:i], a.pins[i+1:]...)
+					break
+				}
+			}
+			a.mu.Unlock()
+			a.refreshTrayMenu()
+			pw.releaseResources()
+			reclaimMemoryAsync()
+			a.scheduleTrayTrim()
+		})
+		win.Show()
+	}
+	if mygo.App.IsReady() {
+		mygo.RunOnMain(mountOnMain)
+	} else {
+		mountOnMain()
+	}
 }
 
 // OpenColorPin spawns a precision Liquid Glass optical color swatch card on the desktop.
@@ -240,12 +259,13 @@ func (p *PinWindow) renderCollapsedPinView(c *ui.Context, hovered bool) {
 		bg = ui.Hex("#F7F7F9")
 	}
 	inks := kind.Inks()
+	effR := p.effectiveCornerRadius()
 
 	// Pure DragWindow background pill (never call Material/Clicked/RightClicked on DragWindow,
 	// because glasswork.Surface.BuildMaterial calls PointerPosition() which sets flagTrackPointer
 	// and disables MyGo's native DragWindow drag check!)
 	card := ui.Box(c.Key("pin-collapsed-drag")).Absolute().Fill().
-		Background(bg).DragWindow().Cursor(ui.CursorMove)
+		Radius(effR).Clip().Background(bg).DragWindow().Cursor(ui.CursorMove)
 	if card.WindowDoubleClicked() {
 		p.toggleCollapse()
 	}
@@ -262,12 +282,12 @@ func (p *PinWindow) renderCollapsedPinView(c *ui.Context, hovered bool) {
 		return false
 	})
 	card.Draw(func(pt *ui.Painter, r ui.Rect) {
-		glasswork.Paint(pt, r, 11, glasswork.Pill(kind))
+		glasswork.Paint(pt, r, effR, glasswork.Pill(kind))
 		rimCol := inks.Hairline
 		if hovered {
 			rimCol = inks.Accent.Alpha(0.85)
 		}
-		pt.Stroke(r, rimCol, 11, 1.3)
+		pt.Stroke(r, rimCol, effR, 1.3)
 
 		// Leading mini visual identifier
 		leadR := ui.Rect{X: 8, Y: (r.H - 20) * 0.5, W: 20, H: 20}
@@ -303,9 +323,7 @@ func (p *PinWindow) renderCollapsedPinView(c *ui.Context, hovered bool) {
 			p.toggleCollapse()
 		}
 		if glassMiniBtn(c, inks, icons.Close, "关闭 (Esc)", false, true) {
-			if p.win != nil {
-				p.win.Close()
-			}
+			p.closeWindow()
 		}
 	})
 }
@@ -332,7 +350,8 @@ func (p *PinWindow) renderColorPinView(c *ui.Context, hovered bool) {
 	}
 
 	// Pure DragWindow base layer
-	card := ui.Box(c.Key("pin-color-drag")).Absolute().Fill().Background(bg).DragWindow().Cursor(ui.CursorMove)
+	effR := p.effectiveCornerRadius()
+	card := ui.Box(c.Key("pin-color-drag")).Absolute().Fill().Radius(effR).Clip().Background(bg).DragWindow().Cursor(ui.CursorMove)
 	if card.WindowDoubleClicked() {
 		p.copyTextValue(hexStr)
 	}
@@ -366,7 +385,7 @@ func (p *PinWindow) renderColorPinView(c *ui.Context, hovered bool) {
 		if hovered {
 			rimCol = glasswork.KindDark.Inks().Accent.Alpha(0.90)
 		}
-		pt.Stroke(r, rimCol, 11, 1.5)
+		pt.Stroke(r, rimCol, effR, 1.5)
 		p.drawHUDIfActive(pt, r)
 		p.scheduleResizeEndIfNeeded(pt)
 	})
@@ -418,7 +437,8 @@ func (p *PinWindow) renderTextPinView(c *ui.Context, hovered bool) {
 	}
 
 	// Pure DragWindow surface for dragging + scrolling text + right-click menu
-	card := ui.Box(c.Key("pin-text-drag")).Absolute().Fill().Background(bg).DragWindow().Cursor(ui.CursorMove)
+	effR := p.effectiveCornerRadius()
+	card := ui.Box(c.Key("pin-text-drag")).Absolute().Fill().Radius(effR).Clip().Background(bg).DragWindow().Cursor(ui.CursorMove)
 	if card.WindowDoubleClicked() {
 		p.copyTextValue(p.noteText)
 	}
@@ -461,7 +481,7 @@ func (p *PinWindow) renderTextPinView(c *ui.Context, hovered bool) {
 		sy := clamp32(p.scrollY, 0, maxScroll)
 		p.scrollY = sy
 
-		pt.Clip(ui.Rect{X: 2, Y: 2, W: r.W - 4, H: r.H - 4}, 10, func() {
+		pt.Clip(ui.Rect{X: 2, Y: 2, W: r.W - 4, H: r.H - 4}, max(0, effR-1), func() {
 			pt.RichText(pad, pad-sy, innerW, sp)
 			if maxScroll > 4 && r.H > 40 {
 				ratio := clamp32((r.H-pad*2)/max(1, th), 0.1, 1.0)
@@ -475,7 +495,7 @@ func (p *PinWindow) renderTextPinView(c *ui.Context, hovered bool) {
 		if hovered {
 			rimCol = glasswork.KindDark.Inks().Accent.Alpha(0.90)
 		}
-		pt.Stroke(r, rimCol, 11, 1.5)
+		pt.Stroke(r, rimCol, effR, 1.5)
 		p.drawHUDIfActive(pt, r)
 		p.scheduleResizeEndIfNeeded(pt)
 	})
@@ -503,9 +523,7 @@ func (p *PinWindow) renderSimplePinHoverBar(c *ui.Context, onCopy func()) {
 			p.toggleCollapse()
 		}
 		if glassMiniBtn(c, inks, icons.Close, "关闭 (Esc)", false, true) {
-			if p.win != nil {
-				p.win.Close()
-			}
+			p.closeWindow()
 		}
 	})
 }

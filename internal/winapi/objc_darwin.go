@@ -67,6 +67,7 @@ var (
 	// Typed objc_msgSend wrappers for floating-point / struct / out-pointer arguments & returns.
 	objcMsgRect            func(obj objc.ID, sel objc.SEL) cgRect
 	objcMsgFloat64         func(obj objc.ID, sel objc.SEL) float64
+	objcMsgSetFloat64      func(obj objc.ID, sel objc.SEL, val float64)
 	objcMsgRangeErrID      func(obj objc.ID, sel objc.SEL, rng nsRange, errPtr *objc.ID) objc.ID
 	objcMsgPerformRequests func(obj objc.ID, sel objc.SEL, reqs objc.ID, errPtr *objc.ID) bool
 
@@ -164,6 +165,7 @@ func initDarwinLibs() {
 				}
 				purego.RegisterFunc(&objcMsgRect, stret)
 				purego.RegisterFunc(&objcMsgFloat64, msgSend)
+				purego.RegisterFunc(&objcMsgSetFloat64, msgSend)
 				purego.RegisterFunc(&objcMsgRangeErrID, msgSend)
 				purego.RegisterFunc(&objcMsgPerformRequests, msgSend)
 			}

@@ -315,13 +315,20 @@ func captureMonitorOrPrimary(mons []Monitor, target *Monitor) (*image.RGBA, Moni
 }
 
 func CaptureActiveMonitor() (*image.RGBA, Monitor, error) {
+	img, mon, _, err := CaptureActiveMonitorWithWindow()
+	return img, mon, err
+}
+
+func CaptureActiveMonitorWithWindow() (*image.RGBA, Monitor, WindowInfo, error) {
 	mons := ListMonitors()
 	fg := ForegroundWindowInfo()
 	px, py, hasCursor := GetCursorPosPx()
 	if m, found := PickActiveMonitor(mons, fg, image.Pt(px, py), hasCursor); found {
-		return captureMonitorOrPrimary(mons, &m)
+		img, mon, err := captureMonitorOrPrimary(mons, &m)
+		return img, mon, fg, err
 	}
-	return captureMonitorOrPrimary(mons, nil)
+	img, mon, err := captureMonitorOrPrimary(mons, nil)
+	return img, mon, fg, err
 }
 
 func TrimWorkingSet() {

@@ -22,6 +22,9 @@ func CaptureAllMonitors() ([]MonitorCapture, error) { return nil, errors.New("un
 func CaptureActiveMonitor() (*image.RGBA, Monitor, error) {
 	return nil, Monitor{}, errors.New("unsupported platform")
 }
+func CaptureActiveMonitorWithWindow() (*image.RGBA, Monitor, WindowInfo, error) {
+	return nil, Monitor{}, WindowInfo{}, errors.New("unsupported platform")
+}
 func ListVisibleWindows() []WindowInfo                         { return nil }
 func ForegroundWindowInfo() WindowInfo                         { return WindowInfo{} }
 func EnumChildWindowRects(uintptr, image.Rectangle) []SnapRect { return nil }
@@ -50,3 +53,4 @@ func ScrollWindowAt(int, int, int, bool) bool { return false }
 func ActivateWindowAt(int, int) bool          { return false }
 func GetCursorPosPx() (int, int, bool)        { return 0, 0, false }
 func IsEscapePressed() bool                   { return false }
+func ConfigurePinWindow(uintptr, bool, bool)  {}

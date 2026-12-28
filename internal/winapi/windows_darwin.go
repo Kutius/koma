@@ -218,12 +218,82 @@ func ListVisibleWindows() []WindowInfo {
 	return results
 }
 
-// ForegroundWindowInfo returns metadata for the front-most visible non-Koma window.
+// ForegroundWindowInfo returns metadata for the front-most visible non-Koma window,
+// prioritizing NSWorkspace.sharedWorkspace.frontmostApplication so secondary-monitor
+// active windows and Steam/Epic Mac games are identified accurately.
 func ForegroundWindowInfo() WindowInfo {
-	if wins := ListVisibleWindows(); len(wins) > 0 {
+	wins := ListVisibleWindows()
+	frontPID, frontName, frontGame := frontmostMacAppMeta()
+	if frontPID > 0 {
+		winMetaMu.RLock()
+		metas := winMetas
+		winMetaMu.RUnlock()
+
+		var best WindowInfo
+		bestArea := 0
+		for _, w := range wins {
+			if m, ok := metas[w.Handle]; ok && m.pid == frontPID {
+				area := w.Bounds.Dx() * w.Bounds.Dy()
+				if area > bestArea {
+					best = w
+					bestArea = area
+				}
+			}
+		}
+		if bestArea > 0 {
+			if best.AppName == "" && frontName != "" {
+				best.AppName = frontName
+			}
+			if frontGame {
+				best.IsGame = true
+			}
+			return best
+		}
+	}
+	if len(wins) > 0 {
 		return wins[0]
 	}
 	return WindowInfo{}
+}
+
+func frontmostMacAppMeta() (pid int32, name string, isGame bool) {
+	initDarwinLibs()
+	withAutoreleasePool(func() {
+		wsCls := objc.ID(objc.GetClass("NSWorkspace"))
+		if wsCls == 0 {
+			return
+		}
+		ws := wsCls.Send(sel("sharedWorkspace"))
+		if ws == 0 {
+			return
+		}
+		app := ws.Send(sel("frontmostApplication"))
+		if app == 0 {
+			return
+		}
+		p := int32(app.Send(sel("processIdentifier")))
+		if p <= 0 || int(p) == os.Getpid() {
+			return
+		}
+		pid = p
+		name = strings.TrimSpace(goStringFromNS(app.Send(sel("localizedName"))))
+		var bundlePath string
+		if url := app.Send(sel("executableURL")); url != 0 {
+			bundlePath = goStringFromNS(url.Send(sel("path")))
+		}
+		if bundlePath == "" {
+			if url := app.Send(sel("bundleURL")); url != 0 {
+				bundlePath = goStringFromNS(url.Send(sel("path")))
+			}
+		}
+		if parsedName, game := ParseProcessImagePath(bundlePath); game {
+			isGame = true
+			if name == "" {
+				name = parsedName
+			}
+		}
+	})
+	return pid, name, isGame
 }
 
 func findTopmostWindowPIDAtCG(cgX, cgY float64) (int32, bool) {

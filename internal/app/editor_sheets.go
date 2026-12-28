@@ -60,6 +60,7 @@ type settingsSheetState struct {
 	themeSelect            syncedSelect[ThemeMode]
 	formatSelect           syncedSelect[string]
 	winStyleSelect         syncedSelect[WindowCaptureStyle]
+	pinStyleSelect         syncedSelect[PinStyle]
 	fullscreenModeSelect   syncedSelect[FullscreenCaptureMode]
 	ocrEngineSelect        syncedSelect[ocr.Engine]
 	uiFontOpen             bool
@@ -87,6 +88,7 @@ func (s *settingsSheetState) closeSettingsSelects() {
 	s.themeSelect.open = false
 	s.formatSelect.open = false
 	s.winStyleSelect.open = false
+	s.pinStyleSelect.open = false
 	s.fullscreenModeSelect.open = false
 	s.ocrEngineSelect.open = false
 	s.uiFontOpen = false
@@ -97,12 +99,13 @@ func (s *settingsSheetState) syncSelectChoices(a *App) {
 	s.themeSelect.sync(a.ThemeMode())
 	s.formatSelect.sync(a.SaveFormat())
 	s.winStyleSelect.sync(a.WindowCaptureStyle())
+	s.pinStyleSelect.sync(a.PinStyle())
 	s.fullscreenModeSelect.sync(a.FullscreenCaptureMode())
 	s.ocrEngineSelect.sync(a.OCREngine())
 }
 
 func (s *settingsSheetState) anySettingsSelectOpen() bool {
-	return s.themeSelect.open || s.formatSelect.open || s.winStyleSelect.open || s.fullscreenModeSelect.open || s.ocrEngineSelect.open || s.uiFontOpen || s.annotFontOpen
+	return s.themeSelect.open || s.formatSelect.open || s.winStyleSelect.open || s.pinStyleSelect.open || s.fullscreenModeSelect.open || s.ocrEngineSelect.open || s.uiFontOpen || s.annotFontOpen
 }
 
 func (s *settingsSheetState) ensureHotkeyRecHandles() {
@@ -462,10 +465,10 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 	// Anchor the sheet's top edge instead of vertically centering it so switching
 	// between tabs of different natural heights never shifts the header or makes
 	// SlidingAccentLens jump diagonally, while each tab hugs its own content cleanly.
-	sheetTargetH := float32(560)
-	minTopPad := float32(28)
+	sheetTargetH := float32(620)
+	minTopPad := float32(24)
 	if isMacOS {
-		sheetTargetH = 610
+		sheetTargetH = 664
 		minTopPad = 18
 	}
 	topPad := clamp32((viewH-sheetTargetH)*0.45, minTopPad, 120)
@@ -599,11 +602,11 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 					settingsInsetDivider(c, tk)
 
 					e.renderLiquidSwitchRowTip(c, tk, "settings-persist-history", "重启后保留历史截图",
-						"开启后在本地保留 Koma 胶卷（最多 120 帧 / 128 MB，内存仍限 24 MB，收藏帧优先保留），支持离线分类与文字检索；关闭后立即清理本地缓存",
+						"开启后在本地保留最近 120 张截图（上限 128 MB，优先保留已收藏的截图），支持按应用自动归类与搜图中文字；关闭后立即清空本地缓存",
 						&e.persistHistoryToggle, func(on bool) {
 							e.app.SetPersistHistory(on)
 							if on {
-								e.SetToast("已开启 Koma 胶卷本地保留（最多 120 帧 / 128 MB）")
+								e.SetToast("已开启本地保留历史截图（最多 120 张）")
 							} else {
 								e.SetToast("已关闭本地保留，并清理历史缓存")
 							}
@@ -752,6 +755,19 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 						})
 					settingsInsetDivider(c, tk)
 
+					settingsSelectRow(c, tk, "settings-pinstyle-row", "settings-pinstyle-select",
+						"贴图样式", "选择贴图样式", "桌面贴图的默认外观（在贴图上按 B 或右键也可单张实时切换）",
+						&e.pinStyleSelect, 132,
+						[]glasswork.SelectOption[PinStyle]{
+							{Value: PinStyleCard, Label: "圆角卡片"},
+							{Value: PinStyleShadow, Label: "直角投影"},
+							{Value: PinStyleSeamless, Label: "无框原图"},
+						}, func(st PinStyle) {
+							e.pinStyleSelect.synced = st
+							e.app.SetPinStyle(st)
+						})
+					settingsInsetDivider(c, tk)
+
 					e.renderLiquidSwitchRowTip(c, tk, "settings-pin-lock-aspect", "贴图锁定纵横比",
 						"开启后拖动图片贴图边缘缩放时保持原始比例，避免拉伸变形（右键菜单也可单张临时切换）",
 						&e.pinLockAspectToggle, func(on bool) {
@@ -765,7 +781,7 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 					settingsInsetDivider(c, tk)
 
 					settingsSelectRow(c, tk, "settings-fullscreen-mode-row", "settings-fullscreen-mode-select",
-						"全屏截图", "选择全屏截图动作", "按下全屏截图快捷键（可设为 F12）时的默认动作，游戏与全屏应用内静默触发不抢焦点",
+						"全屏截图动作", "选择全屏截图动作", "按下全屏截图快捷键（可设为 F12）时的默认动作，游戏与全屏应用内静默触发不抢焦点",
 						&e.fullscreenModeSelect, 152,
 						[]glasswork.SelectOption[FullscreenCaptureMode]{
 							{Value: FullscreenSaveAndCopy, Label: "自动保存并复制"},
@@ -1030,7 +1046,7 @@ type shortcutRefRow struct {
 }
 
 var shortcutRefLeftRows = []shortcutRefRow{
-	{"双击 / " + enterKeyLabel + " · F / R", "完成复制 · 收格拼分镜 / 重复区域"},
+	{"双击 / " + enterKeyLabel + " · F / R", "完成复制 · 加入多图拼接 / 重复区域"},
 	{"方向键 / " + shiftKeyPrefix + "方向键", "1px 微调 / 调边 · " + primaryModPrefix + "D 克隆"},
 	{"滚轮 / Tab", "切换窗口与内部控件"},
 	{"Space / C / Shift", "开关吸附 / 复制色值 / 切换格式"},
@@ -1041,8 +1057,8 @@ var shortcutRefRightRows = []shortcutRefRow{
 	{"R / O / A / P / H", "矩形 / 椭圆 / 箭头 / 画笔 / 荧光笔"},
 	{"X / B / S / Z / I", "马赛克 / 模糊 / 聚光灯 / 放大镜 / 吸管"},
 	{"T / N / M / K · [ ]", "文字 / 序号 / 测距 / 抽帧 / 调尺寸"},
-	{primaryModPrefix + "Z / " + redoShortLabel + " · H / 滚轮", "撤销重做 · 贴图收起 / 缩放 / 调透明度"},
-	{primaryModPrefix + "0 / 1 / +/-", "适应窗口 / 100% / 缩放画布"},
+	{primaryModPrefix + "Z / " + redoShortLabel + " · B / H / 滚轮", "撤销重做 · 贴图样式 / 收起 / 缩放"},
+	{primaryModPrefix + "0 / 1 / +/- · " + primaryModPrefix + "F", "适应窗口 / 100% / 缩放 · 搜历史截图"},
 }
 
 func (e *EditorState) renderSettingsShortcutsTab(c *ui.Context, tk appleTokens) {

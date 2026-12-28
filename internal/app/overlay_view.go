@@ -289,12 +289,13 @@ func (p *overlayPane) handlePreSelectionShortcuts(c *ui.Context, viewW, viewH fl
 	if p.session != nil && p.session.stripFrameCount() > 0 {
 		app := p.sessionApp()
 		switch {
-		case c.Shortcut(0, ui.KeyEnter) || matchPrimaryShortcut(c, ui.KeyC):
-			key := ui.KeyEnter
-			if matchPrimaryShortcut(c, ui.KeyC) {
-				key = ui.KeyC
-			}
-			p.armKeyClose(c, key, func() {
+		case c.Shortcut(0, ui.KeyEnter):
+			p.armKeyClose(c, ui.KeyEnter, func() {
+				p.commitStrip(viewW, viewH, false, stripFinishCopy)
+			})
+			return p.session.isClosed()
+		case matchPrimaryShortcut(c, ui.KeyC):
+			p.armKeyClose(c, ui.KeyC, func() {
 				p.commitStrip(viewW, viewH, false, stripFinishCopy)
 			})
 			return p.session.isClosed()
@@ -316,9 +317,9 @@ func (p *overlayPane) handlePreSelectionShortcuts(c *ui.Context, viewW, viewH fl
 		case matchPrimaryShortcut(c, ui.KeyZ) || c.Shortcut(0, ui.KeyBackspace) || c.Shortcut(0, ui.KeyDelete):
 			if rem, ok := p.session.popLastStripFrame(); ok {
 				if rem > 0 {
-					p.setRedactNotice(fmt.Sprintf("已撤销上一格 · 剩余 %d 格", rem))
+					p.setRedactNotice(fmt.Sprintf("已移除上一张 · 剩余 %d 张", rem))
 				} else {
-					p.setRedactNotice("已清空分镜格")
+					p.setRedactNotice("已退出多图拼接")
 				}
 			}
 			return false

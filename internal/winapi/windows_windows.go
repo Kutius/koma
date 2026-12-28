@@ -30,6 +30,7 @@ var (
 	enumWindowsPIDMap  map[uint32]procAppMeta
 
 	procGetForegroundWindow = user32.NewProc("GetForegroundWindow")
+	procGetClassNameW       = user32.NewProc("GetClassNameW")
 )
 
 func initEnumWindowsCB() {
@@ -155,25 +156,35 @@ func ForegroundWindowInfo() WindowInfo {
 		var pid uint32
 		procGetWindowThreadProcess.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 		if vis != 0 && iconic == 0 && pid != 0 && uintptr(pid) != selfPID {
-			var wr winRect
-			if r2, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&wr)), unsafe.Sizeof(wr)); r2 != 0 {
-				procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
-			}
-			bounds := image.Rect(int(wr.Left), int(wr.Top), int(wr.Right), int(wr.Bottom))
-			title := windowTitle(hwnd)
-			pm := processAppMeta(pid)
-			if (title != "" && title != "Program Manager") || pm.name != "" {
-				maximized := false
-				if z, _, _ := procIsZoomed.Call(hwnd); z != 0 {
-					maximized = true
+			var cloaked uint32
+			rCloak, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaCloaked, uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked))
+			exIdx := int32(gwlExStyle)
+			exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, uintptr(exIdx))
+			cls := windowClassName(hwnd)
+			if (rCloak != 0 || cloaked == 0) && !shouldSkipWindowExStyle(exStyle) && !isDesktopOrShellChromeClass(cls) {
+				var wr winRect
+				if r2, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&wr)), unsafe.Sizeof(wr)); r2 != 0 {
+					procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
 				}
-				return WindowInfo{
-					Handle:    hwnd,
-					Title:     title,
-					AppName:   pm.name,
-					IsGame:    pm.isGame,
-					Bounds:    bounds,
-					Maximized: maximized,
+				bounds := image.Rect(int(wr.Left), int(wr.Top), int(wr.Right), int(wr.Bottom))
+				title := windowTitle(hwnd)
+				if bounds.Dx() >= 24 && bounds.Dy() >= 24 &&
+					title != "Program Manager" && title != "Windows Input Experience" {
+					pm := processAppMeta(pid)
+					if !isShellHostProcessName(pm.name) && (title != "" || pm.name != "") {
+						maximized := false
+						if z, _, _ := procIsZoomed.Call(hwnd); z != 0 {
+							maximized = true
+						}
+						return WindowInfo{
+							Handle:    hwnd,
+							Title:     title,
+							AppName:   pm.name,
+							IsGame:    pm.isGame,
+							Bounds:    bounds,
+							Maximized: maximized,
+						}
+					}
 				}
 			}
 		}
@@ -182,6 +193,31 @@ func ForegroundWindowInfo() WindowInfo {
 		return wins[0]
 	}
 	return WindowInfo{}
+}
+
+func windowClassName(hwnd uintptr) string {
+	var buf [64]uint16
+	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 || int(n) > len(buf) {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:n])
+}
+
+func isDesktopOrShellChromeClass(cls string) bool {
+	switch cls {
+	case "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd":
+		return true
+	}
+	return false
+}
+
+func isShellHostProcessName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "searchhost", "shellexperiencehost", "startmenuexperiencehost", "textinputhost":
+		return true
+	}
+	return false
 }
 
 func processAppMeta(pid uint32) procAppMeta {

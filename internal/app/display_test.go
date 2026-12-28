@@ -125,6 +125,20 @@ func TestComputePinPlacementMixedDPI(t *testing.T) {
 	if big.winW > int(float64(primary.WorkArea.Width)*0.78)+1 || big.winH > int(float64(primary.WorkArea.Height)*0.78)+1 {
 		t.Fatalf("expected pin to fit inside 78%% of primary WorkArea (%+v), got %dx%d", primary.WorkArea, big.winW, big.winH)
 	}
+
+	// 5. Small explicit in-place overlay pin (72x36 DIP button = 144x72 px @ 200%) keeps exact 1:1 DIP size
+	// without stretching or warping to 96x64.
+	smallInPlace := computePinPlacement(144, 72, -1600, 300, true, 2.0, left)
+	if smallInPlace.winW != 72 || smallInPlace.winH != 36 || smallInPlace.x != -1600 || smallInPlace.y != 300 {
+		t.Fatalf("expected small in-place pin (-1600,300 72x36), got (%d,%d %dx%d)",
+			smallInPlace.x, smallInPlace.y, smallInPlace.winW, smallInPlace.winH)
+	}
+
+	// 6. Small clipboard badge (48x24 DIP = 2:1 aspect) scales up proportionally to 96x48 instead of warping to 96x64.
+	smallClip := computePinPlacement(96, 48, 0, 0, false, 2.0, left)
+	if smallClip.winW != 96 || smallClip.winH != 48 {
+		t.Fatalf("expected proportional 96x48 clipboard pin, got %dx%d", smallClip.winW, smallClip.winH)
+	}
 }
 
 func TestNearestOverlayPaneFallbackOnEdge(t *testing.T) {
