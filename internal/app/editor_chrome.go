@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -193,7 +194,7 @@ func (e *EditorState) renderFloatingTopChrome(c *ui.Context, tk appleTokens) {
 		}
 
 		// History trigger (clean icon + tabular count, no nested badge box)
-		histTip := fmt.Sprintf("最近截图 (%d)", histCount)
+		histTip := fmt.Sprintf("Koma 胶卷 (%d)", histCount)
 		histBtn := ui.Row(c.Key("studio-history-btn")).
 			Height(32).Padding(0, 8, 0, 8).Gap(4).Radius(8).
 			AlignItems(ui.Center).
@@ -712,24 +713,38 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 					card.Children(func() {
 						e.renderHistoryThumb(c, tk, it, 92, 8, tip)
 						ui.Row(c).Height(24).Padding(0, 4, 0, 4).Gap(4).AlignItems(ui.Center).Children(func() {
-							ui.Textf(c, "%d × %d", it.Width, it.Height).FontSize(11).FontWeight(500).TextColor(tk.textSecondary).Grow(1)
+							metaLabel := fmt.Sprintf("%d × %d", it.Width, it.Height)
+							if it.SourceApp != "" {
+								metaLabel = it.SourceApp
+							}
+							ui.Text(c, metaLabel).FontSize(11).FontWeight(500).TextColor(tk.textSecondary).SingleLine().Grow(1)
 							if hov {
 								actionsRow := ui.Row(c.Key("actions")).Gap(4).AlignItems(ui.Center)
 								if actionsRow.Clicked() {
 									actionClicked = true
 								}
 								glasswork.WithTooltipGroup(c, actionsRow, actionsKey, func() {
+									if strings.TrimSpace(it.SavedPath) != "" {
+										if glassMiniBtn(c, tk.inks, icons.FolderOpen, "在文件夹中显示", false, false) {
+											actionClicked = true
+											if !e.app.RevealHistoryFile(it.ID) {
+												e.SetToast("原文件已移动或删除")
+											}
+										}
+									}
 									if glassMiniBtn(c, tk.inks, icons.Copy, "复制", false, false) {
 										actionClicked = true
-										if len(it.PNG) > 0 {
-											_ = e.app.writeClipboardImage(it.PNG)
+										if pngBytes := e.app.LoadHistoryPNG(it.ID); len(pngBytes) > 0 {
+											_ = e.app.writeClipboardImage(pngBytes)
 											e.SetToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", it.Width, it.Height))
 										}
 									}
 									if glassMiniBtn(c, tk.inks, icons.Pin, "贴图", false, false) {
 										actionClicked = true
-										if img := it.DecodeImage(); img != nil {
-											e.app.OpenPinWithPNG(img, it.PNG, 0, 0, 0)
+										if pngBytes := e.app.LoadHistoryPNG(it.ID); len(pngBytes) > 0 {
+											if img := decodeImageRGBA(pngBytes); img != nil {
+												e.app.OpenPinWithPNG(img, pngBytes, 0, 0, 0)
+											}
 										}
 									}
 								})
@@ -740,9 +755,11 @@ func (e *EditorState) renderAppleHomeStage(c *ui.Context, tk appleTokens) {
 						})
 					})
 					if card.Clicked() && !actionClicked {
-						if img := it.DecodeImage(); img != nil {
-							e.loadOwnedImage(img, it.PNG, it.Title)
-							e.activeHistoryID = it.ID
+						if pngBytes := e.app.LoadHistoryPNG(it.ID); len(pngBytes) > 0 {
+							if img := decodeImageRGBA(pngBytes); img != nil {
+								e.loadOwnedImage(img, pngBytes, it.Title)
+								e.activeHistoryID = it.ID
+							}
 						}
 					}
 				}
@@ -1153,95 +1170,398 @@ func (e *EditorState) renderThemeAndHelpBtns(c *ui.Context, tk appleTokens) {
 	}
 }
 
-// renderFloatingHistoryDrawer renders a de-boxed contact-sheet history rail:
-// clean whitespace-separated plates with zero nested card borders and hover-revealed actions.
+func (e *EditorState) rollStripOrderOf(id int) int {
+	for i, sid := range e.rollStripIDs {
+		if sid == id {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+func (e *EditorState) toggleRollStripSelection(id int) {
+	for i, sid := range e.rollStripIDs {
+		if sid == id {
+			e.rollStripIDs = append(e.rollStripIDs[:i], e.rollStripIDs[i+1:]...)
+			return
+		}
+	}
+	if len(e.rollStripIDs) >= maxStripFrames {
+		e.SetToast(fmt.Sprintf("分镜最多选择 %d 格", maxStripFrames))
+		return
+	}
+	e.rollStripIDs = append(e.rollStripIDs, id)
+}
+
+func (e *EditorState) pruneRollStripSelection(items []HistoryEntry) {
+	if len(e.rollStripIDs) == 0 {
+		return
+	}
+	present := make(map[int]struct{}, len(items))
+	for _, it := range items {
+		present[it.ID] = struct{}{}
+	}
+	kept := e.rollStripIDs[:0]
+	for _, id := range e.rollStripIDs {
+		if _, ok := present[id]; ok {
+			kept = append(kept, id)
+		}
+	}
+	e.rollStripIDs = kept
+}
+
+// renderFloatingHistoryDrawer renders Koma Roll: a lightweight, searchable,
+// auto-categorized contact-sheet film roll with keepsake stars and multi-frame
+// Koma Strip composition.
 func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens) {
 	e.app.mu.Lock()
-	items := append([]HistoryEntry(nil), e.app.history...)
+	allItems := append([]HistoryEntry(nil), e.app.history...)
 	e.app.mu.Unlock()
+	e.pruneRollStripSelection(allItems)
+
+	// Build available category counts so we only show non-empty category pills.
+	catCounts := make(map[HistoryCategory]int, len(rollFilterOrder))
+	starredCount := 0
+	for _, it := range allItems {
+		cat := it.Category
+		if cat == "" {
+			cat = CategoryGeneral
+		}
+		catCounts[cat]++
+		if it.Starred {
+			starredCount++
+		}
+	}
+	// Reset category filter to All if the previously selected bucket is now empty.
+	if e.rollCategory == CategoryStarred && starredCount == 0 {
+		e.rollCategory = CategoryAll
+	} else if e.rollCategory != CategoryAll && e.rollCategory != CategoryStarred && catCounts[e.rollCategory] == 0 {
+		e.rollCategory = CategoryAll
+	}
+
+	items := make([]HistoryEntry, 0, len(allItems))
+	for _, it := range allItems {
+		if MatchesHistoryFilter(it, e.rollCategory, e.rollQuery) {
+			items = append(items, it)
+		}
+	}
 
 	drawer := ui.Column(c.Key("history-drawer")).
-		Absolute().Top(56).Bottom(16).Left(16).Width(248).
-		Padding(16).Gap(12).Radius(20).
+		Absolute().Top(56).Bottom(16).Left(16).Width(312).
+		Padding(14).Gap(10).Radius(20).
 		Material(studioPopoverGlass(tk.glass.Kind)).
 		Transition(glasswork.PanelTransition(-24, 0))
 	drawer.Clicked()
 
 	drawer.Children(func() {
-		ui.Row(c).Padding(0, 0, 0, 4).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "最近截图").FontSize(14).FontWeight(700).TextColor(tk.textPrimary)
-			if len(items) > 0 {
-				ui.Textf(c, "%d", len(items)).FontSize(12).FontWeight(600).TextColor(tk.textSecondary).SingleLine()
+		// Header: Title + Count + Strip Mode Toggle + Close
+		ui.Row(c).Padding(0, 0, 0, 2).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "Koma 胶卷").FontSize(14).FontWeight(700).TextColor(tk.textPrimary).SingleLine()
+			if len(allItems) > 0 {
+				if len(items) != len(allItems) {
+					ui.Textf(c, "%d/%d", len(items), len(allItems)).FontSize(11.5).FontWeight(600).TextColor(tk.textSecondary).SingleLine()
+				} else {
+					ui.Textf(c, "%d", len(allItems)).FontSize(11.5).FontWeight(600).TextColor(tk.textSecondary).SingleLine()
+				}
 			}
 			ui.Box(c).Grow(1)
+			unstarredCount := len(allItems) - starredCount
+			if len(allItems) >= 2 && unstarredCount > 0 && !e.rollStripMode {
+				clearTip := "清理未收藏截图（保留 ★ 收藏）"
+				if starredCount == 0 {
+					clearTip = "清空全部历史截图"
+				}
+				clrAllBtn := ui.Row(c.Key("roll-clear-unstarred-btn")).
+					Height(26).Padding(0, 8, 0, 8).Radius(13).
+					AlignItems(ui.Center).
+					Role(ui.RoleButton).Label("清理历史").
+					Cursor(ui.CursorPointer).Tooltip(clearTip)
+				cFg := tk.textTertiary
+				if clrAllBtn.Hovered() {
+					clrAllBtn.Background(tk.inks.DangerFill)
+					cFg = tk.inks.Danger
+				}
+				clrAllBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+				glasswork.ApplyLiquidButton(clrAllBtn, glasswork.CompactButtonOpts())
+				clrAllBtn.Children(func() {
+					ui.Text(c, "清理").FontSize(11.5).FontWeight(600).TextColor(cFg).SingleLine()
+				})
+				if clrAllBtn.Clicked() {
+					if removed := e.app.ClearUnstarredHistory(); removed > 0 {
+						if starredCount > 0 {
+							e.SetToast(fmt.Sprintf("已清理 %d 张未收藏截图", removed))
+						} else {
+							e.SetToast("已清空历史截图")
+						}
+					}
+				}
+			}
+			if len(allItems) >= 2 {
+				stripBtn := ui.Row(c.Key("roll-strip-mode-btn")).
+					Height(26).Padding(0, 8, 0, 8).Gap(4).Radius(13).
+					AlignItems(ui.Center).
+					Role(ui.RoleButton).Label("多格拼图").
+					Cursor(ui.CursorPointer).
+					Tooltip("勾选 2–6 帧拼成多格分镜")
+				sFg := tk.textSecondary
+				if e.rollStripMode {
+					stripBtn.Background(tk.inks.AccentFill).Border(1, tk.inks.AccentBorder)
+					sFg = tk.inks.Accent
+				} else if stripBtn.Hovered() {
+					stripBtn.Background(tk.hoverFill)
+					sFg = tk.textPrimary
+				}
+				stripBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+				glasswork.ApplyLiquidButton(stripBtn, glasswork.CompactButtonOpts())
+				stripBtn.Children(func() {
+					ui.Icon(c, icons.Strip.For(e.rollStripMode || stripBtn.Pressed())).Size(14, 14).TextColor(sFg).ContentTransition(glasswork.ContentIcon)
+					ui.Text(c, "拼格").FontSize(11.5).FontWeight(600).TextColor(sFg).SingleLine()
+				})
+				if stripBtn.Clicked() {
+					e.rollStripMode = !e.rollStripMode
+					if !e.rollStripMode {
+						e.rollStripIDs = nil
+					}
+				}
+			}
 			if applePanelCloseBtn(c, tk, "关闭") {
 				e.historyOpen = false
+				e.rollStripMode = false
+				e.rollStripIDs = nil
 			}
 		})
-		if len(items) == 0 {
+
+		if len(allItems) == 0 {
 			ui.Column(c).Grow(1).Center().Children(func() {
 				ui.Icon(c, icons.History.Idle).Size(28, 28).TextColor(tk.textTertiary)
 			})
 			return
 		}
-		ui.Scroll(c.Key("apple-history-scroll")).Grow(1).Gap(8).Children(func() {
-			for idx, item := range items {
-				it := item
-				tip := fmt.Sprintf("%s · %d×%d · %s", it.Title, it.Width, it.Height, it.CapturedAt.Format("15:04:05"))
-				card := ui.Column(c.Key(it.ID)).
-					Padding(8).Gap(6).Radius(12).
-					Role(ui.RoleButton).Label(tip).
-					Cursor(ui.CursorPointer).
-					Transition(glasswork.StaggeredEnterTransition(idx))
-				hov := card.Hovered()
-				if hov {
-					card.Background(tk.hoverFill)
+
+		// Compact full-text search input (matches OCR text, app name, window title, QR text)
+		inpBg, inpBorder := ui.RGBA(255, 255, 255, 0.78), ui.RGBA(0, 0, 0, 0.08)
+		if tk.dark {
+			inpBg, inpBorder = ui.RGBA(0, 0, 0, 0.24), ui.RGBA(255, 255, 255, 0.09)
+		}
+		ui.Row(c.Key("roll-search-row")).
+			Height(30).Padding(0, 6, 0, 8).Gap(6).Radius(11).
+			Background(inpBg).Border(1, inpBorder).
+			AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icons.Search.Idle).Size(14, 14).TextColor(tk.textTertiary).Shrink(0)
+			inp := ui.TextInput(c.Key("roll-search-input"), &e.rollQuery).
+				Bind(&e.rollSearchHandle).
+				Grow(1).Height(26).Padding(0, 2, 0, 2).
+				FontSize(12).TextColor(tk.textPrimary).
+				Background(ui.Transparent).Border(0, ui.Transparent).
+				Placeholder("搜图内文字、应用或标题…").
+				Label("搜索历史截图").Tooltip(primaryShortcutTip("按图内文字、来源应用、窗口标题或分类实时筛选", "F"))
+			_ = inp
+			if e.pendingFocusRollSearch {
+				e.pendingFocusRollSearch = false
+				e.rollSearchHandle.SelectAll(c)
+			}
+			if strings.TrimSpace(e.rollQuery) != "" {
+				clr := ui.Box(c.Key("roll-search-clear")).
+					Size(20, 20).Center().Radius(10).
+					Role(ui.RoleButton).Label("清空搜索").
+					Cursor(ui.CursorPointer).Tooltip("清空搜索关键词")
+				if clr.Hovered() {
+					clr.Background(tk.hoverFill)
 				}
-				glasswork.ApplyLiquidButton(card, glasswork.CardHoverOpts())
-				actionClicked := false
-				actionsKey := fmt.Sprintf("hist-drawer-actions-%d", it.ID)
-				card.Children(func() {
-					e.renderHistoryThumb(c, tk, it, 100, 8, tip)
-					ui.Row(c).Height(24).Padding(0, 4, 0, 4).AlignItems(ui.Center).Gap(4).Children(func() {
-						ui.Textf(c, "%d×%d · %s", it.Width, it.Height, it.CapturedAt.Format("15:04")).
-							FontSize(11).FontWeight(500).TextColor(tk.textSecondary).Grow(1)
-						if hov {
-							actionsRow := ui.Row(c.Key("actions")).Gap(4).AlignItems(ui.Center)
-							if actionsRow.Clicked() {
-								actionClicked = true
-							}
-							glasswork.WithTooltipGroup(c, actionsRow, actionsKey, func() {
-								if glassMiniBtn(c, tk.inks, icons.Copy, "复制", false, false) {
-									actionClicked = true
-									if len(it.PNG) > 0 {
-										_ = e.app.writeClipboardImage(it.PNG)
-										e.SetToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", it.Width, it.Height))
-									}
-								}
-								if glassMiniBtn(c, tk.inks, icons.Pin, "贴图", false, false) {
-									actionClicked = true
-									if img := it.DecodeImage(); img != nil {
-										e.app.OpenPinWithPNG(img, it.PNG, 0, 0, 0)
-									}
-								}
-								if glassMiniBtn(c, tk.inks, icons.Trash, "移除", false, true) {
-									actionClicked = true
-									e.app.DeleteHistoryEntry(it.ID)
-								}
-							})
-						} else {
-							glasswork.ReleaseTooltipGroup(c, actionsKey)
-						}
-					})
+				clr.Children(func() {
+					ui.Icon(c, icons.Close.Idle).Size(12, 12).TextColor(tk.textSecondary)
 				})
-				if card.Clicked() && !actionClicked {
-					if img := it.DecodeImage(); img != nil {
-						e.loadOwnedImage(img, it.PNG, it.Title)
-						e.activeHistoryID = it.ID
-					}
+				if clr.Clicked() {
+					e.rollQuery = ""
 				}
 			}
 		})
+
+		// Dynamic auto-category filter pills (only show populated buckets)
+		visibleCats := make([]HistoryCategory, 0, len(rollFilterOrder))
+		visibleCats = append(visibleCats, CategoryAll)
+		if starredCount > 0 {
+			visibleCats = append(visibleCats, CategoryStarred)
+		}
+		for _, cat := range rollFilterOrder {
+			if cat == CategoryAll || cat == CategoryStarred {
+				continue
+			}
+			if catCounts[cat] > 0 {
+				visibleCats = append(visibleCats, cat)
+			}
+		}
+		if len(visibleCats) > 1 {
+			ui.Row(c.Key("roll-cat-pills")).Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
+				for _, cat := range visibleCats {
+					active := e.rollCategory == cat
+					label := cat.Label()
+					if cat == CategoryStarred {
+						label = fmt.Sprintf("★ %d", starredCount)
+					}
+					if glassChipScopedTip(c, tk.inks, label, "筛选分类："+cat.Label(), active, "roll-cat-filter") {
+						e.rollCategory = cat
+					}
+				}
+			})
+		}
+
+		if len(items) == 0 {
+			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
+				ui.Icon(c, icons.Search.Idle).Size(24, 24).TextColor(tk.textTertiary)
+				ui.Text(c, "没有匹配的帧").FontSize(12).TextColor(tk.textSecondary)
+			})
+		} else {
+			ui.Scroll(c.Key("apple-history-scroll")).Grow(1).Gap(8).Children(func() {
+				for idx, item := range items {
+					it := item
+					order := e.rollStripOrderOf(it.ID)
+					tip := fmt.Sprintf("%s · %d×%d · %s", it.Title, it.Width, it.Height, it.CapturedAt.Format("15:04:05"))
+					if it.SourceApp != "" {
+						tip = fmt.Sprintf("%s · %s · %d×%d", it.SourceApp, it.Category.Label(), it.Width, it.Height)
+					}
+					card := ui.Column(c.Key(it.ID)).
+						Padding(8).Gap(6).Radius(12).
+						Role(ui.RoleButton).Label(tip).
+						Cursor(ui.CursorPointer).
+						Transition(glasswork.StaggeredEnterTransition(idx))
+					hov := card.Hovered()
+					if e.rollStripMode && order > 0 {
+						card.Background(tk.inks.AccentFill).Border(1.5, tk.inks.Accent)
+					} else if hov {
+						card.Background(tk.hoverFill)
+					}
+					glasswork.ApplyLiquidButton(card, glasswork.CardHoverOpts())
+					actionClicked := false
+					actionsKey := fmt.Sprintf("hist-drawer-actions-%d", it.ID)
+					card.Children(func() {
+						ui.Box(c).Height(104).Children(func() {
+							e.renderHistoryThumb(c, tk, it, 104, 8, tip)
+							if e.rollStripMode && order > 0 {
+								ui.Box(c).Absolute().Top(6).Left(6).
+									Padding(0, 7, 0, 7).Height(20).Radius(10).
+									Background(tk.inks.Accent).Center().PassThrough().Children(func() {
+									ui.Textf(c, "%02d", order).FontSize(10.5).FontWeight(700).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+								})
+							}
+							if !e.rollStripMode && (it.Starred || hov) {
+								starBtn := ui.Box(c.Key(fmt.Sprintf("roll-star-%d", it.ID))).
+									Absolute().Top(6).Right(6).Size(24, 24).Radius(12).Center().
+									Background(ui.RGBA(18, 20, 26, 0.56)).
+									Role(ui.RoleButton).Label("收藏此帧").
+									Cursor(ui.CursorPointer).Tooltip("收藏（永久保留不被自动清理）")
+								starCol := ui.Hex("#FFFFFF")
+								if it.Starred {
+									starCol = ui.Hex("#FBBF24")
+								}
+								starBtn.Children(func() {
+									ui.Icon(c, icons.Star.For(it.Starred || starBtn.Pressed())).Size(13, 13).TextColor(starCol)
+								})
+								if starBtn.Clicked() {
+									actionClicked = true
+									e.app.ToggleHistoryStar(it.ID)
+								}
+							}
+						})
+						ui.Row(c).Height(22).Padding(0, 2, 0, 2).AlignItems(ui.Center).Gap(6).Children(func() {
+							subMeta := it.Category.Label()
+							if it.SourceApp != "" {
+								subMeta = it.SourceApp + " · " + it.Category.Label()
+							}
+							ui.Text(c, subMeta).FontSize(11).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Grow(1)
+							if hov && !e.rollStripMode {
+								actionsRow := ui.Row(c.Key("actions")).Gap(4).AlignItems(ui.Center)
+								if actionsRow.Clicked() {
+									actionClicked = true
+								}
+								glasswork.WithTooltipGroup(c, actionsRow, actionsKey, func() {
+									if strings.TrimSpace(it.SavedPath) != "" {
+										if glassMiniBtn(c, tk.inks, icons.FolderOpen, "在文件夹中显示", false, false) {
+											actionClicked = true
+											if !e.app.RevealHistoryFile(it.ID) {
+												e.SetToast("原文件已移动或删除")
+											}
+										}
+									}
+									if txt := strings.TrimSpace(it.QRText); txt != "" {
+										if glassMiniBtn(c, tk.inks, icons.QRCode, "复制二维码内容", false, false) {
+											actionClicked = true
+											e.app.writeClipboardText(txt)
+											e.SetToast("已复制二维码内容")
+										}
+									} else if txt := strings.TrimSpace(it.OCRText); txt != "" {
+										if glassMiniBtn(c, tk.inks, icons.OCR, "复制文字", false, false) {
+											actionClicked = true
+											e.app.writeClipboardText(txt)
+											e.SetToast("已复制图中识别文字")
+										}
+									}
+									if glassMiniBtn(c, tk.inks, icons.Copy, "复制", false, false) {
+										actionClicked = true
+										if pngBytes := e.app.LoadHistoryPNG(it.ID); len(pngBytes) > 0 {
+											_ = e.app.writeClipboardImage(pngBytes)
+											e.SetToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", it.Width, it.Height))
+										}
+									}
+									if glassMiniBtn(c, tk.inks, icons.Pin, "贴图", false, false) {
+										actionClicked = true
+										if pngBytes := e.app.LoadHistoryPNG(it.ID); len(pngBytes) > 0 {
+											if img := decodeImageRGBA(pngBytes); img != nil {
+												e.app.OpenPinWithPNG(img, pngBytes, 0, 0, 0)
+											}
+										}
+									}
+									if glassMiniBtn(c, tk.inks, icons.Trash, "移除", false, true) {
+										actionClicked = true
+										e.app.DeleteHistoryEntry(it.ID)
+									}
+								})
+							} else {
+								glasswork.ReleaseTooltipGroup(c, actionsKey)
+								ui.Text(c, it.CapturedAt.Format("15:04")).FontSize(10.5).FontWeight(500).TextColor(tk.textTertiary).SingleLine()
+							}
+						})
+						if it.OCRText != "" && strings.TrimSpace(e.rollQuery) != "" {
+							ui.Text(c, it.OCRText).FontSize(10.5).TextColor(tk.textSecondary).SingleLine()
+						}
+					})
+					if card.Clicked() && !actionClicked {
+						if e.rollStripMode {
+							e.toggleRollStripSelection(it.ID)
+						} else if pngBytes := e.app.LoadHistoryPNG(it.ID); len(pngBytes) > 0 {
+							if img := decodeImageRGBA(pngBytes); img != nil {
+								e.loadOwnedImage(img, pngBytes, it.Title)
+								e.activeHistoryID = it.ID
+							}
+						}
+					}
+				}
+			})
+		}
+
+		// Strip multi-select footer bar
+		if e.rollStripMode {
+			ui.Row(c.Key("roll-strip-footer")).
+				Height(36).Padding(4, 4, 4, 6).Gap(6).Radius(14).
+				Background(tk.hoverFill).AlignItems(ui.Center).Children(func() {
+				ui.Textf(c, "已选 %d/%d 格", len(e.rollStripIDs), maxStripFrames).
+					FontSize(11.5).FontWeight(600).TextColor(tk.textPrimary).SingleLine().Grow(1)
+				if len(e.rollStripIDs) > 0 {
+					if glassChipTip(c, tk.inks, "清空", "清空已选分镜帧", false) {
+						e.rollStripIDs = nil
+					}
+				}
+				if len(e.rollStripIDs) >= 2 {
+					if glassCTABtn(c, "roll-compose-strip-btn", "合成分镜", "合成分镜", "将选中的帧按顺序拼成多格分镜", icons.Strip.Active, 28, 14, 11.5, 10, 8, 4, 0, tk.inks, false) {
+						ids := append([]int(nil), e.rollStripIDs...)
+						e.rollStripMode = false
+						e.rollStripIDs = nil
+						e.historyOpen = false
+						e.app.ComposeStripFromHistory(ids)
+					}
+				}
+			})
+		}
 	})
 }
 

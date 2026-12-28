@@ -229,8 +229,8 @@ func TestOverlayCustomOCRShortcutAutoCopyAndGlobalReentry(t *testing.T) {
 	// 1. Custom local OCR shortcut triggers Live OCR in overlay & Studio, while old Shift+O does not
 	a := New()
 	a.SetOCRDataDir(t.TempDir())
-	if err := a.SetLocalShortcut(LocalActionOCR, "F"); err != nil {
-		t.Fatalf("SetLocalShortcut(LocalActionOCR, F): %v", err)
+	if err := a.SetLocalShortcut(LocalActionOCR, "J"); err != nil {
+		t.Fatalf("SetLocalShortcut(LocalActionOCR, J): %v", err)
 	}
 	img := GenerateSampleCanvas()
 	ov := NewTestOverlayView(a, img, canvas.ToolSelect)
@@ -238,11 +238,11 @@ func TestOverlayCustomOCRShortcutAutoCopyAndGlobalReentry(t *testing.T) {
 
 	tt.Key(ui.Shift, ui.KeyO)
 	if ov.LiveOCRActive() {
-		t.Fatalf("old Shift+O should not trigger OCR when customized to F")
+		t.Fatalf("old Shift+O should not trigger OCR when customized to J")
 	}
-	tt.Key(0, ui.KeyF)
+	tt.Key(0, ui.KeyJ)
 	if !ov.LiveOCRActive() {
-		t.Fatalf("custom shortcut F should trigger Live OCR in overlay")
+		t.Fatalf("custom shortcut J should trigger Live OCR in overlay")
 	}
 
 	// 2. OCRAutoCopy=true: non-empty OCR result auto-copies and closes overlay

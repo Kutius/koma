@@ -60,6 +60,7 @@ type settingsSheetState struct {
 	themeSelect            syncedSelect[ThemeMode]
 	formatSelect           syncedSelect[string]
 	winStyleSelect         syncedSelect[WindowCaptureStyle]
+	fullscreenModeSelect   syncedSelect[FullscreenCaptureMode]
 	ocrEngineSelect        syncedSelect[ocr.Engine]
 	uiFontOpen             bool
 	annotFontOpen          bool
@@ -86,6 +87,7 @@ func (s *settingsSheetState) closeSettingsSelects() {
 	s.themeSelect.open = false
 	s.formatSelect.open = false
 	s.winStyleSelect.open = false
+	s.fullscreenModeSelect.open = false
 	s.ocrEngineSelect.open = false
 	s.uiFontOpen = false
 	s.annotFontOpen = false
@@ -95,11 +97,12 @@ func (s *settingsSheetState) syncSelectChoices(a *App) {
 	s.themeSelect.sync(a.ThemeMode())
 	s.formatSelect.sync(a.SaveFormat())
 	s.winStyleSelect.sync(a.WindowCaptureStyle())
+	s.fullscreenModeSelect.sync(a.FullscreenCaptureMode())
 	s.ocrEngineSelect.sync(a.OCREngine())
 }
 
 func (s *settingsSheetState) anySettingsSelectOpen() bool {
-	return s.themeSelect.open || s.formatSelect.open || s.winStyleSelect.open || s.ocrEngineSelect.open || s.uiFontOpen || s.annotFontOpen
+	return s.themeSelect.open || s.formatSelect.open || s.winStyleSelect.open || s.fullscreenModeSelect.open || s.ocrEngineSelect.open || s.uiFontOpen || s.annotFontOpen
 }
 
 func (s *settingsSheetState) ensureHotkeyRecHandles() {
@@ -596,11 +599,11 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 					settingsInsetDivider(c, tk)
 
 					e.renderLiquidSwitchRowTip(c, tk, "settings-persist-history", "重启后保留历史截图",
-						"开启后将最近截图保存在本地，最多 12 张且不超过 24 MB。关闭后仅在本次运行期间保留，并立即清理本地缓存",
+						"开启后在本地保留 Koma 胶卷（最多 120 帧 / 128 MB，内存仍限 24 MB，收藏帧优先保留），支持离线分类与文字检索；关闭后立即清理本地缓存",
 						&e.persistHistoryToggle, func(on bool) {
 							e.app.SetPersistHistory(on)
 							if on {
-								e.SetToast("已开启重启后保留历史截图（最多 12 张 / 24 MB）")
+								e.SetToast("已开启 Koma 胶卷本地保留（最多 120 帧 / 128 MB）")
 							} else {
 								e.SetToast("已关闭本地保留，并清理历史缓存")
 							}
@@ -761,6 +764,19 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 						})
 					settingsInsetDivider(c, tk)
 
+					settingsSelectRow(c, tk, "settings-fullscreen-mode-row", "settings-fullscreen-mode-select",
+						"全屏截图", "选择全屏截图动作", "按下全屏截图快捷键（可设为 F12）时的默认动作，游戏与全屏应用内静默触发不抢焦点",
+						&e.fullscreenModeSelect, 152,
+						[]glasswork.SelectOption[FullscreenCaptureMode]{
+							{Value: FullscreenSaveAndCopy, Label: "自动保存并复制"},
+							{Value: FullscreenCopyOnly, Label: "仅复制到剪贴板"},
+							{Value: FullscreenOpenStudio, Label: "在工作台打开"},
+						}, func(m FullscreenCaptureMode) {
+							e.fullscreenModeSelect.synced = m
+							e.app.SetFullscreenCaptureMode(m)
+						})
+					settingsInsetDivider(c, tk)
+
 					e.renderLiquidSwitchRowTip(c, tk, "settings-quicksave", "快速保存",
 						"开启后跳过「另存为」弹窗，直接存入下方保存目录",
 						&e.quickSaveToggle, func(on bool) {
@@ -798,6 +814,9 @@ func (e *EditorState) renderSettingsGeneralTab(c *ui.Context, tk appleTokens) {
 						ui.Text(c, "保存目录").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).SingleLine().Shrink(0)
 						ui.Box(c).Grow(1)
 						ui.Text(c, dirLabel).FontSize(11.5).FontWeight(500).TextColor(tk.textTertiary).SingleLine().Shrink(1).Tooltip(e.app.EffectiveSaveDir())
+						if glassMiniBtn(c, tk.inks, icons.FolderOpen, "打开保存目录", false, false) {
+							e.app.OpenSaveDir()
+						}
 						if settingsSurfaceBtn(c, tk, "settings-choose-dir", "更改", "更改保存目录", "选择默认保存目录") {
 							e.app.ChooseSaveDir()
 						}
@@ -1011,7 +1030,7 @@ type shortcutRefRow struct {
 }
 
 var shortcutRefLeftRows = []shortcutRefRow{
-	{"双击 / " + enterKeyLabel + " · R", "完成并复制 · 重复上次区域"},
+	{"双击 / " + enterKeyLabel + " · F / R", "完成复制 · 收格拼分镜 / 重复区域"},
 	{"方向键 / " + shiftKeyPrefix + "方向键", "1px 微调 / 调边 · " + primaryModPrefix + "D 克隆"},
 	{"滚轮 / Tab", "切换窗口与内部控件"},
 	{"Space / C / Shift", "开关吸附 / 复制色值 / 切换格式"},

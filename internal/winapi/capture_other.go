@@ -23,6 +23,7 @@ func CaptureActiveMonitor() (*image.RGBA, Monitor, error) {
 	return nil, Monitor{}, errors.New("unsupported platform")
 }
 func ListVisibleWindows() []WindowInfo                         { return nil }
+func ForegroundWindowInfo() WindowInfo                         { return WindowInfo{} }
 func EnumChildWindowRects(uintptr, image.Rectangle) []SnapRect { return nil }
 func NewElementProber() *ElementProber                         { return nil }
 

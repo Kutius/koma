@@ -531,8 +531,8 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 	if err := a.SetHotkey(HotkeyArea, "Alt+Shift+F"); err == nil {
 		t.Fatalf("expected SetHotkey(HotkeyArea, Alt+Shift+F) to reject collision with local OCR shortcut")
 	}
-	if err := a.SetLocalShortcut(LocalActionOCR, "F"); err != nil {
-		t.Fatalf("SetLocalShortcut(LocalActionOCR, F) failed: %v", err)
+	if err := a.SetLocalShortcut(LocalActionOCR, "J"); err != nil {
+		t.Fatalf("SetLocalShortcut(LocalActionOCR, J) failed: %v", err)
 	}
 	if err := a.SetLocalShortcut(LocalActionPin, "Q"); err != nil {
 		t.Fatalf("SetLocalShortcut(LocalActionPin, Q) failed: %v", err)
@@ -545,8 +545,8 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 	if err := b.LoadSettings(); err != nil {
 		t.Fatalf("LoadSettings failed: %v", err)
 	}
-	if got := b.LocalShortcut(LocalActionOCR); got != "F" {
-		t.Fatalf("reloaded LocalShortcut(LocalActionOCR) = %q, want F", got)
+	if got := b.LocalShortcut(LocalActionOCR); got != "J" {
+		t.Fatalf("reloaded LocalShortcut(LocalActionOCR) = %q, want J", got)
 	}
 	if got := b.LocalShortcut(LocalActionPin); got != "Q" {
 		t.Fatalf("reloaded LocalActionPin = %q, want Q", got)
@@ -599,6 +599,21 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 		t.Fatalf("legacy migration got shortcut=%q autoCopy=%v, want %q / false", d.LocalShortcut(LocalActionOCR), d.OCRAutoCopy(), DefaultLocalOCR)
 	}
 
+	// Legacy settings.json where user previously bound OCR to "F" before strip_frame existed:
+	// upgrading must NOT hijack "F" away from OCR.
+	legacyConflictF := filepath.Join(dir, "legacy_ocr_f.json")
+	if err := os.WriteFile(legacyConflictF, []byte(`{"local_shortcuts": {"ocr": "F"}}`), 0o644); err != nil {
+		t.Fatalf("write legacy_ocr_f config: %v", err)
+	}
+	legF := New()
+	legF.SetSettingsPath(legacyConflictF)
+	if err := legF.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings(legacy_ocr_f) failed: %v", err)
+	}
+	if legF.LocalShortcut(LocalActionOCR) != "F" || legF.LocalShortcut(LocalActionStripFrame) != "" {
+		t.Fatalf("legacy F collision got ocr=%q strip=%q, want F / empty", legF.LocalShortcut(LocalActionOCR), legF.LocalShortcut(LocalActionStripFrame))
+	}
+
 	// 3. Headless Settings 2-tab + F1 / ? shortcut jump UI test
 	ed := NewEditorState(d)
 	tt := newFastUITester(ed.View, 1220, 780)
@@ -615,9 +630,9 @@ func TestLocalOCRShortcutCodecConflictPersistenceAndUI(t *testing.T) {
 	if ed.RecordingLocalAction() != LocalActionOCR {
 		t.Fatalf("expected RecordingLocalAction() == LocalActionOCR, got %q", ed.RecordingLocalAction())
 	}
-	tt.Key(0, ui.KeyF)
-	if got := d.LocalShortcut(LocalActionOCR); got != "F" {
-		t.Fatalf("after recording solo F, LocalShortcut(LocalActionOCR) = %q, want F", got)
+	tt.Key(0, ui.KeyJ)
+	if got := d.LocalShortcut(LocalActionOCR); got != "J" {
+		t.Fatalf("after recording solo J, LocalShortcut(LocalActionOCR) = %q, want J", got)
 	}
 
 	// Switch to 常规 tab and toggle 识别后自动复制
@@ -902,8 +917,8 @@ func TestLocalShortcutConflictsLoupeEyedropperDuplicateAndPinAlias(t *testing.T)
 		t.Fatalf("expected SetLocalShortcut(Pin, DefaultLocalPin) to reject collision with OCR=%s", legacyPinAlias)
 	}
 	// Rebinding Pin itself directly to legacyPinAlias is allowed once freed.
-	if err := a.SetLocalShortcut(LocalActionOCR, "F"); err != nil {
-		t.Fatalf("SetLocalShortcut(OCR, F) failed: %v", err)
+	if err := a.SetLocalShortcut(LocalActionOCR, "J"); err != nil {
+		t.Fatalf("SetLocalShortcut(OCR, J) failed: %v", err)
 	}
 	if err := a.SetLocalShortcut(LocalActionPin, legacyPinAlias); err != nil {
 		t.Fatalf("expected LocalActionPin itself to accept %s, got: %v", legacyPinAlias, err)

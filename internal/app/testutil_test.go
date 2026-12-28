@@ -92,10 +92,10 @@ func (a *App) SetHistoryDataDir(dir string) {
 }
 
 // EnsureHistoryThumb synchronously builds and caches the preview thumbnail bitmap
-// for a history entry in deterministic tests.
+// for a history entry (hot or cold on-disk) in deterministic tests.
 func (a *App) EnsureHistoryThumb(id int) *ui.Bitmap {
 	a.mu.Lock()
-	var pngBytes []byte
+	var needLoad bool
 	if idx := a.findHistoryIndexLocked(id); idx >= 0 {
 		h := &a.history[idx]
 		if h.Thumb != nil {
@@ -103,12 +103,14 @@ func (a *App) EnsureHistoryThumb(id int) *ui.Bitmap {
 			a.mu.Unlock()
 			return bmp
 		}
-		if !h.thumbFailed && len(h.PNG) > 0 {
-			pngBytes = h.PNG
-		}
+		needLoad = !h.thumbFailed
 	}
 	a.mu.Unlock()
 
+	if !needLoad {
+		return nil
+	}
+	pngBytes := a.LoadHistoryPNG(id)
 	if len(pngBytes) == 0 {
 		return nil
 	}

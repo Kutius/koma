@@ -4,31 +4,43 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
+	"koma/internal/winapi"
 )
 
 const (
-	persistedHistoryVersion = 1
-	maxHistoryIndexBytes    = 1 << 20 // 1 MiB safety ceiling for index.json
+	persistedHistoryVersion = 2
+	maxHistoryIndexBytes    = 4 << 20 // 4 MiB safety ceiling for v2 index.json with OCR snippets
 	maxSingleHistoryFile    = maxHistoryBytes * 2
 )
 
 var pngMagicPrefix = []byte{0x89, 'P', 'N', 'G'}
 
 type persistedHistoryItem struct {
-	ID         int       `json:"id"`
-	File       string    `json:"file"`
-	Title      string    `json:"title"`
-	CapturedAt time.Time `json:"captured_at"`
-	Width      int       `json:"width"`
-	Height     int       `json:"height"`
+	ID          int       `json:"id"`
+	File        string    `json:"file"`
+	Title       string    `json:"title"`
+	CapturedAt  time.Time `json:"captured_at"`
+	Width       int       `json:"width"`
+	Height      int       `json:"height"`
+	SizeBytes   int       `json:"size_bytes,omitempty"`
+	SourceApp   string    `json:"source_app,omitempty"`
+	SourceTitle string    `json:"source_title,omitempty"`
+	QRText      string    `json:"qr_text,omitempty"`
+	OCRText     string    `json:"ocr_text,omitempty"`
+	SavedPath   string    `json:"saved_path,omitempty"`
+	IsGame      bool      `json:"is_game,omitempty"`
+	Category    string    `json:"category,omitempty"`
+	Starred     bool      `json:"starred,omitempty"`
 }
 
 type persistedHistoryIndex struct {
@@ -37,7 +49,7 @@ type persistedHistoryIndex struct {
 	Items   []persistedHistoryItem `json:"items"`
 }
 
-// PersistHistory reports whether recent screenshots are saved across restarts.
+// PersistHistory reports whether Koma Roll screenshots are saved across restarts.
 // Defaults to false (pure in-memory privacy mode).
 func (a *App) PersistHistory() bool {
 	a.mu.Lock()
@@ -45,13 +57,26 @@ func (a *App) PersistHistory() bool {
 	return a.persistHistory
 }
 
-// SetPersistHistory toggles optional on-disk screenshot history persistence.
-// Enabling it schedules syncing current in-memory captures (within budget) off
-// the UI thread; disabling it immediately schedules purging cached history files
-// from disk while preserving current session captures in memory.
+// SetPersistHistory toggles optional on-disk Koma Roll persistence.
+// Enabling it schedules syncing current in-memory captures off the UI thread;
+// disabling it immediately purges cached history files from disk while keeping
+// the hot in-memory session captures (trimmed to the privacy cap).
 func (a *App) SetPersistHistory(on bool) {
 	a.mu.Lock()
 	a.persistHistory = on
+	if !on {
+		// Drop cold disk-only entries that no longer have PNGs in memory, then apply privacy cap.
+		kept := a.history[:0]
+		for _, h := range a.history {
+			if len(h.PNG) > 0 {
+				h.diskFile = ""
+				h.persisted = false
+				kept = append(kept, h)
+			}
+		}
+		a.history = kept
+		a.trimHistoryLocked()
+	}
 	a.mu.Unlock()
 
 	_ = a.SaveSettings()
@@ -81,6 +106,331 @@ func resolveHistoryDataDir(overrideDir, settingsPath string) string {
 		return filepath.Join(cfgDir, "Koma", "history")
 	}
 	return filepath.Join(os.TempDir(), "koma-history")
+}
+
+// ToggleHistoryStar marks or unmarks a Koma Roll frame as a permanent starred keepsake.
+func (a *App) ToggleHistoryStar(id int) bool {
+	a.mu.Lock()
+	idx := a.findHistoryIndexLocked(id)
+	if idx < 0 {
+		a.mu.Unlock()
+		return false
+	}
+	a.history[idx].Starred = !a.history[idx].Starred
+	starred := a.history[idx].Starred
+	persist := a.persistHistory
+	w := a.editorWin
+	a.mu.Unlock()
+
+	if persist {
+		a.scheduleHistoryDiskSync()
+	}
+	if w != nil {
+		w.Update(func() {})
+	}
+	return starred
+}
+
+// SetHistorySavedPath records the saved file path on an existing Koma Roll entry
+// so users can reveal the exported file in Explorer/Finder in 1 click.
+func (a *App) SetHistorySavedPath(id int, savedPath string) {
+	savedPath = strings.TrimSpace(savedPath)
+	if id <= 0 || savedPath == "" {
+		return
+	}
+	a.mu.Lock()
+	idx := a.findHistoryIndexLocked(id)
+	if idx < 0 {
+		a.mu.Unlock()
+		return
+	}
+	if a.history[idx].SavedPath == savedPath {
+		a.mu.Unlock()
+		return
+	}
+	a.history[idx].SavedPath = savedPath
+	persist := a.persistHistory
+	w := a.editorWin
+	hidden := a.editorHidden
+	a.mu.Unlock()
+
+	if persist {
+		a.scheduleHistoryDiskSync()
+	}
+	if w != nil && !hidden {
+		w.Update(func() {})
+	}
+}
+
+// RevealHistoryFile highlights the saved screenshot file on disk in Windows Explorer
+// or macOS Finder, returning false if the file no longer exists.
+func (a *App) RevealHistoryFile(id int) bool {
+	a.mu.Lock()
+	idx := a.findHistoryIndexLocked(id)
+	var path string
+	if idx >= 0 {
+		path = strings.TrimSpace(a.history[idx].SavedPath)
+	}
+	a.mu.Unlock()
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	mygo.Shell.ShowItemInFolder(path)
+	return true
+}
+
+// ClearUnstarredHistory removes all unstarred Koma Roll frames (preserving ★ starred
+// keepsakes), clears Studio if its active document was removed, and syncs disk.
+func (a *App) ClearUnstarredHistory() int {
+	a.mu.Lock()
+	removedIDs := make(map[int]struct{})
+	kept := a.history[:0]
+	for i := range a.history {
+		if a.history[i].Starred {
+			kept = append(kept, a.history[i])
+			continue
+		}
+		removedIDs[a.history[i].ID] = struct{}{}
+		a.history[i].PNG = nil
+		a.history[i].Thumb = nil
+	}
+	for i := len(kept); i < len(a.history); i++ {
+		a.history[i] = HistoryEntry{}
+	}
+	a.history = kept
+	persist := a.persistHistory
+	w := a.editorWin
+	ed := a.editor
+	a.mu.Unlock()
+
+	removed := len(removedIDs)
+	if removed == 0 {
+		return 0
+	}
+	if ed != nil {
+		clearIfRemoved := func() {
+			if _, hit := removedIDs[ed.activeHistoryID]; hit {
+				ed.ClearDocument()
+			}
+		}
+		if w != nil {
+			w.Update(clearIfRemoved)
+		} else {
+			clearIfRemoved()
+		}
+	}
+	if persist {
+		a.scheduleHistoryDiskSync()
+	}
+	reclaimMemoryAsync()
+	return removed
+}
+
+// ReleaseColdHistoryThumbs drops cached GPU thumbnail bitmaps for older Koma Roll
+// entries beyond keepTop when Studio closes to the system tray so idle VRAM stays
+// minimal; thumbnails rebuild lazily on demand if the user reopens the Roll drawer.
+func (a *App) ReleaseColdHistoryThumbs(keepTop int) {
+	if keepTop < 0 {
+		keepTop = 0
+	}
+	a.mu.Lock()
+	released := false
+	for i := keepTop; i < len(a.history); i++ {
+		if a.history[i].Thumb != nil && !a.history[i].thumbLoading {
+			a.history[i].Thumb = nil
+			released = true
+		}
+	}
+	a.mu.Unlock()
+	if released {
+		reclaimMemoryAsync()
+	}
+}
+
+// LoadHistoryPNG returns the PNG bytes for history entry id, transparently reading
+// from disk for cold persisted entries without inflating hot session RAM.
+func (a *App) LoadHistoryPNG(id int) []byte {
+	a.mu.Lock()
+	idx := a.findHistoryIndexLocked(id)
+	if idx < 0 {
+		a.mu.Unlock()
+		return nil
+	}
+	h := a.history[idx]
+	if len(h.PNG) > 0 {
+		data := h.PNG
+		a.mu.Unlock()
+		return data
+	}
+	diskFile := h.diskFile
+	overrideDir := a.historyDataDir
+	settingsPath := a.settingsPath
+	a.mu.Unlock()
+
+	if diskFile == "" || diskFile != fmt.Sprintf("capture_%d.png", id) {
+		return nil
+	}
+	dir := resolveHistoryDataDir(overrideDir, settingsPath)
+	if dir == "" {
+		return nil
+	}
+	fullPath := filepath.Join(dir, diskFile)
+	info, err := os.Lstat(fullPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSingleHistoryFile {
+		return nil
+	}
+	raw, err := os.ReadFile(fullPath)
+	if err != nil || len(raw) < len(pngMagicPrefix) || !bytes.HasPrefix(raw, pngMagicPrefix) {
+		return nil
+	}
+	return raw
+}
+
+// DecodeHistoryImage decodes a history entry (hot or cold) into an *image.RGBA on demand.
+func (a *App) DecodeHistoryImage(id int) *image.RGBA {
+	pngBytes := a.LoadHistoryPNG(id)
+	if len(pngBytes) == 0 {
+		return nil
+	}
+	return decodeImageRGBA(pngBytes)
+}
+
+// UpdateHistoryOCR attaches indexed OCR text to an existing Koma Roll entry and
+// refines its automatic category via the active HistoryClassifier.
+func (a *App) UpdateHistoryOCR(id int, rawText string) {
+	cleaned := compactOCRText(rawText)
+	if cleaned == "" {
+		return
+	}
+	a.mu.Lock()
+	idx := a.findHistoryIndexLocked(id)
+	if idx < 0 {
+		a.mu.Unlock()
+		return
+	}
+	h := &a.history[idx]
+	if h.OCRText == cleaned {
+		a.mu.Unlock()
+		return
+	}
+	h.OCRText = cleaned
+	clf := a.classifier
+	if clf == nil {
+		clf = RuleClassifier{}
+	}
+	prevCat := h.Category
+	nextCat := clf.Classify(HistoryMeta{
+		SourceApp:   h.SourceApp,
+		SourceTitle: h.SourceTitle,
+		QRText:      h.QRText,
+		OCRText:     h.OCRText,
+		IsGame:      h.IsGame,
+		Starred:     h.Starred,
+	}, h.Width, h.Height)
+	// Preserve game classification captured from fullscreen geometry unless a QR code was detected.
+	if prevCat == CategoryGame && nextCat != CategoryQR {
+		nextCat = CategoryGame
+	}
+	h.Category = nextCat
+	persist := a.persistHistory
+	w := a.editorWin
+	hidden := a.editorHidden
+	a.mu.Unlock()
+
+	if persist {
+		a.scheduleHistoryDiskSync()
+	}
+	if w != nil && !hidden {
+		w.Update(func() {})
+	}
+}
+
+// enqueueHistoryOCR schedules a single background low-priority OCR pass for
+// Koma Roll full-text search & category refinement, bounding queue size so rapid
+// burst captures never accumulate unbounded work.
+func (a *App) enqueueHistoryOCR(id int) {
+	if id <= 0 {
+		return
+	}
+	a.historyOCRMu.Lock()
+	for _, existing := range a.historyOCRQueue {
+		if existing == id {
+			a.historyOCRMu.Unlock()
+			return
+		}
+	}
+	if len(a.historyOCRQueue) >= 16 {
+		a.historyOCRQueue = a.historyOCRQueue[1:]
+	}
+	a.historyOCRQueue = append(a.historyOCRQueue, id)
+	if !a.historyOCRRunning {
+		a.historyOCRRunning = true
+		a.historyOCRDone = make(chan struct{})
+		go a.runHistoryOCRWorker()
+	}
+	a.historyOCRMu.Unlock()
+}
+
+// WaitHistoryOCR blocks until queued background OCR indexing finishes (used in tests).
+func (a *App) WaitHistoryOCR() {
+	for {
+		a.historyOCRMu.Lock()
+		running := a.historyOCRRunning
+		done := a.historyOCRDone
+		a.historyOCRMu.Unlock()
+		if !running || done == nil {
+			return
+		}
+		<-done
+	}
+}
+
+func (a *App) runHistoryOCRWorker() {
+	for {
+		a.historyOCRMu.Lock()
+		if len(a.historyOCRQueue) == 0 {
+			a.historyOCRRunning = false
+			done := a.historyOCRDone
+			a.historyOCRDone = nil
+			a.historyOCRMu.Unlock()
+			if done != nil {
+				close(done)
+			}
+			return
+		}
+		id := a.historyOCRQueue[0]
+		a.historyOCRQueue = a.historyOCRQueue[1:]
+		a.historyOCRMu.Unlock()
+
+		a.mu.Lock()
+		quitting := a.quitting
+		hook := a.historyOCRHook
+		a.mu.Unlock()
+		if quitting {
+			continue
+		}
+
+		img := a.DecodeHistoryImage(id)
+		if img == nil {
+			continue
+		}
+		var text string
+		if hook != nil {
+			text = hook(img)
+		} else {
+			if res, err := winapi.RecognizeText(img); err == nil {
+				text = strings.TrimSpace(res.Text)
+			}
+		}
+		img = nil
+		if text != "" {
+			a.UpdateHistoryOCR(id, text)
+		}
+	}
 }
 
 // scheduleHistoryDiskSync coalesces and serializes all history disk sync/purge
@@ -141,6 +491,9 @@ func (a *App) executeHistoryDiskPass() {
 
 	a.mu.Lock()
 	enabled := a.persistHistory
+	if enabled {
+		a.trimHistoryLocked()
+	}
 	nextID := a.nextHistoryID
 	overrideDir := a.historyDataDir
 	settingsPath := a.settingsPath
@@ -149,13 +502,23 @@ func (a *App) executeHistoryDiskPass() {
 		snap = make([]historyPersistSnapshot, len(a.history))
 		for i, h := range a.history {
 			snap[i] = historyPersistSnapshot{
-				id:         h.ID,
-				title:      h.Title,
-				capturedAt: h.CapturedAt,
-				width:      h.Width,
-				height:     h.Height,
-				png:        h.PNG,
-				persisted:  h.persisted,
+				id:          h.ID,
+				title:       h.Title,
+				capturedAt:  h.CapturedAt,
+				width:       h.Width,
+				height:      h.Height,
+				sizeBytes:   h.sizeBytes,
+				sourceApp:   h.SourceApp,
+				sourceTitle: h.SourceTitle,
+				qrText:      h.QRText,
+				ocrText:     h.OCRText,
+				savedPath:   h.SavedPath,
+				isGame:      h.IsGame,
+				category:    h.Category,
+				starred:     h.Starred,
+				diskFile:    h.diskFile,
+				png:         h.PNG,
+				persisted:   h.persisted,
 			}
 		}
 	}
@@ -172,9 +535,10 @@ func (a *App) executeHistoryDiskPass() {
 	a.syncPersistedHistoryLocked(dir, nextID, snap)
 }
 
-// LoadPersistedHistory restores compressed PNG history entries from disk when
-// PersistHistory is enabled. Thumbnails are left nil until visibly rendered so
-// cold tray startup never decodes images or allocates GPU bitmaps.
+// LoadPersistedHistory restores Koma Roll entries from disk when PersistHistory
+// is enabled. Only hot entries (within maxHistoryEntries / maxHistoryBytes) load
+// PNG bytes eagerly; older entries stay cold on disk (PNG == nil) and thumbnails
+// are deferred until visibly rendered so cold tray startup stays feather-light.
 func (a *App) LoadPersistedHistory() error {
 	if !a.PersistHistory() {
 		return nil
@@ -208,12 +572,22 @@ func (a *App) LoadPersistedHistory() error {
 		return err
 	}
 
-	entries := make([]HistoryEntry, 0, min(len(idx.Items), maxHistoryEntries))
-	seenIDs := make(map[int]struct{}, min(len(idx.Items), maxHistoryEntries))
-	totalBytes := 0
+	a.mu.Lock()
+	clf := a.classifier
+	if clf == nil {
+		clf = RuleClassifier{}
+	}
+	a.mu.Unlock()
+
+	entries := make([]HistoryEntry, 0, min(len(idx.Items), maxPersistedHistoryEntries))
+	seenIDs := make(map[int]struct{}, min(len(idx.Items), maxPersistedHistoryEntries))
+	totalDiskBytes := 0
+	hotCount := 0
+	hotBytes := 0
 	maxID := idx.NextID
+
 	for _, it := range idx.Items {
-		if len(entries) >= maxHistoryEntries {
+		if len(entries) >= maxPersistedHistoryEntries {
 			break
 		}
 		if it.ID <= 0 {
@@ -232,29 +606,67 @@ func (a *App) LoadPersistedHistory() error {
 		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSingleHistoryFile {
 			continue
 		}
-		if len(entries) > 0 && totalBytes+int(info.Size()) > maxHistoryBytes {
-			break
-		}
-		pngBytes, err := os.ReadFile(fullPath)
-		if err != nil || len(pngBytes) < len(pngMagicPrefix) || !bytes.HasPrefix(pngBytes, pngMagicPrefix) {
+		fileSize := int(info.Size())
+		if len(entries) > 0 && totalDiskBytes+fileSize > maxPersistedHistoryBytes {
 			continue
 		}
-		if len(entries) > 0 && totalBytes+len(pngBytes) > maxHistoryBytes {
-			break
+
+		// Validate PNG magic prefix; load full bytes into hot RAM only within hot budget.
+		var pngBytes []byte
+		loadHot := hotCount < maxHistoryEntries && (hotCount == 0 || hotBytes+fileSize <= maxHistoryBytes)
+		if loadHot {
+			data, err := os.ReadFile(fullPath)
+			if err != nil || len(data) < len(pngMagicPrefix) || !bytes.HasPrefix(data, pngMagicPrefix) {
+				continue
+			}
+			pngBytes = data
+			fileSize = len(data)
+			hotCount++
+			hotBytes += fileSize
+		} else {
+			if !hasValidPNGMagic(fullPath) {
+				continue
+			}
 		}
+
 		seenIDs[it.ID] = struct{}{}
-		totalBytes += len(pngBytes)
+		totalDiskBytes += fileSize
 		if it.ID > maxID {
 			maxID = it.ID
 		}
+
+		meta := HistoryMeta{
+			SourceApp:   friendlyAppName(it.SourceApp),
+			SourceTitle: strings.TrimSpace(it.SourceTitle),
+			QRText:      strings.TrimSpace(it.QRText),
+			OCRText:     compactOCRText(it.OCRText),
+			SavedPath:   strings.TrimSpace(it.SavedPath),
+			IsGame:      it.IsGame,
+			Starred:     it.Starred,
+		}
+		cat := normalizeHistoryCategory(it.Category)
+		if it.Category == "" {
+			cat = clf.Classify(meta, it.Width, it.Height)
+		}
+
 		entries = append(entries, HistoryEntry{
-			ID:         it.ID,
-			Title:      it.Title,
-			CapturedAt: it.CapturedAt,
-			PNG:        pngBytes,
-			Width:      it.Width,
-			Height:     it.Height,
-			persisted:  true,
+			ID:          it.ID,
+			Title:       it.Title,
+			CapturedAt:  it.CapturedAt,
+			PNG:         pngBytes,
+			Width:       it.Width,
+			Height:      it.Height,
+			SourceApp:   meta.SourceApp,
+			SourceTitle: meta.SourceTitle,
+			QRText:      meta.QRText,
+			OCRText:     meta.OCRText,
+			SavedPath:   meta.SavedPath,
+			IsGame:      meta.IsGame,
+			Category:    cat,
+			Starred:     meta.Starred,
+			diskFile:    expectedFile,
+			sizeBytes:   fileSize,
+			persisted:   true,
 		})
 	}
 
@@ -266,6 +678,17 @@ func (a *App) LoadPersistedHistory() error {
 	a.trimHistoryLocked()
 	a.mu.Unlock()
 	return nil
+}
+
+func hasValidPNGMagic(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var hdr [4]byte
+	n, err := f.Read(hdr[:])
+	return err == nil && n == len(pngMagicPrefix) && bytes.Equal(hdr[:], pngMagicPrefix)
 }
 
 func (a *App) findHistoryIndexLocked(id int) int {
@@ -297,22 +720,29 @@ func (a *App) storeHistoryThumbLocked(id int, bmp *ui.Bitmap, clearLoading bool)
 }
 
 // RequestHistoryThumb schedules non-blocking, concurrency-bounded background
-// decoding of a lazily restored history thumbnail and notifies Studio when ready.
-// Undecodable entries are marked failed once so View() never loops on corrupt PNGs.
+// decoding of a lazily restored (hot or cold on-disk) history thumbnail and
+// notifies Studio when ready. Undecodable entries are marked failed once so
+// View() never loops on corrupt PNGs.
 func (a *App) RequestHistoryThumb(id int) {
 	a.mu.Lock()
 	var pngBytes []byte
+	var canLoadCold bool
 	if idx := a.findHistoryIndexLocked(id); idx >= 0 {
 		h := &a.history[idx]
-		if h.Thumb == nil && !h.thumbFailed && !h.thumbLoading && len(h.PNG) > 0 {
-			h.thumbLoading = true
-			pngBytes = h.PNG
+		if h.Thumb == nil && !h.thumbFailed && !h.thumbLoading {
+			if len(h.PNG) > 0 {
+				h.thumbLoading = true
+				pngBytes = h.PNG
+			} else if h.diskFile != "" {
+				h.thumbLoading = true
+				canLoadCold = true
+			}
 		}
 	}
 	sem := a.thumbSem
 	a.mu.Unlock()
 
-	if len(pngBytes) == 0 {
+	if len(pngBytes) == 0 && !canLoadCold {
 		return
 	}
 
@@ -320,6 +750,9 @@ func (a *App) RequestHistoryThumb(id int) {
 		if sem != nil {
 			sem <- struct{}{}
 			defer func() { <-sem }()
+		}
+		if len(pngBytes) == 0 && canLoadCold {
+			pngBytes = a.LoadHistoryPNG(id)
 		}
 		bmp := buildHistoryThumbBitmap(pngBytes)
 
@@ -348,13 +781,23 @@ func buildHistoryThumbBitmap(pngBytes []byte) *ui.Bitmap {
 }
 
 type historyPersistSnapshot struct {
-	id         int
-	title      string
-	capturedAt time.Time
-	width      int
-	height     int
-	png        []byte
-	persisted  bool
+	id          int
+	title       string
+	capturedAt  time.Time
+	width       int
+	height      int
+	sizeBytes   int
+	sourceApp   string
+	sourceTitle string
+	qrText      string
+	ocrText     string
+	savedPath   string
+	isGame      bool
+	category    HistoryCategory
+	starred     bool
+	diskFile    string
+	png         []byte
+	persisted   bool
 }
 
 func (a *App) syncPersistedHistoryLocked(dir string, nextID int, snap []historyPersistSnapshot) {
@@ -370,38 +813,64 @@ func (a *App) syncPersistedHistoryLocked(dir string, nextID int, snap []historyP
 		Items:   make([]persistedHistoryItem, 0, len(snap)),
 	}
 
-	persistedIDs := make([]int, 0, len(snap))
+	persistedFiles := make(map[int]string, len(snap))
 	totalBytes := 0
 	for _, s := range snap {
-		if len(idx.Items) >= maxHistoryEntries || len(s.png) == 0 {
+		if len(idx.Items) >= maxPersistedHistoryEntries {
 			continue
-		}
-		if len(idx.Items) > 0 && totalBytes+len(s.png) > maxHistoryBytes {
-			break
 		}
 		fileName := fmt.Sprintf("capture_%d.png", s.id)
 		fullPath := filepath.Join(dir, fileName)
-		needWrite := !s.persisted
-		if !needWrite {
-			if info, err := os.Lstat(fullPath); err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(s.png)) {
-				needWrite = true
-			}
-		}
-		if needWrite {
-			if err := writeFileAtomic(fullPath, s.png); err != nil {
+
+		var sizeBytes int
+		if len(s.png) > 0 {
+			sizeBytes = len(s.png)
+			if len(idx.Items) > 0 && totalBytes+sizeBytes > maxPersistedHistoryBytes {
 				continue
 			}
-			persistedIDs = append(persistedIDs, s.id)
+			needWrite := !s.persisted || s.diskFile != fileName
+			if !needWrite {
+				if info, err := os.Lstat(fullPath); err != nil || !info.Mode().IsRegular() || info.Size() != int64(sizeBytes) {
+					needWrite = true
+				}
+			}
+			if needWrite {
+				if err := writeFileAtomic(fullPath, s.png); err != nil {
+					continue
+				}
+			}
+			persistedFiles[s.id] = fileName
+		} else {
+			// Cold entry whose PNG already lives on disk.
+			info, err := os.Lstat(fullPath)
+			if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSingleHistoryFile {
+				continue
+			}
+			sizeBytes = int(info.Size())
+			if len(idx.Items) > 0 && totalBytes+sizeBytes > maxPersistedHistoryBytes {
+				continue
+			}
+			persistedFiles[s.id] = fileName
 		}
-		totalBytes += len(s.png)
+
+		totalBytes += sizeBytes
 		keepFiles[fileName] = struct{}{}
 		idx.Items = append(idx.Items, persistedHistoryItem{
-			ID:         s.id,
-			File:       fileName,
-			Title:      s.title,
-			CapturedAt: s.capturedAt,
-			Width:      s.width,
-			Height:     s.height,
+			ID:          s.id,
+			File:        fileName,
+			Title:       s.title,
+			CapturedAt:  s.capturedAt,
+			Width:       s.width,
+			Height:      s.height,
+			SizeBytes:   sizeBytes,
+			SourceApp:   s.sourceApp,
+			SourceTitle: s.sourceTitle,
+			QRText:      s.qrText,
+			OCRText:     s.ocrText,
+			SavedPath:   s.savedPath,
+			IsGame:      s.isGame,
+			Category:    string(s.category),
+			Starred:     s.starred,
 		})
 	}
 
@@ -409,16 +878,16 @@ func (a *App) syncPersistedHistoryLocked(dir string, nextID int, snap []historyP
 		_ = writeFileAtomic(filepath.Join(dir, "index.json"), data)
 	}
 
-	if len(persistedIDs) > 0 {
-		idSet := make(map[int]struct{}, len(persistedIDs))
-		for _, id := range persistedIDs {
-			idSet[id] = struct{}{}
-		}
+	if len(persistedFiles) > 0 {
 		a.mu.Lock()
 		for i := range a.history {
-			if _, ok := idSet[a.history[i].ID]; ok {
+			if fn, ok := persistedFiles[a.history[i].ID]; ok {
 				a.history[i].persisted = true
+				a.history[i].diskFile = fn
 			}
+		}
+		if a.persistHistory {
+			a.trimHotHistoryMemoryLocked()
 		}
 		a.mu.Unlock()
 	}
@@ -452,6 +921,7 @@ func (a *App) purgePersistedHistoryLocked(dir string, isOverride bool) {
 	a.mu.Lock()
 	for i := range a.history {
 		a.history[i].persisted = false
+		a.history[i].diskFile = ""
 	}
 	a.mu.Unlock()
 }

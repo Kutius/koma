@@ -316,10 +316,10 @@ func captureMonitorOrPrimary(mons []Monitor, target *Monitor) (*image.RGBA, Moni
 
 func CaptureActiveMonitor() (*image.RGBA, Monitor, error) {
 	mons := ListMonitors()
-	if px, py, ok := GetCursorPosPx(); ok {
-		if m, found := MonitorAtPoint(mons, image.Pt(px, py)); found {
-			return captureMonitorOrPrimary(mons, &m)
-		}
+	fg := ForegroundWindowInfo()
+	px, py, hasCursor := GetCursorPosPx()
+	if m, found := PickActiveMonitor(mons, fg, image.Pt(px, py), hasCursor); found {
+		return captureMonitorOrPrimary(mons, &m)
 	}
 	return captureMonitorOrPrimary(mons, nil)
 }

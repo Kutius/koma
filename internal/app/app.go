@@ -26,12 +26,16 @@ import (
 )
 
 const (
-	maxHistoryEntries = 12
-	maxHistoryBytes   = 24 << 20 // 24 MiB cap across retained compressed history PNGs
+	maxHistoryEntries          = 12
+	maxHistoryBytes            = 24 << 20  // 24 MiB hot-RAM cap across retained compressed PNGs
+	maxPersistedHistoryEntries = 120       // Koma Roll on-disk archive ceiling (hot RAM stays <= 12 / 24 MiB)
+	maxPersistedHistoryBytes   = 128 << 20 // 128 MiB on-disk archive ceiling
 )
 
-// HistoryEntry keeps a compressed PNG screenshot and a small thumbnail in session memory
-// so repeated captures keep RAM footprint tiny (~200-500 KB per capture instead of 15-35 MB).
+// HistoryEntry keeps screenshot metadata and (for hot entries) a compressed PNG
+// and small thumbnail in session memory. When Koma Roll persistence is enabled,
+// older entries beyond the hot RAM cap stay indexed with PNG == nil and load on
+// demand from diskFile so resident memory stays tiny even across 100+ captures.
 type HistoryEntry struct {
 	ID           int
 	Title        string
@@ -40,6 +44,16 @@ type HistoryEntry struct {
 	Thumb        *ui.Bitmap
 	Width        int
 	Height       int
+	SourceApp    string
+	SourceTitle  string
+	QRText       string
+	OCRText      string
+	SavedPath    string
+	IsGame       bool
+	Category     HistoryCategory
+	Starred      bool
+	diskFile     string
+	sizeBytes    int
 	persisted    bool
 	thumbLoading bool
 	thumbFailed  bool
@@ -71,12 +85,22 @@ type App struct {
 
 	history          []HistoryEntry
 	nextHistoryID    int
+	classifier       HistoryClassifier
 	historyIOMu      sync.Mutex
 	historyIOStateMu sync.Mutex
 	historyIOPending bool
 	historyIORunning bool
 	historyIODone    chan struct{}
 	thumbSem         chan struct{}
+	fullscreenSem    chan struct{}
+
+	// Silent background OCR indexer for Koma Roll full-text search & category refinement
+	historyOCRMu      sync.Mutex
+	historyOCRQueue   []int
+	historyOCRRunning bool
+	historyOCRDone    chan struct{}
+	historyAutoOCR    bool
+	historyOCRHook    func(*image.RGBA) string
 
 	// Preferences & settings
 	settingsPath       string
@@ -98,6 +122,7 @@ type App struct {
 	saveDir            string
 	saveFormat         string
 	quickSave          bool
+	fullscreenMode     FullscreenCaptureMode
 	persistHistory     bool
 	historyDataDir     string
 	windowCaptureStyle WindowCaptureStyle
@@ -159,6 +184,7 @@ func New() *App {
 		showMenuBarIcon:    true,
 		showDockIcon:       true,
 		saveFormat:         SaveFormatPNG,
+		fullscreenMode:     FullscreenSaveAndCopy,
 		windowCaptureStyle: WindowCaptureRounded,
 		pinLockAspectRatio: true,
 		ocrEngine:          ocr.EngineSystem,
@@ -166,6 +192,8 @@ func New() *App {
 		localShortcuts:     localShortcuts,
 		localBindings:      localBindings,
 		thumbSem:           make(chan struct{}, 2),
+		fullscreenSem:      make(chan struct{}, 3),
+		classifier:         RuleClassifier{},
 	}
 	a.ppocr = ocr.NewPPOCREngine("")
 	a.toastHUD = newGlobalToastHUD(a)
@@ -261,6 +289,9 @@ func (a *App) Run() error {
 	mygo.App.OnWindowAllClosed(func() {})
 
 	mygo.App.WhenReady(func() {
+		a.mu.Lock()
+		a.historyAutoOCR = true
+		a.mu.Unlock()
 		_ = a.LoadPersistedHistory()
 		a.SyncOpenAtLogin()
 		a.SyncUpdaterState()
@@ -298,6 +329,9 @@ func (a *App) Run() error {
 	mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
 		a.LogEvent("quit", "graceful shutdown")
 		mygo.GlobalShortcut.UnregisterAll()
+		a.historyOCRMu.Lock()
+		a.historyOCRQueue = nil
+		a.historyOCRMu.Unlock()
 		a.WaitHistoryIO()
 		if a.tray != nil {
 			a.tray.Destroy()
@@ -345,7 +379,7 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 	items = append(items,
 		trayItem("长截图", a.Hotkey(HotkeyLong), func() { a.StartLongCapture(true) }),
 		trayItem("文字识别", a.Hotkey(HotkeyOCR), func() { a.StartOCRCapture(true) }),
-		trayItem("全屏截图", a.Hotkey(HotkeyFull), func() { a.CaptureFullscreen(true) }),
+		trayItem("全屏截图", a.Hotkey(HotkeyFull), a.CaptureFullscreenFromTray),
 		trayItem("延时截图 (3 秒)", a.Hotkey(HotkeyDelay), func() { a.StartDelayedCapture(3) }),
 		mygo.Separator(),
 		trayItem("从剪贴板贴图", a.Hotkey(HotkeyPin), a.PinFromClipboard),
@@ -805,33 +839,106 @@ func (a *App) clearScrollSession(s *scrollSession) {
 	a.mu.Unlock()
 }
 
-// CaptureFullscreen grabs the monitor currently under the cursor immediately
-// (preserving HDR tone mapping when enabled on that monitor) and opens it in Studio.
-func (a *App) CaptureFullscreen(hideEditorFirst bool) {
+// CaptureFullscreen grabs the active/foreground-game monitor immediately (preserving
+// HDR tone mapping). When triggered via global hotkey (fromStudioUI=false), it acts
+// as a zero-focus-theft instant shutter (Steam F12 style: auto-save + copy + Roll
+// by default, never stealing focus from fullscreen games). When triggered from an
+// open Studio window (fromStudioUI=true), it hides Studio for a clean shot and
+// restores the captured image onto the Studio stage.
+func (a *App) CaptureFullscreen(fromStudioUI bool) {
+	a.captureFullscreenWithOpts(fromStudioUI, fromStudioUI)
+}
+
+// CaptureFullscreenFromTray captures the active monitor from the system tray / menu bar,
+// hiding Studio first if visible without popping Studio back up over running apps unless
+// FullscreenCaptureMode is explicitly set to FullscreenOpenStudio.
+func (a *App) CaptureFullscreenFromTray() {
+	a.captureFullscreenWithOpts(true, false)
+}
+
+func (a *App) captureFullscreenWithOpts(hideEditorFirst, restoreIfStudioWasOpen bool) {
 	a.mu.Lock()
 	wasVisible := a.editorWin != nil && !a.editorHidden
-	if hideEditorFirst && a.editorWin != nil {
+	if hideEditorFirst && wasVisible && a.editorWin != nil {
 		a.editorWin.Hide()
 		a.editorHidden = true
 	}
+	sem := a.fullscreenSem
 	a.mu.Unlock()
 
+	restoreStudio := restoreIfStudioWasOpen && wasVisible
+
 	go func() {
-		// On macOS with ScreenCaptureKit, SCContentFilter excludes Koma's own windows
-		// cleanly without waiting for compositor fade-out animations.
 		if hideEditorFirst && wasVisible && !(isMacOS && winapi.HasScreenCaptureKit()) {
 			sleepMs(190)
 		}
+		fgWin := winapi.ForegroundWindowInfo()
 		img, mon, err := winapi.CaptureActiveMonitor()
 		if err != nil || img == nil {
 			if errors.Is(err, winapi.ErrScreenCapturePermissionDenied) {
 				a.handleScreenCapturePermissionDenied()
 			}
-			a.ShowEditor()
+			if restoreStudio {
+				a.ShowEditor()
+			}
 			return
 		}
-		a.OpenImageInEditorWithAnnotationsScale(img, nil, "全屏截图", float32(mon.Scale))
+		if sem != nil {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+		}
+		a.processFullscreenCapture(img, mon, fgWin, restoreStudio)
 	}()
+}
+
+func (a *App) processFullscreenCapture(img *image.RGBA, mon winapi.Monitor, fgWin winapi.WindowInfo, restoreStudio bool) {
+	if img == nil {
+		return
+	}
+	scale := mon.Scale
+	if scale <= 0 {
+		scale = 1
+	}
+	meta := HistoryMeta{
+		SourceApp:    fgWin.AppName,
+		SourceTitle:  fgWin.Title,
+		IsGame:       fgWin.IsGame,
+		IsFullscreen: winapi.IsMonitorFullscreenWindow(fgWin.Bounds, mon),
+	}
+	mode := a.FullscreenCaptureMode()
+	if mode == FullscreenOpenStudio {
+		a.openImageInEditorWithMeta(img, nil, "全屏截图", float32(scale), canvas.ToolSelect, meta)
+		return
+	}
+
+	pngBytes, pngErr := canvas.EncodePNGWithScale(img, scale)
+	if pngErr == nil && len(pngBytes) > 0 {
+		_ = a.writeClipboardImage(pngBytes)
+	}
+
+	var savedPath string
+	var saveErr error
+	if mode == FullscreenSaveAndCopy {
+		savedPath, saveErr = a.QuickSaveImageWithScale(img, pngBytes, scale)
+		if saveErr == nil {
+			meta.SavedPath = savedPath
+		}
+	}
+
+	if restoreStudio {
+		a.openImageInEditorWithPNGAndMeta(img, pngBytes, nil, "全屏截图", float32(scale), canvas.ToolSelect, meta)
+	} else {
+		a.AddHistoryEntryWithMeta(img, pngBytes, "全屏截图", meta)
+	}
+
+	switch {
+	case mode == FullscreenSaveAndCopy && saveErr == nil && savedPath != "":
+		a.NotifyToast("已保存全屏截图 " + filepath.Base(savedPath))
+	case mode == FullscreenSaveAndCopy && saveErr != nil:
+		a.NotifyToast(fmt.Sprintf("自动保存失败，已复制全屏截图 (%d × %d)", img.Bounds().Dx(), img.Bounds().Dy()))
+	default:
+		a.NotifyToast(fmt.Sprintf("已复制全屏截图 (%d × %d)", img.Bounds().Dx(), img.Bounds().Dy()))
+	}
 }
 
 // CancelDelayedCapture aborts an in-flight delayed capture countdown cleanly.
@@ -925,6 +1032,10 @@ func (a *App) OpenImageInEditorWithAnnotationsScale(img *image.RGBA, anns []canv
 }
 
 func (a *App) openImageInEditorWithAnnotationsScaleAndTool(img *image.RGBA, anns []canvas.Annotation, title string, displayScale float32, initialTool canvas.Tool) {
+	a.openImageInEditorWithMeta(img, anns, title, displayScale, initialTool, HistoryMeta{})
+}
+
+func (a *App) openImageInEditorWithMeta(img *image.RGBA, anns []canvas.Annotation, title string, displayScale float32, initialTool canvas.Tool, meta HistoryMeta) {
 	if img == nil {
 		return
 	}
@@ -932,7 +1043,20 @@ func (a *App) openImageInEditorWithAnnotationsScaleAndTool(img *image.RGBA, anns
 		displayScale = 1
 	}
 	pngBytes, _ := canvas.EncodePNGWithScale(img, float64(displayScale))
-	histID := a.AddHistoryEntryWithPNG(img, pngBytes, title)
+	a.openImageInEditorWithPNGAndMeta(img, pngBytes, anns, title, displayScale, initialTool, meta)
+}
+
+func (a *App) openImageInEditorWithPNGAndMeta(img *image.RGBA, pngBytes []byte, anns []canvas.Annotation, title string, displayScale float32, initialTool canvas.Tool, meta HistoryMeta) {
+	if img == nil {
+		return
+	}
+	if displayScale <= 0 {
+		displayScale = 1
+	}
+	if len(pngBytes) == 0 {
+		pngBytes, _ = canvas.EncodePNGWithScale(img, float64(displayScale))
+	}
+	histID := a.AddHistoryEntryWithMeta(img, pngBytes, title, meta)
 	w := a.ensureEditorWindow()
 	a.mu.Lock()
 	a.editorHidden = false
@@ -970,12 +1094,19 @@ func (a *App) AddHistoryEntry(img *image.RGBA, title string) {
 	if err != nil {
 		return
 	}
-	a.AddHistoryEntryWithPNG(img, pngBytes, title)
+	a.AddHistoryEntryWithMeta(img, pngBytes, title, HistoryMeta{})
 }
 
 // AddHistoryEntryWithPNG appends a screenshot using already-encoded PNG bytes so callers
 // that just encoded for clipboard or pin avoid a second full PNG compression pass.
 func (a *App) AddHistoryEntryWithPNG(img *image.RGBA, pngBytes []byte, title string) int {
+	return a.AddHistoryEntryWithMeta(img, pngBytes, title, HistoryMeta{})
+}
+
+// AddHistoryEntryWithMeta appends a screenshot to Koma Roll along with zero-cost
+// capture context (source app/window, QR payload, initial offline category) and
+// optionally schedules silent background OCR indexing for full-text search.
+func (a *App) AddHistoryEntryWithMeta(img *image.RGBA, pngBytes []byte, title string, meta HistoryMeta) int {
 	if img == nil {
 		return 0
 	}
@@ -986,30 +1117,62 @@ func (a *App) AddHistoryEntryWithPNG(img *image.RGBA, pngBytes []byte, title str
 			return 0
 		}
 	}
+	wPx, hPx := img.Bounds().Dx(), img.Bounds().Dy()
 	thumbRGBA := canvas.MakeThumbnail(img, 240, 150)
 	var thumbBmp *ui.Bitmap
 	if thumbRGBA != nil {
 		thumbBmp = ui.NewBitmap(thumbRGBA)
 	}
+
+	meta.SourceApp = friendlyAppName(meta.SourceApp)
+	meta.SourceTitle = strings.TrimSpace(meta.SourceTitle)
+	meta.QRText = strings.TrimSpace(meta.QRText)
+	meta.OCRText = compactOCRText(meta.OCRText)
+	meta.SavedPath = strings.TrimSpace(meta.SavedPath)
+
 	a.mu.Lock()
+	clf := a.classifier
+	if clf == nil {
+		clf = RuleClassifier{}
+	}
+	cat := meta.Category
+	if cat == "" || cat == CategoryAll || cat == CategoryStarred {
+		cat = clf.Classify(meta, wPx, hPx)
+	} else {
+		cat = normalizeHistoryCategory(string(cat))
+	}
+
 	a.nextHistoryID++
 	entry := HistoryEntry{
-		ID:         a.nextHistoryID,
-		Title:      title,
-		CapturedAt: time.Now(),
-		PNG:        pngBytes,
-		Thumb:      thumbBmp,
-		Width:      img.Bounds().Dx(),
-		Height:     img.Bounds().Dy(),
+		ID:          a.nextHistoryID,
+		Title:       title,
+		CapturedAt:  time.Now(),
+		PNG:         pngBytes,
+		Thumb:       thumbBmp,
+		Width:       wPx,
+		Height:      hPx,
+		SourceApp:   meta.SourceApp,
+		SourceTitle: meta.SourceTitle,
+		QRText:      meta.QRText,
+		OCRText:     meta.OCRText,
+		SavedPath:   meta.SavedPath,
+		IsGame:      meta.IsGame,
+		Category:    cat,
+		Starred:     meta.Starred,
+		sizeBytes:   len(pngBytes),
 	}
 	a.history = append([]HistoryEntry{entry}, a.history...)
 	a.trimHistoryLocked()
 	persist := a.persistHistory
+	autoOCR := a.historyAutoOCR && meta.OCRText == ""
 	w := a.editorWin
 	hidden := a.editorHidden
 	a.mu.Unlock()
 	if persist {
 		a.scheduleHistoryDiskSync()
+	}
+	if autoOCR {
+		a.enqueueHistoryOCR(entry.ID)
 	}
 	if w != nil && !hidden {
 		w.Update(func() {})
@@ -1018,25 +1181,103 @@ func (a *App) AddHistoryEntryWithPNG(img *image.RGBA, pngBytes []byte, title str
 }
 
 func (a *App) trimHistoryLocked() {
-	if len(a.history) > maxHistoryEntries {
-		for i := maxHistoryEntries; i < len(a.history); i++ {
-			a.history[i].PNG = nil
-			a.history[i].Thumb = nil
+	if !a.persistHistory {
+		// Strict privacy / in-memory mode: hard cap at 12 entries and 24 MiB RAM.
+		// Evict oldest unstarred frames first so starred keepsakes survive longer.
+		for len(a.history) > maxHistoryEntries {
+			evictIdx := oldestEvictableHistoryIndex(a.history)
+			a.history[evictIdx].PNG = nil
+			a.history[evictIdx].Thumb = nil
+			a.history = append(a.history[:evictIdx], a.history[evictIdx+1:]...)
 		}
-		a.history = a.history[:maxHistoryEntries]
+		totalBytes := 0
+		for _, h := range a.history {
+			totalBytes += len(h.PNG)
+		}
+		for len(a.history) > 1 && totalBytes > maxHistoryBytes {
+			evictIdx := oldestEvictableHistoryIndex(a.history)
+			totalBytes -= len(a.history[evictIdx].PNG)
+			a.history[evictIdx].PNG = nil
+			a.history[evictIdx].Thumb = nil
+			a.history = append(a.history[:evictIdx], a.history[evictIdx+1:]...)
+		}
+		return
 	}
-	totalBytes := 0
-	for _, h := range a.history {
-		totalBytes += len(h.PNG)
+
+	// Tiered Koma Roll persistence mode:
+	// 1) Enforce on-disk archive ceiling (120 entries / 128 MiB), protecting starred frames first.
+	for len(a.history) > maxPersistedHistoryEntries {
+		evictIdx := oldestEvictableHistoryIndex(a.history)
+		a.history[evictIdx].PNG = nil
+		a.history[evictIdx].Thumb = nil
+		a.history = append(a.history[:evictIdx], a.history[evictIdx+1:]...)
 	}
-	// Enforce byte budget while always keeping at least the newest capture.
-	for len(a.history) > 1 && totalBytes > maxHistoryBytes {
-		last := len(a.history) - 1
-		totalBytes -= len(a.history[last].PNG)
-		a.history[last].PNG = nil
-		a.history[last].Thumb = nil
-		a.history = a.history[:last]
+	totalDisk := 0
+	for i := range a.history {
+		if a.history[i].sizeBytes <= 0 {
+			a.history[i].sizeBytes = len(a.history[i].PNG)
+		}
+		totalDisk += a.history[i].sizeBytes
 	}
+	for len(a.history) > 1 && totalDisk > maxPersistedHistoryBytes {
+		evictIdx := oldestEvictableHistoryIndex(a.history)
+		totalDisk -= a.history[evictIdx].sizeBytes
+		a.history[evictIdx].PNG = nil
+		a.history[evictIdx].Thumb = nil
+		a.history = append(a.history[:evictIdx], a.history[evictIdx+1:]...)
+	}
+
+	// 2) Enforce hot-RAM PNG cap (<= 12 hot PNGs and <= 24 MiB RAM).
+	// Already-persisted entries beyond the hot cap drop their in-memory PNG bytes
+	// cleanly and keep their diskFile for on-demand reads.
+	a.trimHotHistoryMemoryLocked()
+}
+
+func (a *App) trimHotHistoryMemoryLocked() {
+	hotCount := 0
+	hotBytes := 0
+	for i := range a.history {
+		n := len(a.history[i].PNG)
+		if n == 0 {
+			continue
+		}
+		hotCount++
+		hotBytes += n
+		if (hotCount > maxHistoryEntries || (hotCount > 1 && hotBytes > maxHistoryBytes)) && a.history[i].persisted && a.history[i].diskFile != "" {
+			hotBytes -= n
+			hotCount--
+			a.history[i].PNG = nil
+		}
+	}
+	// If unpersisted bursts still exceed 24 MiB before disk sync finishes, drop oldest
+	// unpersisted PNGs beyond the first entry only when we cannot cool them yet.
+	for hotCount > 1 && hotBytes > maxHistoryBytes {
+		cooled := false
+		for i := len(a.history) - 1; i >= 1; i-- {
+			if len(a.history[i].PNG) > 0 && a.history[i].persisted && a.history[i].diskFile != "" {
+				hotBytes -= len(a.history[i].PNG)
+				hotCount--
+				a.history[i].PNG = nil
+				cooled = true
+				break
+			}
+		}
+		if !cooled {
+			break
+		}
+	}
+}
+
+// oldestEvictableHistoryIndex returns the index of the oldest unstarred frame
+// (never evicting index 0 when len > 1), falling back to the oldest frame if all
+// non-newest frames are starred.
+func oldestEvictableHistoryIndex(list []HistoryEntry) int {
+	for i := len(list) - 1; i >= 1; i-- {
+		if !list[i].Starred {
+			return i
+		}
+	}
+	return len(list) - 1
 }
 
 // DeleteHistoryEntry removes a history item by ID, dismisses it if currently open in Studio,
@@ -1177,6 +1418,11 @@ func (a *App) SaveImagePreferred(img *image.RGBA, pngBytes []byte, parent *mygo.
 // SaveImagePreferredWithScale saves img like SaveImagePreferred, lazily embedding Retina/HiDPI
 // PNG pHYs metadata from scale only when encoding PNG output (so the Save dialog opens immediately).
 func (a *App) SaveImagePreferredWithScale(img *image.RGBA, pngBytes []byte, scale float64, parent *mygo.Window) {
+	a.SaveImagePreferredForHistory(img, pngBytes, scale, parent, 0)
+}
+
+// SaveImagePreferredForHistory saves img and attaches the written file path to histID in Koma Roll.
+func (a *App) SaveImagePreferredForHistory(img *image.RGBA, pngBytes []byte, scale float64, parent *mygo.Window, histID int) {
 	if img == nil {
 		return
 	}
@@ -1186,22 +1432,54 @@ func (a *App) SaveImagePreferredWithScale(img *image.RGBA, pngBytes []byte, scal
 			a.NotifyToast("快速保存失败")
 			return
 		}
+		if histID > 0 {
+			a.SetHistorySavedPath(histID, path)
+		}
 		a.NotifyToast("已快速保存 " + filepath.Base(path))
 		return
 	}
-	a.SaveImageWithDialogPNGScale(img, pngBytes, scale, parent)
+	savedPath := a.saveImageWithDialogPNGScalePath(img, pngBytes, scale, parent)
+	if histID > 0 && savedPath != "" {
+		a.SetHistorySavedPath(histID, savedPath)
+	}
 }
 
-func uniqueSavePath(dir, suffix, ext string) string {
-	stamp := time.Now().Format("20060102_150405")
-	path := filepath.Join(dir, fmt.Sprintf("Koma_%s%s%s", stamp, suffix, ext))
-	for i := 1; i < 100; i++ {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			break
-		}
-		path = filepath.Join(dir, fmt.Sprintf("Koma_%s%s_%d%s", stamp, suffix, i, ext))
+// writeUniqueSaveFile atomically creates a unique timestamped file in dir using
+// O_CREATE|O_EXCL so rapid burst captures (e.g. mashing F12 in a game multiple
+// times within the same second) never race or overwrite each other on disk.
+func writeUniqueSaveFile(dir, suffix, ext string, data []byte) (string, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
 	}
-	return path
+	stamp := time.Now().Format("20060102_150405")
+	for i := 0; i < 1000; i++ {
+		var name string
+		if i == 0 {
+			name = fmt.Sprintf("Koma_%s%s%s", stamp, suffix, ext)
+		} else {
+			name = fmt.Sprintf("Koma_%s%s_%d%s", stamp, suffix, i, ext)
+		}
+		candidate := filepath.Join(dir, name)
+		f, err := os.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			return "", err
+		}
+		_, werr := f.Write(data)
+		cerr := f.Close()
+		if werr != nil {
+			_ = os.Remove(candidate)
+			return "", werr
+		}
+		if cerr != nil {
+			_ = os.Remove(candidate)
+			return "", cerr
+		}
+		return candidate, nil
+	}
+	return "", fmt.Errorf("koma: exhausted unique save slots for %s", stamp)
 }
 
 func (a *App) defaultSavePath(suffix, ext string) string {
@@ -1228,29 +1506,22 @@ func (a *App) QuickSaveImage(img *image.RGBA, pngBytes []byte) (string, error) {
 	return a.QuickSaveImageWithScale(img, pngBytes, 1)
 }
 
-// QuickSaveImageWithScale writes img directly to EffectiveSaveDir, embedding PNG DPI metadata from scale.
+// QuickSaveImageWithScale writes img atomically to EffectiveSaveDir, embedding PNG DPI metadata from scale.
 func (a *App) QuickSaveImageWithScale(img *image.RGBA, pngBytes []byte, scale float64) (string, error) {
 	if img == nil {
 		return "", fmt.Errorf("koma: nil image")
 	}
 	dir := a.EffectiveSaveDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
 	isJPEG := a.SaveFormat() == SaveFormatJPEG
 	ext := ".png"
 	if isJPEG {
 		ext = ".jpg"
 	}
-	savePath := uniqueSavePath(dir, "", ext)
 	encoded, err := encodeImageBytes(img, pngBytes, scale, isJPEG)
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(savePath, encoded, 0o644); err != nil {
-		return "", err
-	}
-	return savePath, nil
+	return writeUniqueSaveFile(dir, "", ext, encoded)
 }
 
 // SaveImageWithDialogPNG opens a native Save dialog and writes PNG (reusing
@@ -1261,8 +1532,12 @@ func (a *App) SaveImageWithDialogPNG(img *image.RGBA, pngBytes []byte, parent *m
 
 // SaveImageWithDialogPNGScale opens a native Save dialog and lazily encodes PNG with scale DPI if needed.
 func (a *App) SaveImageWithDialogPNGScale(img *image.RGBA, pngBytes []byte, scale float64, parent *mygo.Window) {
+	_ = a.saveImageWithDialogPNGScalePath(img, pngBytes, scale, parent)
+}
+
+func (a *App) saveImageWithDialogPNGScalePath(img *image.RGBA, pngBytes []byte, scale float64, parent *mygo.Window) string {
 	if img == nil {
-		return
+		return ""
 	}
 	pngFilter := mygo.FileFilter{Name: "PNG 图片", Extensions: []string{"png"}}
 	jpgFilter := mygo.FileFilter{Name: "JPEG 图片", Extensions: []string{"jpg", "jpeg"}}
@@ -1279,7 +1554,7 @@ func (a *App) SaveImageWithDialogPNGScale(img *image.RGBA, pngBytes []byte, scal
 		Filters:     filters,
 	})
 	if err != nil || savePath == "" {
-		return
+		return ""
 	}
 	if filepath.Ext(savePath) == "" {
 		savePath += ext
@@ -1288,13 +1563,14 @@ func (a *App) SaveImageWithDialogPNGScale(img *image.RGBA, pngBytes []byte, scal
 	encoded, err := encodeImageBytes(img, pngBytes, scale, chosenExt == ".jpg" || chosenExt == ".jpeg")
 	if err != nil {
 		a.NotifyToast("图片编码失败")
-		return
+		return ""
 	}
 	if err := os.WriteFile(savePath, encoded, 0o644); err != nil {
 		a.NotifyToast("写入文件失败")
-		return
+		return ""
 	}
 	a.NotifyToast("已保存 " + filepath.Base(savePath))
+	return savePath
 }
 
 // QuickSaveHDR encodes and writes a cropped HDRFrame directly into EffectiveSaveDir
@@ -1304,18 +1580,11 @@ func (a *App) QuickSaveHDR(hdr *winapi.HDRFrame) (string, error) {
 		return "", fmt.Errorf("koma: nil HDR frame")
 	}
 	dir := a.EffectiveSaveDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	savePath := uniqueSavePath(dir, "_HDR", ".png")
 	encoded, err := winapi.EncodeHDRPNG(hdr, image.Rectangle{})
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(savePath, encoded, 0o644); err != nil {
-		return "", err
-	}
-	return savePath, nil
+	return writeUniqueSaveFile(dir, "_HDR", ".png", encoded)
 }
 
 // SaveHDRPreferred saves a cropped HDRFrame as a lossless 16-bit BT.2020 PQ PNG

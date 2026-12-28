@@ -52,6 +52,10 @@ type overlaySession struct {
 	elemPointSeq   uint64
 	elemVersion    uint64
 
+	stripMu     sync.Mutex
+	stripFrames []overlayStripFrame
+	stripLay    canvas.StripLayout
+
 	closedMu sync.Mutex
 	closed   bool
 }
@@ -142,6 +146,13 @@ type overlayPane struct {
 	lastLoupeAdX  float32
 	lastLoupeAdY  float32
 
+	stripDockKind       glasswork.Kind
+	hasStripDockKind    bool
+	stripDockSurf       glasswork.Surface
+	stripDockInks       glasswork.InkColors
+	lastStripDockBottom bool
+	measuredStripDockW  float32
+
 	lastMeasure    winapi.MeasureResult
 	lastMeasurePxX int
 	lastMeasurePxY int
@@ -202,6 +213,8 @@ type overlayUndoEntry struct {
 type localWinRect struct {
 	handle         uintptr
 	title          string
+	appName        string
+	isGame         bool
 	x0, y0, x1, y1 float32
 	pxRect         image.Rectangle
 	winBounds      image.Rectangle
@@ -245,6 +258,8 @@ func (s *overlaySession) closeAll() {
 	if prober != nil {
 		prober.Close()
 	}
+
+	s.clearStripFrames()
 
 	s.app.LogEvent("overlay", "close panes=%d", len(panes))
 	s.app.clearOverlaySession(s)
@@ -1031,6 +1046,8 @@ func newOverlayPane(session *overlaySession, d mygo.Display, cap winapi.MonitorC
 		local = append(local, localWinRect{
 			handle:       w.Handle,
 			title:        w.Title,
+			appName:      w.AppName,
+			isGame:       w.IsGame,
 			x0:           float32(relPx.Min.X) / scaleX,
 			y0:           float32(relPx.Min.Y) / scaleY,
 			x1:           float32(relPx.Max.X) / scaleX,
@@ -1548,9 +1565,50 @@ func (p *overlayPane) applyLastCaptureRegion(viewW, viewH float32) bool {
 	return p.applyPixelSelection(rect, viewW, viewH)
 }
 
+func (p *overlayPane) captureHistoryMeta(viewW, viewH float32) HistoryMeta {
+	selPx := p.selectionPxRect(viewW, viewH)
+	meta := HistoryMeta{}
+	if p.qrFound && strings.TrimSpace(p.qrResult.Text) != "" {
+		meta.QRText = p.qrResult.Text
+	}
+	if txt := strings.TrimSpace(p.liveOCR.AllText()); txt != "" {
+		meta.OCRText = txt
+	} else if len(p.ocrWords) > 0 {
+		words := make([]string, 0, len(p.ocrWords))
+		for _, w := range p.ocrWords {
+			if t := strings.TrimSpace(w.Text); t != "" {
+				words = append(words, t)
+			}
+		}
+		if len(words) > 0 {
+			meta.OCRText = strings.Join(words, " ")
+		}
+	}
+	if selPx.Empty() || len(p.localWins) == 0 {
+		return meta
+	}
+	wins := make([]winapi.WindowInfo, len(p.localWins))
+	for i, lw := range p.localWins {
+		wins[i] = winapi.WindowInfo{
+			Handle:  lw.handle,
+			Title:   lw.title,
+			AppName: lw.appName,
+			IsGame:  lw.isGame,
+			Bounds:  lw.pxRect,
+		}
+	}
+	if matched, ok := winapi.ResolveSourceWindowInfo(wins, selPx); ok {
+		meta.SourceApp = matched.AppName
+		meta.SourceTitle = matched.Title
+		meta.IsGame = matched.IsGame
+	}
+	return meta
+}
+
 func (p *overlayPane) commitCopy(viewW, viewH float32) {
 	p.commitTextEdit()
 	p.rememberSelection(viewW, viewH)
+	meta := p.captureHistoryMeta(viewW, viewH)
 	finalImg := p.renderFinalSelection(viewW, viewH)
 	if finalImg == nil {
 		return
@@ -1562,13 +1620,14 @@ func (p *overlayPane) commitCopy(viewW, viewH float32) {
 	if err == nil {
 		_ = app.writeClipboardImage(pngBytes)
 	}
-	app.AddHistoryEntryWithPNG(finalImg, pngBytes, "快捷截图")
+	app.AddHistoryEntryWithMeta(finalImg, pngBytes, "快捷截图", meta)
 	app.NotifyToast(fmt.Sprintf("已复制 %d × %d 到剪贴板", finalImg.Bounds().Dx(), finalImg.Bounds().Dy()))
 }
 
 func (p *overlayPane) commitEdit(viewW, viewH float32) {
 	p.commitTextEdit()
 	p.rememberSelection(viewW, viewH)
+	meta := p.captureHistoryMeta(viewW, viewH)
 	r := p.selectionPxRect(viewW, viewH)
 	if r.Dx() < 2 || r.Dy() < 2 {
 		return
@@ -1594,12 +1653,13 @@ func (p *overlayPane) commitEdit(viewW, viewH float32) {
 	scale := p.pxScale()
 	tool := p.activeTool
 	p.session.closeAll()
-	app.openImageInEditorWithAnnotationsScaleAndTool(cropped, anns, "截图编辑", scale, tool)
+	app.openImageInEditorWithMeta(cropped, anns, "截图编辑", scale, tool, meta)
 }
 
 func (p *overlayPane) commitPin(viewW, viewH float32) {
 	p.commitTextEdit()
 	p.rememberSelection(viewW, viewH)
+	meta := p.captureHistoryMeta(viewW, viewH)
 	// Pin windows already supply their own frameless rounded card and native shadow.
 	finalImg := p.renderFinalSelectionOpts(viewW, viewH, false)
 	if finalImg == nil {
@@ -1615,13 +1675,14 @@ func (p *overlayPane) commitPin(viewW, viewH float32) {
 	app := p.session.app
 	p.session.closeAll()
 	pngBytes, _ := canvas.EncodePNGWithScale(finalImg, scale)
-	app.AddHistoryEntryWithPNG(finalImg, pngBytes, "桌面贴图")
+	app.AddHistoryEntryWithMeta(finalImg, pngBytes, "桌面贴图", meta)
 	app.OpenPinWithPNG(finalImg, pngBytes, pinX, pinY, scale)
 }
 
 func (p *overlayPane) commitSave(viewW, viewH float32) {
 	p.commitTextEdit()
 	p.rememberSelection(viewW, viewH)
+	meta := p.captureHistoryMeta(viewW, viewH)
 	finalImg := p.renderFinalSelection(viewW, viewH)
 	if finalImg == nil {
 		return
@@ -1630,8 +1691,8 @@ func (p *overlayPane) commitSave(viewW, viewH float32) {
 	scale := p.effectiveScale(viewW)
 	p.session.closeAll()
 	pngBytes, _ := canvas.EncodePNGWithScale(finalImg, scale)
-	app.AddHistoryEntryWithPNG(finalImg, pngBytes, "已保存截图")
-	go app.SaveImagePreferred(finalImg, pngBytes, nil)
+	histID := app.AddHistoryEntryWithMeta(finalImg, pngBytes, "已保存截图", meta)
+	go app.SaveImagePreferredForHistory(finalImg, pngBytes, scale, nil, histID)
 }
 
 func (p *overlayPane) commitSaveHDR(viewW, viewH float32) {
@@ -1641,6 +1702,7 @@ func (p *overlayPane) commitSaveHDR(viewW, viewH float32) {
 	}
 	p.commitTextEdit()
 	p.rememberSelection(viewW, viewH)
+	meta := p.captureHistoryMeta(viewW, viewH)
 	r := p.selectionPxRect(viewW, viewH)
 	if r.Dx() < 2 || r.Dy() < 2 {
 		return
@@ -1654,7 +1716,7 @@ func (p *overlayPane) commitSaveHDR(viewW, viewH float32) {
 	app := p.session.app
 	p.session.closeAll()
 	if sdrPreview != nil {
-		app.AddHistoryEntry(sdrPreview, "HDR 原图")
+		app.AddHistoryEntryWithMeta(sdrPreview, nil, "HDR 原图", meta)
 	}
 	go app.SaveHDRPreferred(hdrCrop, nil)
 }

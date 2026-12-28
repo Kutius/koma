@@ -30,6 +30,7 @@ const (
 	LocalActionOCR         LocalAction = "ocr"
 	LocalActionPin         LocalAction = "pin"
 	LocalActionLongCapture LocalAction = "long_capture"
+	LocalActionStripFrame  LocalAction = "strip_frame"
 	LocalActionEditStudio  LocalAction = "edit_studio"
 	LocalActionSmartRedact LocalAction = "smart_redact"
 	LocalActionWindowStyle LocalAction = "window_style"
@@ -64,6 +65,7 @@ var localActionOrder = []localActionMeta{
 	{LocalActionOCR, "提取文字", DefaultLocalOCR},
 	{LocalActionPin, "贴图到桌面", DefaultLocalPin},
 	{LocalActionLongCapture, "转为长截图", DefaultLocalLongCapture},
+	{LocalActionStripFrame, "收格拼分镜", DefaultLocalStripFrame},
 	{LocalActionEditStudio, "在工作台编辑", DefaultLocalEditStudio},
 	{LocalActionSmartRedact, "智能打码", DefaultLocalSmartRedact},
 	{LocalActionWindowStyle, "切换窗口样式", DefaultLocalWindowStyle},
@@ -749,6 +751,8 @@ func localShortcutConflict(mods ui.Modifiers, key ui.Key) string {
 			return "重做"
 		case ui.KeyD:
 			return "克隆标注"
+		case ui.KeyF:
+			return "搜索胶卷"
 		case ui.KeyA:
 			return "全选文字"
 		case ui.KeyO:

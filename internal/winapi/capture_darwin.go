@@ -569,19 +569,17 @@ func CaptureActiveMonitor() (*image.RGBA, Monitor, error) {
 	if len(geos) == 0 {
 		return nil, Monitor{}, errors.New("winapi: no active displays found")
 	}
-	target := geos[0]
-	for _, g := range geos {
-		if g.mon.Primary {
-			target = g
-			break
-		}
+	mons := make([]Monitor, len(geos))
+	for i, g := range geos {
+		mons[i] = g.mon
 	}
-	if px, py, ok := GetCursorPosPx(); ok {
-		if g, found := findGeoContainingPhysPoint(geos, image.Pt(px, py)); found {
-			target = g
-		}
+	fg := ForegroundWindowInfo()
+	px, py, hasCursor := GetCursorPosPx()
+	targetMon := geos[0].mon
+	if m, ok := PickActiveMonitor(mons, fg, image.Pt(px, py), hasCursor); ok {
+		targetMon = m
 	}
-	mc, err := CaptureMonitor(target.mon)
+	mc, err := CaptureMonitor(targetMon)
 	if err != nil {
 		return nil, Monitor{}, err
 	}

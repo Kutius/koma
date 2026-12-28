@@ -196,6 +196,16 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 				return
 			}
 		}
+		stripCnt := p.session.stripFrameCount()
+		stripAcc := appRef.LocalShortcut(LocalActionStripFrame)
+		stripTip := FormatHotkeyTooltip("收格拼分镜", stripAcc) + " · 连续框选多格自动排版"
+		if stripCnt > 0 {
+			stripTip = FormatHotkeyTooltip(fmt.Sprintf("继续收格（已收 %d/%d 格）", stripCnt, maxStripFrames), stripAcc)
+		}
+		if glassToolBtn(c, inks, icons.Strip, "收格", stripTip, stripCnt > 0, false) {
+			p.collectStripFrame(viewW, viewH)
+			return
+		}
 		ocrTip := FormatHotkeyTooltip("提取文字", appRef.LocalShortcut(LocalActionOCR))
 		if appRef != nil && appRef.OCRAutoCopy() {
 			ocrTip += " · 自动复制（按住 " + altModLabel + " 点击留在画面选字）"
@@ -208,18 +218,30 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			}
 		}
 		if glassToolBtn(c, inks, icons.Pin, "贴图", FormatHotkeyTooltip("贴图到桌面", appRef.LocalShortcut(LocalActionPin)), false, false) {
-			p.commitPin(viewW, viewH)
+			if stripCnt > 0 {
+				p.commitStrip(viewW, viewH, true, stripFinishPin)
+			} else {
+				p.commitPin(viewW, viewH)
+			}
 			return
 		}
 		if glassToolBtn(c, inks, icons.EditStudio, "编辑", FormatHotkeyTooltip("在工作台继续编辑", appRef.LocalShortcut(LocalActionEditStudio)), false, false) {
-			p.commitEdit(viewW, viewH)
+			if stripCnt > 0 {
+				p.commitStrip(viewW, viewH, true, stripFinishStudio)
+			} else {
+				p.commitEdit(viewW, viewH)
+			}
 			return
 		}
 		if glassToolBtn(c, inks, icons.Save, "保存", primaryShortcutTip("保存", "S"), false, false) {
-			p.commitSave(viewW, viewH)
+			if stripCnt > 0 {
+				p.commitStrip(viewW, viewH, true, stripFinishSave)
+			} else {
+				p.commitSave(viewW, viewH)
+			}
 			return
 		}
-		if p.capture.HDR != nil && p.splicedImg == nil {
+		if p.capture.HDR != nil && p.splicedImg == nil && stripCnt == 0 {
 			hdrBtn := ui.Row(c.Key("qq-save-hdr-btn")).
 				Height(28).Padding(0, 8, 0, 8).Margin(0, 2, 0, 2).
 				Radius(14).AlignItems(ui.Center).Shrink(0).
@@ -247,8 +269,20 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			return
 		}
 
-		if glassCTABtn(c, "qq-done-btn", "完成", "完成", "完成并复制到剪贴板 (Enter / 双击选区)", icons.Check.Idle, 32, 17, 12.5, 14, 11, 5, 4, inks, false) {
-			p.commitCopy(viewW, viewH)
+		doneText := "完成"
+		doneTip := "完成并复制到剪贴板 (" + enterKeyLabel + " / 双击选区)"
+		doneGlyph := icons.Check.Idle
+		if stripCnt > 0 {
+			doneText = fmt.Sprintf("合成 %d 格", stripCnt+1)
+			doneTip = fmt.Sprintf("将已收 %d 格与当前选区合成分镜并复制 (%s / 双击选区)", stripCnt, enterKeyLabel)
+			doneGlyph = icons.Strip.Active
+		}
+		if glassCTABtn(c, "qq-done-btn", doneText, "完成", doneTip, doneGlyph, 32, 17, 12.5, 14, 11, 5, 4, inks, false) {
+			if stripCnt > 0 {
+				p.commitStrip(viewW, viewH, true, stripFinishCopy)
+			} else {
+				p.commitCopy(viewW, viewH)
+			}
 			return
 		}
 	})

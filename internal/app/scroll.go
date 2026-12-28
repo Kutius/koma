@@ -49,10 +49,11 @@ type ScrollCaptureParams struct {
 //  3. barWin: compact floating Liquid Glass control bar that also forwards stray wheel
 //     events straight to the target window so scrolling works immediately without clicking!
 type scrollSession struct {
-	app      *App
-	display  mygo.Display
-	selDip   ui.Rect
-	physRect image.Rectangle
+	app        *App
+	display    mygo.Display
+	selDip     ui.Rect
+	physRect   image.Rectangle
+	sourceMeta HistoryMeta
 
 	// Lightweight per-surface windows (nil in headless tests)
 	frameWin   *mygo.Window
@@ -134,6 +135,12 @@ func (a *App) StartScrollCapture(params ScrollCaptureParams) {
 	// BEFORE showing our non-activating overlay windows so scrolling works immediately!
 	cx, cy := s.targetCenterPx()
 	winapi.ActivateWindowAt(cx, cy)
+	if fg := winapi.ForegroundWindowInfo(); fg.AppName != "" || fg.Title != "" {
+		s.sourceMeta = HistoryMeta{
+			SourceApp:   fg.AppName,
+			SourceTitle: fg.Title,
+		}
+	}
 
 	disp := params.Display.Bounds
 	dispW, dispH := float32(disp.Width), float32(disp.Height)
@@ -369,12 +376,13 @@ func (s *scrollSession) finishAsync(fn func(*App, *image.RGBA)) {
 
 func (s *scrollSession) finishCopy() {
 	scale := s.display.ScaleFactor
+	meta := s.sourceMeta
 	s.finishAsync(func(app *App, img *image.RGBA) {
 		pngBytes, err := canvas.EncodePNGWithScale(img, scale)
 		if err == nil {
 			_ = app.writeClipboardImage(pngBytes)
 		}
-		app.AddHistoryEntryWithPNG(img, pngBytes, "长截图")
+		app.AddHistoryEntryWithMeta(img, pngBytes, "长截图", meta)
 		app.NotifyToast(fmt.Sprintf("已复制长截图 %d × %d 到剪贴板", img.Bounds().Dx(), img.Bounds().Dy()))
 	})
 }
@@ -384,8 +392,9 @@ func (s *scrollSession) finishEdit() {
 	if scale <= 0 {
 		scale = 1
 	}
+	meta := s.sourceMeta
 	s.finishAsync(func(app *App, img *image.RGBA) {
-		app.OpenImageInEditorWithAnnotationsScale(img, nil, "长截图", scale)
+		app.openImageInEditorWithMeta(img, nil, "长截图", scale, canvas.ToolSelect, meta)
 	})
 }
 
@@ -396,19 +405,21 @@ func (s *scrollSession) finishPin() {
 	}
 	pinX := s.display.Bounds.X + int(math.Round(float64(s.selDip.X)))
 	pinY := s.display.Bounds.Y + int(math.Round(float64(s.selDip.Y)))
+	meta := s.sourceMeta
 	s.finishAsync(func(app *App, img *image.RGBA) {
 		pngBytes, _ := canvas.EncodePNGWithScale(img, scale)
-		app.AddHistoryEntryWithPNG(img, pngBytes, "长截图贴图")
+		app.AddHistoryEntryWithMeta(img, pngBytes, "长截图贴图", meta)
 		app.OpenPinWithPNG(img, pngBytes, pinX, pinY, scale)
 	})
 }
 
 func (s *scrollSession) finishSave() {
 	scale := s.display.ScaleFactor
+	meta := s.sourceMeta
 	s.finishAsync(func(app *App, img *image.RGBA) {
 		pngBytes, _ := canvas.EncodePNGWithScale(img, scale)
-		app.AddHistoryEntryWithPNG(img, pngBytes, "长截图")
-		app.SaveImagePreferred(img, pngBytes, nil)
+		histID := app.AddHistoryEntryWithMeta(img, pngBytes, "长截图", meta)
+		app.SaveImagePreferredForHistory(img, pngBytes, scale, nil, histID)
 	})
 }
 

@@ -110,7 +110,9 @@ func TestHistoryPersistenceEnforcesQuotaAndPrunesOrphans(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Add 15 entries (> maxHistoryEntries=12) with 3 MiB synthetic payloads (> 24 MiB cap).
+	// Add 15 entries (> maxHistoryEntries=12) with 3 MiB synthetic payloads (> 24 MiB hot RAM cap).
+	// Koma Roll keeps all 15 indexed on disk (within 128 MiB archive budget) while cooling
+	// older entries out of hot RAM so resident PNG bytes stay strictly <= 24 MiB!
 	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
 	payload := bytes.Repeat([]byte{0x89, 0x50, 0x4E, 0x47}, (3<<20)/4)
 	for i := 0; i < 15; i++ {
@@ -118,15 +120,27 @@ func TestHistoryPersistenceEnforcesQuotaAndPrunesOrphans(t *testing.T) {
 	}
 	a.WaitHistoryIO()
 
-	if len(a.history) > maxHistoryEntries {
-		t.Fatalf("in-memory history exceeded entry cap: %d > %d", len(a.history), maxHistoryEntries)
+	if len(a.history) != 15 {
+		t.Fatalf("expected Koma Roll disk archive to retain all 15 entries under 128 MiB cap, got %d", len(a.history))
 	}
+	hotCount := 0
 	totalMem := 0
 	for _, h := range a.history {
-		totalMem += len(h.PNG)
+		if len(h.PNG) > 0 {
+			hotCount++
+			totalMem += len(h.PNG)
+		}
+	}
+	if hotCount > maxHistoryEntries {
+		t.Fatalf("hot in-memory PNG count exceeded cap: %d > %d", hotCount, maxHistoryEntries)
 	}
 	if totalMem > maxHistoryBytes {
-		t.Fatalf("in-memory history exceeded byte budget: %d > %d", totalMem, maxHistoryBytes)
+		t.Fatalf("hot in-memory history exceeded 24 MiB byte budget: %d > %d", totalMem, maxHistoryBytes)
+	}
+	// Verify cold entries transparently load from disk on demand.
+	coldID := a.history[len(a.history)-1].ID
+	if loaded := a.LoadHistoryPNG(coldID); len(loaded) != len(payload) {
+		t.Fatalf("expected cold entry %d to load %d bytes from disk, got %d", coldID, len(payload), len(loaded))
 	}
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Fatalf("expected orphan file pruned from history directory")

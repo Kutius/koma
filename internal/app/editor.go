@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -86,7 +87,15 @@ type EditorState struct {
 	lastMeasX   int
 	lastMeasY   int
 
-	historyOpen      bool
+	historyOpen            bool
+	rollQuery              string
+	rollCategory           HistoryCategory
+	rollStripMode          bool
+	rollStripIDs           []int
+	rollSearchHandle       ui.Handle
+	pendingFocusRollSearch bool
+	stripFrames            []canvas.StripFrame
+	stripOpts        canvas.StripOptions
 	captureOpen      bool
 	captureBtnHandle ui.Handle
 	zoomReveal       intentRevealState
@@ -304,6 +313,7 @@ func (e *EditorState) loadOwnedImage(img *image.RGBA, pngBytes []byte, title str
 	}
 	e.cancelTextEdit()
 	e.activeHistoryID = 0
+	e.clearStripDocState()
 	e.resetDocumentState(true)
 	e.tool = canvas.ToolSelect
 	e.displayScale = float32(canvas.ReadPNGScale(pngBytes))
@@ -314,11 +324,19 @@ func (e *EditorState) loadOwnedImage(img *image.RGBA, pngBytes []byte, title str
 	e.rebuildCaches()
 }
 
+func (e *EditorState) clearStripDocState() {
+	for i := range e.stripFrames {
+		e.stripFrames[i].Image = nil
+	}
+	e.stripFrames = nil
+}
+
 // ClearDocument releases active document buffers when returning to Home stage.
 func (e *EditorState) ClearDocument() {
 	e.cancelTextEdit()
 	e.captureOpen = false
 	e.activeHistoryID = 0
+	e.clearStripDocState()
 	e.resetDocumentState(true)
 	e.baseImg = nil
 	e.basePNG = nil
@@ -333,6 +351,14 @@ func (e *EditorState) ClearDocument() {
 func (e *EditorState) CloseToTray() {
 	e.ClearDocument()
 	e.historyOpen = false
+	e.rollQuery = ""
+	e.rollCategory = CategoryAll
+	e.rollStripMode = false
+	e.rollStripIDs = nil
+	e.pendingFocusRollSearch = false
+	if e.app != nil {
+		e.app.ReleaseColdHistoryThumbs(4)
+	}
 	e.CloseSettings()
 	e.toastMsg = ""
 	e.toastUntil = time.Time{}
@@ -350,6 +376,7 @@ func (e *EditorState) ParkForTray() {
 			e.basePNG = encoded
 		}
 	}
+	e.clearStripDocState()
 	e.resetDocumentState(false)
 	e.baseImg = nil
 	e.rasterBmp = nil
@@ -521,10 +548,11 @@ func (e *EditorState) saveComposite() {
 		return
 	}
 	scale := float64(e.pxScale())
+	histID := e.activeHistoryID
 	e.app.mu.Lock()
 	parent := e.app.editorWin
 	e.app.mu.Unlock()
-	go e.app.SaveImagePreferredWithScale(comp, nil, scale, parent)
+	go e.app.SaveImagePreferredForHistory(comp, nil, scale, parent, histID)
 }
 
 func (e *EditorState) pinComposite() {
@@ -621,6 +649,13 @@ const (
 	studioStagePadBottomSub  float32 = 128 // clears bottom console + 40px contextual ribbon
 )
 
+func (e *EditorState) activeStagePadTop() float32 {
+	if len(e.stripFrames) >= 2 {
+		return studioStagePadTop + 44
+	}
+	return studioStagePadTop
+}
+
 func (e *EditorState) activeStagePadBottom() float32 {
 	if e.hasContextualControls() {
 		return studioStagePadBottomSub
@@ -629,8 +664,9 @@ func (e *EditorState) activeStagePadBottom() float32 {
 }
 
 func (e *EditorState) safeStageCenter(viewW, viewH float32) (float32, float32) {
-	availH := max(float32(120), viewH-studioStagePadTop-studioStageCenterBottom)
-	return viewW * 0.5, studioStagePadTop + availH*0.5
+	padTop := e.activeStagePadTop()
+	availH := max(float32(120), viewH-padTop-studioStageCenterBottom)
+	return viewW * 0.5, padTop + availH*0.5
 }
 
 func (e *EditorState) viewportOverflow() (overX, overY bool) {
@@ -639,7 +675,7 @@ func (e *EditorState) viewportOverflow() (overX, overY bool) {
 		return false, false
 	}
 	availW := max(float32(120), e.lastViewW-studioStagePadX*2)
-	availH := max(float32(120), e.lastViewH-studioStagePadTop-e.activeStagePadBottom())
+	availH := max(float32(120), e.lastViewH-e.activeStagePadTop()-e.activeStagePadBottom())
 	return float32(dw)*e.zoom > availW+0.5, float32(dh)*e.zoom > availH+0.5
 }
 
@@ -668,17 +704,18 @@ func (e *EditorState) clampViewport(viewW, viewH float32) {
 		e.panX = clamp32(e.panX, minPanX, maxPanX)
 	}
 
+	padTop := e.activeStagePadTop()
 	padBottom := e.activeStagePadBottom()
-	availH := max(float32(120), viewH-studioStagePadTop-padBottom)
+	availH := max(float32(120), viewH-padTop-padBottom)
 	if docH <= availH {
-		stableAvailH := max(float32(120), viewH-studioStagePadTop-studioStageCenterBottom)
-		centeredY := studioStagePadTop + (stableAvailH-docH)*0.5
-		minY := studioStagePadTop
+		stableAvailH := max(float32(120), viewH-padTop-studioStageCenterBottom)
+		centeredY := padTop + (stableAvailH-docH)*0.5
+		minY := padTop
 		maxY := max(minY, viewH-padBottom-docH)
 		e.panY = clamp32(centeredY, minY, maxY)
 	} else {
 		minPanY := viewH - padBottom - docH
-		maxPanY := studioStagePadTop
+		maxPanY := padTop
 		e.panY = clamp32(e.panY, minPanY, maxPanY)
 	}
 }
@@ -690,8 +727,9 @@ func (e *EditorState) fitToViewport(viewW, viewH float32) {
 	}
 	// Symmetric archival matting on left & right (no left rail!), slim 48px borderless top header,
 	// and unified bottom command console + single contextual ribbon.
+	padTop := e.activeStagePadTop()
 	availW := max(float32(120), viewW-studioStageFitPadX*2)
-	availH := max(float32(120), viewH-studioStagePadTop-studioStageCenterBottom)
+	availH := max(float32(120), viewH-padTop-studioStageCenterBottom)
 
 	// Tall long screenshots fit comfortably to width and align to the top so text stays crisp
 	// and immediately readable instead of shrinking into a thin vertical strip.
@@ -700,7 +738,7 @@ func (e *EditorState) fitToViewport(viewW, viewH float32) {
 		z := clamp32(min(float32(1.0), (availW*0.72)/float32(dw)), 0.25, 1.0)
 		e.zoom = z
 		e.panX = (viewW - float32(dw)*z) * 0.5
-		e.panY = studioStagePadTop
+		e.panY = padTop
 		e.fitPending = false
 		return
 	}
@@ -708,7 +746,7 @@ func (e *EditorState) fitToViewport(viewW, viewH float32) {
 	z := clamp32(min(availW/float32(dw), availH/float32(dh)), 0.15, 1.0)
 	e.zoom = z
 	e.panX = (viewW - float32(dw)*z) * 0.5
-	e.panY = studioStagePadTop + (availH-float32(dh)*z)*0.5
+	e.panY = padTop + (availH-float32(dh)*z)*0.5
 	e.fitPending = false
 }
 
@@ -854,6 +892,9 @@ func (e *EditorState) View(c *ui.Context) {
 
 		// Layer 3: Borderless Architectural Top Header (navigation & optical telemetry only)
 		e.renderFloatingTopChrome(c, tk)
+		if len(e.stripFrames) >= 2 && e.baseImg != nil {
+			e.renderStudioStripBar(c, tk)
+		}
 
 		// Layer 4: Unified Bottom Command Console (single gravity center for tools + properties + undo + export)
 		//          + Quiet Unboxed Bottom-Right Utility Strip
@@ -955,6 +996,17 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 			return
 		}
 		if e.historyOpen {
+			if e.rollStripMode {
+				e.rollStripMode = false
+				e.rollStripIDs = nil
+				return
+			}
+			if strings.TrimSpace(e.rollQuery) != "" {
+				e.rollQuery = ""
+				e.rollSearchHandle.CancelFocus(c)
+				return
+			}
+			e.rollSearchHandle.CancelFocus(c)
 			e.historyOpen = false
 			return
 		}
@@ -973,6 +1025,12 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		return
 	}
 
+	if matchPrimaryShortcut(c, ui.KeyF) {
+		e.captureOpen = false
+		e.historyOpen = true
+		e.pendingFocusRollSearch = true
+		return
+	}
 	if e.baseImg != nil && !c.FocusTakesText() && e.app.MatchLocalShortcut(c, LocalActionOCR) {
 		e.liveOCRSkipAutoCopy = false
 		e.toggleLiveOCR()

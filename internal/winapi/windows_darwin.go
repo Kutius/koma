@@ -203,6 +203,7 @@ func ListVisibleWindows() []WindowInfo {
 			results = append(results, WindowInfo{
 				Handle:       handle,
 				Title:        rw.title,
+				AppName:      rw.ownerName,
 				Bounds:       inter,
 				CornerRadius: darwinDefaultWindowCornerRadius(maximized),
 				Maximized:    maximized,
@@ -215,6 +216,14 @@ func ListVisibleWindows() []WindowInfo {
 	winMetaMu.Unlock()
 
 	return results
+}
+
+// ForegroundWindowInfo returns metadata for the front-most visible non-Koma window.
+func ForegroundWindowInfo() WindowInfo {
+	if wins := ListVisibleWindows(); len(wins) > 0 {
+		return wins[0]
+	}
+	return WindowInfo{}
 }
 
 func findTopmostWindowPIDAtCG(cgX, cgY float64) (int32, bool) {

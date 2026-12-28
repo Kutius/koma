@@ -215,6 +215,11 @@ func (p *overlayPane) view(c *ui.Context) {
 		if p.hasSelection && p.dragMode == dragNone && !p.drawing && !p.cutoutDragging && !p.liveOCR.Dragging {
 			p.renderQQGlassToolbar(c, viewW, viewH)
 		}
+
+		// SIBLING layer above `surface`: Koma Strip live filmstrip dock (only visible after collecting >= 1 frame)
+		if p.session != nil && p.session.stripFrameCount() > 0 && p.dragMode == dragNone && !p.drawing && !p.cutoutDragging && !p.liveOCR.Dragging {
+			p.renderOverlayStripDock(c, viewW, viewH)
+		}
 	})
 }
 
@@ -281,6 +286,44 @@ func (p *overlayPane) handleOverlayShortcuts(c *ui.Context, viewW, viewH float32
 }
 
 func (p *overlayPane) handlePreSelectionShortcuts(c *ui.Context, viewW, viewH float32) bool {
+	if p.session != nil && p.session.stripFrameCount() > 0 {
+		app := p.sessionApp()
+		switch {
+		case c.Shortcut(0, ui.KeyEnter) || matchPrimaryShortcut(c, ui.KeyC):
+			key := ui.KeyEnter
+			if matchPrimaryShortcut(c, ui.KeyC) {
+				key = ui.KeyC
+			}
+			p.armKeyClose(c, key, func() {
+				p.commitStrip(viewW, viewH, false, stripFinishCopy)
+			})
+			return p.session.isClosed()
+		case matchPrimaryShortcut(c, ui.KeyS):
+			p.armKeyClose(c, ui.KeyS, func() {
+				p.commitStrip(viewW, viewH, false, stripFinishSave)
+			})
+			return p.session.isClosed()
+		case app.MatchLocalShortcut(c, LocalActionPin):
+			p.armKeyClose(c, 0, func() {
+				p.commitStrip(viewW, viewH, false, stripFinishPin)
+			})
+			return p.session.isClosed()
+		case app.MatchLocalShortcut(c, LocalActionEditStudio):
+			p.armKeyClose(c, 0, func() {
+				p.commitStrip(viewW, viewH, false, stripFinishStudio)
+			})
+			return p.session.isClosed()
+		case matchPrimaryShortcut(c, ui.KeyZ) || c.Shortcut(0, ui.KeyBackspace) || c.Shortcut(0, ui.KeyDelete):
+			if rem, ok := p.session.popLastStripFrame(); ok {
+				if rem > 0 {
+					p.setRedactNotice(fmt.Sprintf("已撤销上一格 · 剩余 %d 格", rem))
+				} else {
+					p.setRedactNotice("已清空分镜格")
+				}
+			}
+			return false
+		}
+	}
 	if c.Shortcut(0, ui.KeySpace) {
 		p.session.toggleSnap(p, viewW, viewH)
 	}
@@ -345,31 +388,54 @@ func (p *overlayPane) handleSelectionShortcuts(c *ui.Context, viewW, viewH float
 		return p.session.isClosed()
 	case c.Shortcut(0, ui.KeyEnter) && !c.FocusTakesText():
 		p.armKeyClose(c, ui.KeyEnter, func() {
+			if p.session != nil && p.session.stripFrameCount() > 0 {
+				p.commitStrip(viewW, viewH, true, stripFinishCopy)
+				return
+			}
 			p.commitCopy(viewW, viewH)
 		})
 		return p.session.isClosed()
+	case !c.FocusTakesText() && !p.liveOCR.Active && app.MatchLocalShortcut(c, LocalActionStripFrame):
+		p.collectStripFrame(viewW, viewH)
+		return true
 	case matchPrimaryShortcut(c, ui.KeyC) && !c.FocusTakesText():
 		p.armKeyClose(c, ui.KeyC, func() {
+			if p.session != nil && p.session.stripFrameCount() > 0 {
+				p.commitStrip(viewW, viewH, true, stripFinishCopy)
+				return
+			}
 			p.commitCopy(viewW, viewH)
 		})
 		return p.session.isClosed()
 	case matchPrimaryShortcut(c, ui.KeyS):
 		p.armKeyClose(c, ui.KeyS, func() {
+			if p.session != nil && p.session.stripFrameCount() > 0 {
+				p.commitStrip(viewW, viewH, true, stripFinishSave)
+				return
+			}
 			p.commitSave(viewW, viewH)
 		})
 		return p.session.isClosed()
 	case !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionPin):
 		p.armKeyClose(c, 0, func() {
+			if p.session != nil && p.session.stripFrameCount() > 0 {
+				p.commitStrip(viewW, viewH, true, stripFinishPin)
+				return
+			}
 			p.commitPin(viewW, viewH)
 		})
 		return p.session.isClosed()
-	case p.capture.HDR != nil && p.splicedImg == nil && c.Shortcut(ui.Shift, ui.KeyS) && !c.FocusTakesText():
+	case p.capture.HDR != nil && p.splicedImg == nil && (p.session == nil || p.session.stripFrameCount() == 0) && c.Shortcut(ui.Shift, ui.KeyS) && !c.FocusTakesText():
 		p.armKeyClose(c, ui.KeyS, func() {
 			p.commitSaveHDR(viewW, viewH)
 		})
 		return p.session.isClosed()
 	case !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionEditStudio):
 		p.armKeyClose(c, 0, func() {
+			if p.session != nil && p.session.stripFrameCount() > 0 {
+				p.commitStrip(viewW, viewH, true, stripFinishStudio)
+				return
+			}
 			p.commitEdit(viewW, viewH)
 		})
 		return p.session.isClosed()
@@ -915,7 +981,11 @@ func (p *overlayPane) handleOverlayPointerUp(ev ui.InputEvent, viewW, viewH floa
 	if p.pendingDblClickCopy {
 		p.pendingDblClickCopy = false
 		if !ev.Canceled {
-			p.commitCopy(viewW, viewH)
+			if p.session != nil && p.session.stripFrameCount() > 0 {
+				p.commitStrip(viewW, viewH, true, stripFinishCopy)
+			} else {
+				p.commitCopy(viewW, viewH)
+			}
 		}
 		return true
 	}

@@ -38,6 +38,7 @@ const (
 	DefaultLocalPin         = "Ctrl+T"
 	DefaultLocalLongCapture = "L"
 	DefaultLocalEditStudio  = "E"
+	DefaultLocalStripFrame  = "F"
 	DefaultLocalSmartRedact = "Shift+X"
 	DefaultLocalWindowStyle = "W"
 

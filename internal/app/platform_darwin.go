@@ -44,6 +44,7 @@ const (
 	DefaultLocalPin         = "Super+T"
 	DefaultLocalLongCapture = "L"
 	DefaultLocalEditStudio  = "E"
+	DefaultLocalStripFrame  = "F"
 	DefaultLocalSmartRedact = "Shift+X"
 	DefaultLocalWindowStyle = "W"
 
@@ -300,7 +301,7 @@ func (a *App) refreshPlatformMenus() {
 				items = append(items,
 					trayItem("滚动长截图", menuAcc(a.Hotkey(HotkeyLong)), func() { a.StartLongCapture(true) }),
 					trayItem("文字识别", menuAcc(a.Hotkey(HotkeyOCR)), func() { a.StartOCRCapture(true) }),
-					trayItem("全屏截图", menuAcc(a.Hotkey(HotkeyFull)), func() { a.CaptureFullscreen(true) }),
+					trayItem("全屏截图", menuAcc(a.Hotkey(HotkeyFull)), a.CaptureFullscreenFromTray),
 					trayItem("延时截图 (3 秒)", menuAcc(a.Hotkey(HotkeyDelay)), func() { a.StartDelayedCapture(3) }),
 					mygo.Separator(),
 					trayItem("从剪贴板贴图", menuAcc(a.Hotkey(HotkeyPin)), a.PinFromClipboard),
@@ -353,7 +354,7 @@ func (a *App) refreshPlatformMenus() {
 	dockItems = append(dockItems,
 		trayItem("滚动长截图", "", func() { a.StartLongCapture(true) }),
 		trayItem("文字识别", "", func() { a.StartOCRCapture(true) }),
-		trayItem("全屏截图", "", func() { a.CaptureFullscreen(true) }),
+		trayItem("全屏截图", "", a.CaptureFullscreenFromTray),
 		trayItem("延时截图 (3 秒)", "", func() { a.StartDelayedCapture(3) }),
 		mygo.Separator(),
 		trayItem("从剪贴板贴图", "", a.PinFromClipboard),

@@ -4,6 +4,7 @@ package winapi
 
 import (
 	"image"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -11,6 +12,11 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+type procAppMeta struct {
+	name   string
+	isGame bool
+}
 
 var (
 	win11CheckOnce sync.Once
@@ -21,6 +27,9 @@ var (
 	enumWindowsMu      sync.Mutex
 	enumWindowsSelfPID uintptr
 	enumWindowsOut     *[]WindowInfo
+	enumWindowsPIDMap  map[uint32]procAppMeta
+
+	procGetForegroundWindow = user32.NewProc("GetForegroundWindow")
 )
 
 func initEnumWindowsCB() {
@@ -93,9 +102,21 @@ func initEnumWindowsCB() {
 			}
 			cornerRadius := detectWindowCornerRadius(hwnd, maximized)
 
+			var pm procAppMeta
+			if enumWindowsPIDMap != nil {
+				if cached, ok := enumWindowsPIDMap[pid]; ok {
+					pm = cached
+				} else {
+					pm = processAppMeta(pid)
+					enumWindowsPIDMap[pid] = pm
+				}
+			}
+
 			*out = append(*out, WindowInfo{
 				Handle:       hwnd,
 				Title:        title,
+				AppName:      pm.name,
+				IsGame:       pm.isGame,
 				Bounds:       bounds,
 				CornerRadius: cornerRadius,
 				Maximized:    maximized,
@@ -115,10 +136,80 @@ func ListVisibleWindows() []WindowInfo {
 	var results []WindowInfo
 	enumWindowsSelfPID = selfPID
 	enumWindowsOut = &results
+	enumWindowsPIDMap = make(map[uint32]procAppMeta, 16)
 	procEnumWindows.Call(enumWindowsCB, 0)
 	enumWindowsOut = nil
+	enumWindowsPIDMap = nil
 	enumWindowsMu.Unlock()
 	return results
+}
+
+// ForegroundWindowInfo returns metadata (AppName, Title, IsGame, Bounds) for the
+// current non-Koma foreground window, falling back to the top visible window.
+func ForegroundWindowInfo() WindowInfo {
+	selfPID, _, _ := procGetCurrentProcessId.Call()
+	hwnd, _, _ := procGetForegroundWindow.Call()
+	if hwnd != 0 {
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		iconic, _, _ := procIsIconic.Call(hwnd)
+		var pid uint32
+		procGetWindowThreadProcess.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		if vis != 0 && iconic == 0 && pid != 0 && uintptr(pid) != selfPID {
+			var wr winRect
+			if r2, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&wr)), unsafe.Sizeof(wr)); r2 != 0 {
+				procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
+			}
+			bounds := image.Rect(int(wr.Left), int(wr.Top), int(wr.Right), int(wr.Bottom))
+			title := windowTitle(hwnd)
+			pm := processAppMeta(pid)
+			if (title != "" && title != "Program Manager") || pm.name != "" {
+				maximized := false
+				if z, _, _ := procIsZoomed.Call(hwnd); z != 0 {
+					maximized = true
+				}
+				return WindowInfo{
+					Handle:    hwnd,
+					Title:     title,
+					AppName:   pm.name,
+					IsGame:    pm.isGame,
+					Bounds:    bounds,
+					Maximized: maximized,
+				}
+			}
+		}
+	}
+	if wins := ListVisibleWindows(); len(wins) > 0 {
+		return wins[0]
+	}
+	return WindowInfo{}
+}
+
+func processAppMeta(pid uint32) procAppMeta {
+	if pid == 0 {
+		return procAppMeta{}
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return procAppMeta{}
+	}
+	defer windows.CloseHandle(h)
+
+	buf := make([]uint16, 512)
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil || size == 0 {
+		return procAppMeta{}
+	}
+	full := syscall.UTF16ToString(buf[:size])
+	name, isGame := ParseProcessImagePath(full)
+	if name == "" {
+		base := filepath.Base(full)
+		ext := filepath.Ext(base)
+		if strings.EqualFold(ext, ".exe") {
+			base = base[:len(base)-len(ext)]
+		}
+		name = strings.TrimSpace(base)
+	}
+	return procAppMeta{name: name, isGame: isGame}
 }
 
 func windowTitle(hwnd uintptr) string {

@@ -38,6 +38,28 @@ const (
 	WindowCaptureRect    WindowCaptureStyle = "rect"    // plain unmodified rectangle
 )
 
+// FullscreenCaptureMode controls what happens on Fullscreen Capture (e.g. Ctrl+Shift+S or F12):
+// silent Steam-F12-style auto-save + clipboard copy (default), silent clipboard-only copy,
+// or opening directly in the Studio editor.
+type FullscreenCaptureMode string
+
+const (
+	FullscreenSaveAndCopy FullscreenCaptureMode = "save_copy" // silent shutter: save to SaveDir + copy + Roll (default)
+	FullscreenCopyOnly    FullscreenCaptureMode = "copy"      // silent shutter: copy to clipboard + Roll only
+	FullscreenOpenStudio  FullscreenCaptureMode = "studio"    // open directly in Studio editor
+)
+
+func normalizeFullscreenCaptureMode(s string) FullscreenCaptureMode {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case string(FullscreenCopyOnly):
+		return FullscreenCopyOnly
+	case string(FullscreenOpenStudio):
+		return FullscreenOpenStudio
+	default:
+		return FullscreenSaveAndCopy
+	}
+}
+
 func normalizeWindowCaptureStyle(s string) WindowCaptureStyle {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case string(WindowCaptureShadow):
@@ -82,9 +104,10 @@ type persistedSettings struct {
 	HotkeyPin          *string           `json:"hotkey_pin,omitempty"`
 	HotkeyRepeat       *string           `json:"hotkey_repeat,omitempty"`
 	SaveDir            *string           `json:"save_dir,omitempty"`
-	SaveFormat         *string           `json:"save_format,omitempty"`
-	QuickSave          *bool             `json:"quick_save,omitempty"`
-	PersistHistory     *bool             `json:"persist_history,omitempty"`
+	SaveFormat            *string           `json:"save_format,omitempty"`
+	QuickSave             *bool             `json:"quick_save,omitempty"`
+	FullscreenCaptureMode *string           `json:"fullscreen_capture_mode,omitempty"`
+	PersistHistory        *bool             `json:"persist_history,omitempty"`
 	WindowCaptureStyle *string           `json:"window_capture_style,omitempty"`
 	PinLockAspectRatio *bool             `json:"pin_lock_aspect_ratio,omitempty"`
 	ShapeFilled        *bool             `json:"shape_filled,omitempty"`
@@ -200,6 +223,9 @@ func (a *App) LoadSettings() error {
 	if ps.QuickSave != nil {
 		a.quickSave = *ps.QuickSave
 	}
+	if ps.FullscreenCaptureMode != nil {
+		a.fullscreenMode = normalizeFullscreenCaptureMode(*ps.FullscreenCaptureMode)
+	}
 	if ps.PersistHistory != nil {
 		a.persistHistory = *ps.PersistHistory
 	}
@@ -234,6 +260,29 @@ func (a *App) LoadSettings() error {
 			applyLocal(m.Action, raw)
 		}
 	}
+	// Upgrading from an older settings.json without strip_frame: never hijack an
+	// accelerator the user already assigned to another local or global shortcut.
+	if _, hasStrip := ps.LocalShortcuts[string(LocalActionStripFrame)]; !hasStrip && a.localShortcuts[LocalActionStripFrame] != "" {
+		stripAcc := a.localShortcuts[LocalActionStripFrame]
+		conflict := false
+		for _, m := range localActionOrder {
+			if m.Action != LocalActionStripFrame && strings.EqualFold(a.localShortcuts[m.Action], stripAcc) {
+				conflict = true
+				break
+			}
+		}
+		if !conflict {
+			for _, gm := range hotkeyOrder {
+				if strings.EqualFold(a.hotkeys[gm.Action], stripAcc) {
+					conflict = true
+					break
+				}
+			}
+		}
+		if conflict {
+			a.setLocalShortcutLocked(LocalActionStripFrame, "")
+		}
+	}
 	if ps.RedactKeywords != nil {
 		a.redactKeywords = strings.TrimSpace(*ps.RedactKeywords)
 	}
@@ -266,6 +315,7 @@ func (a *App) SaveSettings() error {
 	saveDir := a.saveDir
 	saveFmt := normalizeSaveFormat(a.saveFormat)
 	quickSave := a.quickSave
+	fullscreenMode := string(normalizeFullscreenCaptureMode(string(a.fullscreenMode)))
 	persistHistory := a.persistHistory
 	winCapStyle := string(normalizeWindowCaptureStyle(string(a.windowCaptureStyle)))
 	pinLockAspect := a.pinLockAspectRatio
@@ -290,9 +340,10 @@ func (a *App) SaveSettings() error {
 	ps := persistedSettings{
 		ThemeMode:          &themeMode,
 		SaveDir:            &saveDir,
-		SaveFormat:         &saveFmt,
-		QuickSave:          &quickSave,
-		PersistHistory:     &persistHistory,
+		SaveFormat:            &saveFmt,
+		QuickSave:             &quickSave,
+		FullscreenCaptureMode: &fullscreenMode,
+		PersistHistory:        &persistHistory,
 		WindowCaptureStyle: &winCapStyle,
 		PinLockAspectRatio: &pinLockAspect,
 		ShapeFilled:        &shapeFilled,
@@ -601,6 +652,32 @@ func (a *App) SetQuickSave(on bool) {
 	a.quickSave = on
 	a.mu.Unlock()
 	_ = a.SaveSettings()
+}
+
+// FullscreenCaptureMode returns the configured landing action for Fullscreen Capture.
+func (a *App) FullscreenCaptureMode() FullscreenCaptureMode {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return normalizeFullscreenCaptureMode(string(a.fullscreenMode))
+}
+
+// SetFullscreenCaptureMode updates and persists the Fullscreen Capture landing mode.
+func (a *App) SetFullscreenCaptureMode(mode FullscreenCaptureMode) {
+	mode = normalizeFullscreenCaptureMode(string(mode))
+	a.mu.Lock()
+	a.fullscreenMode = mode
+	a.mu.Unlock()
+	_ = a.SaveSettings()
+}
+
+// OpenSaveDir opens the effective screenshot save directory in Explorer/Finder.
+func (a *App) OpenSaveDir() {
+	dir := a.EffectiveSaveDir()
+	if dir == "" {
+		return
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	_ = mygo.Shell.OpenPath(dir)
 }
 
 // OpenAtLogin reports whether Koma is configured to launch automatically at OS login.

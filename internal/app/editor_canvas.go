@@ -199,6 +199,9 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 
 		case ui.InputPointerDown:
 			e.captureOpen = false
+			if !e.rollStripMode {
+				e.historyOpen = false
+			}
 			if ev.Button == 1 && e.cutoutDragging {
 				e.cutoutDragging = false
 				return true
