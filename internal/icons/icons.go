@@ -299,4 +299,9 @@ var (
 		`<g fill="none" stroke="currentColor" stroke-width="1.72"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2" opacity=".5"/><circle cx="19" cy="12" r="2"/></g>`,
 		`<circle cx="5" cy="12" r="2.25" fill="currentColor"/><circle cx="12" cy="12" r="2.25" fill="currentColor" opacity=".55"/><circle cx="19" cy="12" r="2.25" fill="currentColor"/>`,
 	)
+	// Translate: Solar-matched duotone bilingual script glyph (文 ↔ A) for AI Screenshot Translate
+	Translate = pair(
+		`<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.72"><path d="M4 6.2H13.6M8.8 4V6.2M11.6 6.2C10.9 9.5 8.8 12.1 5.2 13.7M6.8 9.2C7.9 10.8 9.5 12.1 11.4 13.1"/><path d="M13.2 20L16.8 11.6L20.4 20M14.4 17.3H19.2" opacity=".58"/></g>`,
+		`<rect x="2.6" y="3.2" width="11.6" height="11.6" rx="3.2" fill="currentColor" opacity=".24"/><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.05"><path d="M4.6 6.4H12.2M8.4 4.5V6.4M10.8 6.4C10.1 9.2 8.4 11.4 5.3 12.8M6.6 8.9C7.6 10.3 9 11.5 10.7 12.4"/><path d="M13.2 20L16.8 11.8L20.4 20M14.5 17.4H19.1"/></g>`,
+	)
 )

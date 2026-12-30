@@ -22,6 +22,7 @@ import (
 
 	"koma/internal/canvas"
 	"koma/internal/ocr"
+	"koma/internal/translate"
 	"koma/internal/winapi"
 )
 
@@ -147,6 +148,11 @@ type App struct {
 	// Custom sensitive keywords for offline smart redaction (comma/newline separated)
 	redactKeywords string
 
+	// AI text translation configuration & optional deterministic test hooks
+	translateCfg        translate.Config
+	translateBlocksHook func(ctx context.Context, cfg translate.Config, sources []string, target translate.TargetLang, onUpdate func(translate.StreamUpdate)) (translate.StreamUpdate, error)
+	translateTextHook   func(ctx context.Context, cfg translate.Config, text string, target translate.TargetLang, onUpdate func(string)) (string, error)
+
 	// Auto-updater state (backed by MyGo's native updater plugin when running)
 	updaterReady     bool
 	autoCheckUpdates bool
@@ -194,6 +200,7 @@ func New() *App {
 		pinLockAspectRatio: true,
 		overlayToolbar:     defaultOverlayToolbarConfig(),
 		ocrEngine:          ocr.EngineSystem,
+		translateCfg:       translate.DefaultConfig(),
 		hotkeys:            hotkeys,
 		localShortcuts:     localShortcuts,
 		localBindings:      localBindings,
@@ -385,6 +392,7 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 	items = append(items,
 		trayItem("长截图", a.Hotkey(HotkeyLong), func() { a.StartLongCapture(true) }),
 		trayItem("文字识别", a.Hotkey(HotkeyOCR), func() { a.StartOCRCapture(true) }),
+		trayItem("截图翻译", a.Hotkey(HotkeyTranslate), func() { a.StartTranslateCapture(true) }),
 		trayItem("全屏截图", a.Hotkey(HotkeyFull), a.CaptureFullscreenFromTray),
 		trayItem("延时截图 (3 秒)", a.Hotkey(HotkeyDelay), func() { a.StartDelayedCapture(3) }),
 		mygo.Separator(),

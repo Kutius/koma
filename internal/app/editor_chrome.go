@@ -528,14 +528,18 @@ func (e *EditorState) renderStudioCommandConsole(c *ui.Context, tk appleTokens) 
 
 				glassSep(c, tk.inks)
 
-				// Cluster 3: Output & Finish (OCR / Pin / Save / 10% Sapphire Copy CTA)
+				// Cluster 3: Output & Finish (OCR / Translate / Pin / Save / 10% Sapphire Copy CTA)
+				txActive := e.liveOCR.Active && (e.liveOCR.tx.Active || e.liveOCR.tx.PendingAfterOCR)
 				ocrTip := FormatHotkeyTooltip("提取文字", e.app.LocalShortcut(LocalActionOCR))
 				if e.app.OCRAutoCopy() {
 					ocrTip += " · 自动复制（按住 " + altModLabel + " 点击留在画面选字）"
 				}
-				if glassToolBtnSized(c, tk.inks, btnSize, btnIcon-0.5, icons.OCR, "提取文字", ocrTip, e.liveOCR.Active, false, "") {
+				if glassToolBtnSized(c, tk.inks, btnSize, btnIcon-0.5, icons.OCR, "提取文字", ocrTip, e.liveOCR.Active && !txActive, false, "") {
 					e.liveOCRSkipAutoCopy = c.Modifiers()&ui.Alt != 0
 					e.toggleLiveOCR()
+				}
+				if glassToolBtnSized(c, tk.inks, btnSize, btnIcon-0.5, icons.Translate, "翻译", FormatHotkeyTooltip("截图翻译", e.app.LocalShortcut(LocalActionTranslate)), txActive, false, "") {
+					e.toggleLiveTranslate()
 				}
 				if glassToolBtnSized(c, tk.inks, btnSize, btnIcon-0.5, icons.Pin, "贴图", FormatHotkeyTooltip("贴图到桌面", e.app.LocalShortcut(LocalActionPin)), false, false, "") {
 					e.pinComposite()
@@ -907,6 +911,7 @@ func (e *EditorState) renderStudioContextualRibbon(c *ui.Context, tk appleTokens
 				if e.liveOCR.Active {
 					renderLiveOCRSubControls(c, e.app, &e.liveOCR, tk.inks, liveOCRBarCallbacks{
 						KeyPrefix: "studio-ocr",
+						Dark:      tk.dark,
 						OnSwitchEngine: func(next ocr.Engine) {
 							e.startLiveOCR(next, true)
 						},
@@ -918,6 +923,24 @@ func (e *EditorState) renderStudioContextualRibbon(c *ui.Context, tk appleTokens
 						},
 						OnOpenTextWindow: func() {
 							e.openLiveOCRTextWindow()
+						},
+						OnEnterOCR: func() {
+							e.liveOCRHost().EnterOCRMode()
+						},
+						OnEnterTranslate: func() {
+							e.enterLiveTranslate(false)
+						},
+						OnCycleTarget: func() {
+							e.liveOCRHost().CycleTranslateTarget()
+						},
+						OnCopyTranslated: func() {
+							e.copyLiveTranslateText()
+						},
+						OnPinTranslated: func() {
+							e.pinLiveTranslate()
+						},
+						OnOpenTranslateSettings: func() {
+							e.OpenSettingsTab(settingsTabTranslate)
 						},
 					})
 					return
@@ -1036,6 +1059,25 @@ func (e *EditorState) renderStudioLiveOCRSelectionPill(c *ui.Context, tk appleTo
 	e.liveOCRHost().RenderSelectionPill(
 		c, "studio-ocr-copy-pill", e.panX, e.panY, e.zoom, e.zoom, viewW, viewH,
 		avoid, tk.glass, tk.inks, e.baseImg.Bounds(),
+	)
+}
+
+func (e *EditorState) renderStudioTranslateLens(c *ui.Context, tk appleTokens) {
+	if e.baseImg == nil {
+		return
+	}
+	viewW, viewH := c.Size()
+	if viewW <= 0 || viewH <= 0 {
+		return
+	}
+	dw, dh := e.docSize()
+	docRect := ui.Rect{X: e.panX, Y: e.panY, W: float32(dw) * e.zoom, H: float32(dh) * e.zoom}
+	avoid := []ui.Rect{
+		{X: 0, Y: 0, W: viewW, H: 60},
+		{X: 0, Y: viewH - 124, W: viewW, H: 124},
+	}
+	e.liveOCRHost().RenderTranslateLens(
+		c, "studio-tx", docRect, viewW, viewH, avoid, tk.glass.Kind, false,
 	)
 }
 

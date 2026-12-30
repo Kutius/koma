@@ -14,13 +14,14 @@ import (
 type HotkeyAction string
 
 const (
-	HotkeyArea   HotkeyAction = "area"
-	HotkeyLong   HotkeyAction = "long"
-	HotkeyOCR    HotkeyAction = "ocr"
-	HotkeyFull   HotkeyAction = "full"
-	HotkeyDelay  HotkeyAction = "delay"
-	HotkeyPin    HotkeyAction = "pin"
-	HotkeyRepeat HotkeyAction = "repeat"
+	HotkeyArea      HotkeyAction = "area"
+	HotkeyLong      HotkeyAction = "long"
+	HotkeyOCR       HotkeyAction = "ocr"
+	HotkeyTranslate HotkeyAction = "translate"
+	HotkeyFull      HotkeyAction = "full"
+	HotkeyDelay     HotkeyAction = "delay"
+	HotkeyPin       HotkeyAction = "pin"
+	HotkeyRepeat    HotkeyAction = "repeat"
 )
 
 // LocalAction identifies one of Koma's configurable in-app shortcuts (overlay & Studio).
@@ -28,6 +29,7 @@ type LocalAction string
 
 const (
 	LocalActionOCR         LocalAction = "ocr"
+	LocalActionTranslate   LocalAction = "translate"
 	LocalActionPin         LocalAction = "pin"
 	LocalActionLongCapture LocalAction = "long_capture"
 	LocalActionStripFrame  LocalAction = "strip_frame"
@@ -49,6 +51,7 @@ var hotkeyOrder = []hotkeyMeta{
 	{HotkeyArea, "区域截图", DefaultHotkeyArea},
 	{HotkeyLong, "滚动长截图", DefaultHotkeyLong},
 	{HotkeyOCR, "文字识别", DefaultHotkeyOCR},
+	{HotkeyTranslate, "截图翻译", DefaultHotkeyTranslate},
 	{HotkeyFull, "全屏截图", DefaultHotkeyFull},
 	{HotkeyDelay, "延时 3 秒截图", DefaultHotkeyDelay},
 	{HotkeyPin, "从剪贴板贴图", DefaultHotkeyPin},
@@ -63,6 +66,7 @@ type localActionMeta struct {
 
 var localActionOrder = []localActionMeta{
 	{LocalActionOCR, "提取文字", DefaultLocalOCR},
+	{LocalActionTranslate, "翻译文字", DefaultLocalTranslate},
 	{LocalActionPin, "贴图到桌面", DefaultLocalPin},
 	{LocalActionLongCapture, "转为长截图", DefaultLocalLongCapture},
 	{LocalActionStripFrame, "加入多图拼接", DefaultLocalStripFrame},
@@ -228,6 +232,9 @@ func (a *App) SetLocalShortcut(action LocalAction, acc string) error {
 				if m.Action == HotkeyOCR && action == LocalActionOCR {
 					return fmt.Errorf("快捷键 %s 已设为全局「文字识别」，截图时可直接按下触发", FormatHotkeyDisplay(canonical))
 				}
+				if m.Action == HotkeyTranslate && action == LocalActionTranslate {
+					return fmt.Errorf("快捷键 %s 已设为全局「截图翻译」，截图时可直接按下触发", FormatHotkeyDisplay(canonical))
+				}
 				return fmt.Errorf("快捷键 %s 已被全局「%s」使用", FormatHotkeyDisplay(canonical), m.Label)
 			}
 		}
@@ -289,6 +296,8 @@ func (a *App) hotkeyHandler(action HotkeyAction) func() {
 		return func() { a.StartLongCapture(false) }
 	case HotkeyOCR:
 		return func() { a.StartOCRCapture(false) }
+	case HotkeyTranslate:
+		return func() { a.StartTranslateCapture(false) }
 	case HotkeyFull:
 		return func() { a.CaptureFullscreen(false) }
 	case HotkeyDelay:

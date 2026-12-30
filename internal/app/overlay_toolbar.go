@@ -153,6 +153,8 @@ func (p *overlayPane) overlayActionTooltip(appRef *App, spec overlayToolbarItemS
 			ocrTip += " · 自动复制（按住 " + altModLabel + " 点击留在画面选字）"
 		}
 		return ocrTip
+	case ToolbarItemTranslate:
+		return FormatHotkeyTooltip("截图翻译", appRef.LocalShortcut(LocalActionTranslate))
 	case ToolbarItemPin:
 		return FormatHotkeyTooltip("贴图到桌面", appRef.LocalShortcut(LocalActionPin))
 	case ToolbarItemEditStudio:
@@ -177,6 +179,9 @@ func (p *overlayPane) runOverlayToolbarAction(c *ui.Context, id OverlayToolbarIt
 	case ToolbarItemOCR:
 		p.liveOCRSkipAutoCopy = c.Modifiers()&ui.Alt != 0
 		p.toggleLiveOCR(viewW, viewH)
+		return p.session.isClosed()
+	case ToolbarItemTranslate:
+		p.toggleLiveTranslate(viewW, viewH)
 		return p.session.isClosed()
 	case ToolbarItemPin:
 		if stripCnt > 0 {
@@ -246,7 +251,10 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		if excludeLong && spec.ID == ToolbarItemLongCapture {
 			continue
 		}
-		tempVisible := (spec.ID == ToolbarItemStrip && stripCnt > 0) || (spec.ID == ToolbarItemOCR && p.liveOCR.Active)
+		txActive := p.liveOCR.Active && (p.liveOCR.tx.Active || p.liveOCR.tx.PendingAfterOCR)
+		tempVisible := (spec.ID == ToolbarItemStrip && stripCnt > 0) ||
+			(spec.ID == ToolbarItemOCR && p.liveOCR.Active && !txActive) ||
+			(spec.ID == ToolbarItemTranslate && txActive)
 		if cfg.IsPinned(spec.ID) || tempVisible {
 			visibleActions = append(visibleActions, spec)
 		}
@@ -285,6 +293,9 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 	}
 	if p.liveOCR.Active && !cfg.IsPinned(ToolbarItemOCR) {
 		layoutSig |= 1 << 26
+	}
+	if p.liveOCR.Active && (p.liveOCR.tx.Active || p.liveOCR.tx.PendingAfterOCR) && !cfg.IsPinned(ToolbarItemTranslate) {
+		layoutSig |= 1 << 27
 	}
 
 	iconCount := len(pinnedTools) + 1 + len(visibleActions) + 1 // tools + More + actions + Close
@@ -372,7 +383,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		renderToolSlot := func(spec overlayToolbarItemSpec) {
 			active := p.activeTool == spec.Tool || (spec.Tool == canvas.ToolArrow && p.activeTool == canvas.ToolLine)
 			tip := fmt.Sprintf("%s (%s)", spec.Tool.Name(), spec.Tool.Shortcut())
-			clicked, rClicked, bounds := glassToolBtnSizedInteract(c, inks, 32, 17, spec.Icon, spec.Label, tip, active, false, "qq-tool")
+			clicked, rClicked, bounds := glassToolBtnSizedInteract(c.Key("qq-tool-"+string(spec.ID)), inks, 32, 17, spec.Icon, spec.Label, tip, active, false, "qq-tool")
 			if clicked {
 				p.moreMenuOpen = false
 				p.barCtxOpen = false
@@ -395,7 +406,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		if !hasFolded {
 			moreTip = "自定义工具栏"
 		}
-		moreClicked, moreRClicked, mBounds := glassToolBtnSizedInteract(c, inks, 32, 17, icons.More, "更多", moreTip, p.moreMenuOpen, false, "")
+		moreClicked, moreRClicked, mBounds := glassToolBtnSizedInteract(c.Key("qq-more"), inks, 32, 17, icons.More, "更多", moreTip, p.moreMenuOpen, false, "")
 		moreBtnBounds = mBounds
 		if moreClicked {
 			p.barCtxOpen = false
@@ -415,16 +426,16 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		}
 
 		if showHistory {
-			glassSep(c, inks)
+			glassSep(c.Key("qq-sep-hist"), inks)
 			if showUndo {
-				if glassToolBtnDisabled(c, inks, icons.Undo, "撤销", primaryShortcutTip("撤销", "Z"), len(p.undoStack) == 0) {
+				if glassToolBtnDisabled(c.Key("qq-undo"), inks, icons.Undo, "撤销", primaryShortcutTip("撤销", "Z"), len(p.undoStack) == 0) {
 					p.moreMenuOpen = false
 					p.barCtxOpen = false
 					p.undo()
 				}
 			}
 			if showRedo {
-				if glassToolBtnDisabled(c, inks, icons.Redo, "重做", "重做 ("+redoShortcutLabel+")", len(p.redoStack) == 0) {
+				if glassToolBtnDisabled(c.Key("qq-redo"), inks, icons.Redo, "重做", "重做 ("+redoShortcutLabel+")", len(p.redoStack) == 0) {
 					p.moreMenuOpen = false
 					p.barCtxOpen = false
 					p.redo()
@@ -432,12 +443,15 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			}
 		}
 
-		glassSep(c, inks)
+		glassSep(c.Key("qq-sep-act"), inks)
 
 		for _, spec := range visibleActions {
-			active := (spec.ID == ToolbarItemStrip && stripCnt > 0) || (spec.ID == ToolbarItemOCR && p.liveOCR.Active)
+			txActive := p.liveOCR.Active && (p.liveOCR.tx.Active || p.liveOCR.tx.PendingAfterOCR)
+			active := (spec.ID == ToolbarItemStrip && stripCnt > 0) ||
+				(spec.ID == ToolbarItemOCR && p.liveOCR.Active && !txActive) ||
+				(spec.ID == ToolbarItemTranslate && txActive)
 			tip := p.overlayActionTooltip(appRef, spec, stripCnt)
-			clicked, rClicked, bounds := glassToolBtnSizedInteract(c, inks, 32, 17, spec.Icon, spec.Label, tip, active, false, "")
+			clicked, rClicked, bounds := glassToolBtnSizedInteract(c.Key("qq-act-"+string(spec.ID)), inks, 32, 17, spec.Icon, spec.Label, tip, active, false, "")
 			if clicked {
 				p.moreMenuOpen = false
 				p.barCtxOpen = false
@@ -473,7 +487,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 				return
 			}
 		}
-		if glassToolBtn(c, inks, icons.Close, "取消", "取消 (Esc)", false, true) {
+		if glassToolBtn(c.Key("qq-close"), inks, icons.Close, "取消", "取消 (Esc)", false, true) {
 			p.session.closeAll()
 			return
 		}
@@ -556,6 +570,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 			if p.liveOCR.Active {
 				renderLiveOCRSubControls(c, p.session.app, &p.liveOCR, inks, liveOCRBarCallbacks{
 					KeyPrefix: "qq-ocr",
+					Dark:      p.barKind == glasswork.KindDark,
 					OnSwitchEngine: func(next ocr.Engine) {
 						p.startLiveOCR(viewW, viewH, next, true)
 					},
@@ -571,6 +586,28 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 					},
 					OnOpenTextWindow: func() {
 						p.openLiveOCRTextWindow(viewW, viewH)
+					},
+					OnEnterOCR: func() {
+						p.liveOCRHost(viewW, viewH).EnterOCRMode()
+					},
+					OnEnterTranslate: func() {
+						p.enterLiveTranslate(viewW, viewH, false)
+					},
+					OnCycleTarget: func() {
+						p.liveOCRHost(viewW, viewH).CycleTranslateTarget()
+					},
+					OnCopyTranslated: func() {
+						p.copyLiveTranslateText(true)
+					},
+					OnPinTranslated: func() {
+						p.pinLiveTranslate(viewW, viewH)
+					},
+					OnOpenTranslateSettings: func() {
+						app := p.session.app
+						p.session.closeAll()
+						if app != nil {
+							app.ShowSettingsTab(settingsTabTranslate)
+						}
 					},
 				})
 				return
@@ -960,6 +997,36 @@ func (p *overlayPane) renderLiveOCRSelectionPill(c *ui.Context, viewW, viewH flo
 	p.liveOCRHost(viewW, viewH).RenderSelectionPill(
 		c, "qq-ocr-copy-pill", 0, 0, viewW/iw, viewH/ih, viewW, viewH,
 		avoid, surf, inks, p.capture.Image.Bounds(),
+	)
+}
+
+func (p *overlayPane) renderOverlayTranslateLens(c *ui.Context, viewW, viewH float32) {
+	if p.capture.Image == nil || viewW <= 0 || viewH <= 0 {
+		return
+	}
+	x0, y0, x1, y1 := p.normSel()
+	selDip := ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+
+	mainW := p.measuredMainW
+	if mainW < 120 {
+		mainW = 524
+	}
+	subW := p.measuredSubW
+	if subW < 120 {
+		subW = 480
+	}
+	barX, barY, subX, subY, _ := ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW, true)
+	avoid := []ui.Rect{
+		{X: barX, Y: barY, W: mainW, H: 44},
+		{X: subX, Y: subY, W: subW, H: 40},
+	}
+
+	kind := p.barKind
+	if !p.hasBarKind {
+		kind = glasswork.KindDark
+	}
+	p.liveOCRHost(viewW, viewH).RenderTranslateLens(
+		c, "qq-tx", selDip, viewW, viewH, avoid, kind, true,
 	)
 }
 

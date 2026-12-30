@@ -30,6 +30,7 @@ const (
 	ToolbarItemLongCapture OverlayToolbarItem = "long_capture"
 	ToolbarItemStrip       OverlayToolbarItem = "strip"
 	ToolbarItemOCR         OverlayToolbarItem = "ocr"
+	ToolbarItemTranslate   OverlayToolbarItem = "translate"
 	ToolbarItemPin         OverlayToolbarItem = "pin"
 	ToolbarItemEditStudio  OverlayToolbarItem = "edit_studio"
 	ToolbarItemSave        OverlayToolbarItem = "save"
@@ -82,6 +83,7 @@ var overlayToolbarItemOrder = []overlayToolbarItemSpec{
 	{ID: ToolbarItemLongCapture, Group: toolbarGroupAction, LocalAction: LocalActionLongCapture, Icon: icons.LongCapture, Label: "长截图", MenuLabel: "滚动长截图"},
 	{ID: ToolbarItemStrip, Group: toolbarGroupAction, LocalAction: LocalActionStripFrame, Icon: icons.Strip, Label: "加入拼图", MenuLabel: "加入拼图"},
 	{ID: ToolbarItemOCR, Group: toolbarGroupAction, LocalAction: LocalActionOCR, Icon: icons.OCR, Label: "提取文字", MenuLabel: "提取文字"},
+	{ID: ToolbarItemTranslate, Group: toolbarGroupAction, LocalAction: LocalActionTranslate, Icon: icons.Translate, Label: "翻译", MenuLabel: "截图翻译"},
 	{ID: ToolbarItemPin, Group: toolbarGroupAction, LocalAction: LocalActionPin, Icon: icons.Pin, Label: "贴图", MenuLabel: "贴图到桌面"},
 	{ID: ToolbarItemEditStudio, Group: toolbarGroupAction, LocalAction: LocalActionEditStudio, Icon: icons.EditStudio, Label: "编辑", MenuLabel: "在工作台编辑"},
 	{ID: ToolbarItemSave, Group: toolbarGroupAction, Icon: icons.Save, Label: "保存", MenuLabel: "保存"},

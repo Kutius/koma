@@ -1,0 +1,474 @@
+package app
+
+import (
+	"context"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+	"weak"
+
+	"github.com/egoist/mygo/ui"
+
+	"koma/internal/canvas"
+	"koma/internal/translate"
+	"koma/internal/winapi"
+)
+
+func TestTranslateLensLayoutBoundsAndLargeWebpageAvoidance(t *testing.T) {
+	cases := []struct {
+		name           string
+		sel            ui.Rect
+		viewW, viewH   float32
+		dragX, dragY   float32
+		collapsed      bool
+		expectInside   bool
+		checkNoOverlap bool
+	}{
+		{"small_mid_exterior_right", ui.Rect{X: 100, Y: 90, W: 440, H: 300}, 1280, 760, 0, 0, false, false, true},
+		{"right_edge_flips_left", ui.Rect{X: 720, Y: 90, W: 520, H: 320}, 1280, 760, 0, 0, false, false, true},
+		{"wide_short_strip", ui.Rect{X: 60, Y: 80, W: 1140, H: 150}, 1280, 760, 0, 0, false, false, true},
+		{"large_webpage_85pct", ui.Rect{X: 40, Y: 36, W: 1200, H: 660}, 1280, 760, 0, 0, false, true, true},
+		{"exact_fullscreen_1080p", ui.Rect{X: 0, Y: 0, W: 1920, H: 1080}, 1920, 1080, 0, 0, false, true, true},
+		{"compact_860x520_fullscreen", ui.Rect{X: 0, Y: 0, W: 860, H: 520}, 860, 520, 0, 0, false, true, true},
+		{"dragged_clamped_fullscreen", ui.Rect{X: 0, Y: 0, W: 1280, H: 760}, 1280, 760, -2000, -1000, false, true, false},
+		{"collapsed_pill_fullscreen", ui.Rect{X: 0, Y: 0, W: 1280, H: 760}, 1280, 760, 0, 0, true, true, false},
+	}
+
+	for _, tc := range cases {
+		barX, barY, subX, subY, _ := ComputeToolbarLayout(
+			tc.sel.X, tc.sel.Y, tc.sel.X+tc.sel.W, tc.sel.Y+tc.sel.H,
+			tc.viewW, tc.viewH, 540, 440, true,
+		)
+		avoid := []ui.Rect{
+			{X: barX, Y: barY, W: 540, H: 44},
+			{X: subX, Y: subY, W: 440, H: 40},
+		}
+		got, inside := ComputeTranslateLensLayout(tc.sel, tc.viewW, tc.viewH, avoid, tc.dragX, tc.dragY, tc.collapsed)
+		if inside != tc.expectInside {
+			t.Errorf("%s: dockedInside=%v, want %v (rect=%+v)", tc.name, inside, tc.expectInside, got)
+		}
+		if got.X < 15.5 || got.X+got.W > tc.viewW-15.5 {
+			t.Errorf("%s: lens X=[%.1f, %.1f] outside viewport [16, %.1f]", tc.name, got.X, got.X+got.W, tc.viewW-16)
+		}
+		if got.Y < 15.5 || got.Y+got.H > tc.viewH-15.5 {
+			t.Errorf("%s: lens Y=[%.1f, %.1f] outside viewport [16, %.1f]", tc.name, got.Y, got.Y+got.H, tc.viewH-16)
+		}
+		if tc.checkNoOverlap {
+			for idx, a := range avoid {
+				ox := got.X < a.X+a.W && got.X+got.W > a.X
+				oy := got.Y < a.Y+a.H && got.Y+got.H > a.Y
+				if ox && oy {
+					t.Errorf("%s: lens %+v overlaps toolbar[%d] %+v", tc.name, got, idx, a)
+				}
+			}
+		}
+	}
+}
+
+func TestTranslateSettingsPersistenceEncryptsAPIKey(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "settings.json")
+	secret := "sk-koma-secret-dpapi-test-42"
+
+	a := New()
+	a.SetSettingsPath(cfgPath)
+	a.SetTranslateConfig(translate.Config{
+		Provider:   translate.ProviderDeepSeek,
+		BaseURL:    "https://api.deepseek.com/v1",
+		Model:      "deepseek-chat",
+		APIKey:     secret,
+		TargetLang: translate.LangJA,
+		SmartFlip:  false,
+	})
+
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read settings.json: %v", err)
+	}
+	if strings.Contains(string(raw), secret) {
+		t.Fatalf("settings.json persisted API key in plaintext!")
+	}
+
+	reloaded := New()
+	reloaded.SetSettingsPath(cfgPath)
+	if err := reloaded.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings failed: %v", err)
+	}
+	got := reloaded.TranslateConfig()
+	if got.APIKey != secret {
+		t.Fatalf("reloaded APIKey = %q, want %q", got.APIKey, secret)
+	}
+	if got.Provider != translate.ProviderDeepSeek || got.TargetLang != translate.LangJA || got.SmartFlip {
+		t.Fatalf("reloaded translate config mismatch: %+v", got)
+	}
+}
+
+func TestOverlayTranslateStreamingMicroIsolationAndCancelOnClose(t *testing.T) {
+	a := New()
+	a.SetOCRDataDir(t.TempDir())
+	var copied string
+	a.clipboardWriteHook = func(s string) { copied = s }
+
+	a.translateBlocksHook = func(_ context.Context, _ translate.Config, sources []string, _ translate.TargetLang, onUpdate func(translate.StreamUpdate)) (translate.StreamUpdate, error) {
+		out := make([]string, len(sources))
+		for i := range sources {
+			out[i] = "译文段落：" + sources[i]
+		}
+		upd := translate.StreamUpdate{Blocks: out, MatchedMarkers: true, Done: true}
+		if onUpdate != nil {
+			onUpdate(upd)
+		}
+		return upd, nil
+	}
+	a.translateTextHook = func(_ context.Context, _ translate.Config, text string, _ translate.TargetLang, onUpdate func(string)) (string, error) {
+		res := "微译：" + text
+		if onUpdate != nil {
+			onUpdate(res)
+		}
+		return res, nil
+	}
+
+	img := GenerateSampleCanvas()
+	ov := NewTestOverlayView(a, img, canvas.ToolSelect)
+	tt := newFastUITester(ov.View, 1120, 680)
+	ov.ApplyLiveOCRResultForTest(sampleDarkLiveOCRResult())
+	tt.Frame()
+
+	// 1. Live Text [原文] micro-selection translate inside floating quick pill
+	ov.pane.liveOCR.SelectAll()
+	tt.Frame()
+	if err := tt.Click("微译选中文字"); err != nil {
+		t.Fatalf("expected 微译选中文字 button in Live Text selection pill: %v", err)
+	}
+	// Drain micro-translation goroutine result across a couple of frames
+	for range 12 {
+		tt.Frame()
+		if ov.pane.liveOCR.tx.MicroResult != "" {
+			break
+		}
+		sleepMs(10)
+	}
+	if !strings.HasPrefix(ov.pane.liveOCR.tx.MicroResult, "微译：") {
+		t.Fatalf("expected micro translation result, got %q (err=%q)", ov.pane.liveOCR.tx.MicroResult, ov.pane.liveOCR.tx.MicroErr)
+	}
+
+	// 2. Switch to [译文] Magnetic Liquid Glass Lens via sliding segment control
+	if err := tt.Click("译文"); err != nil {
+		t.Fatalf("click 译文 segment failed: %v", err)
+	}
+	for range 20 {
+		tt.Frame()
+		if ov.pane.liveOCR.tx.HasTranslatedText() {
+			break
+		}
+		sleepMs(10)
+	}
+	if !ov.pane.liveOCR.tx.Active || !ov.pane.liveOCR.tx.HasTranslatedText() {
+		t.Fatalf("expected active translation lens with translated text, active=%v err=%q", ov.pane.liveOCR.tx.Active, ov.pane.liveOCR.tx.ErrMsg)
+	}
+
+	// 3. Click isolation: clicking Lens padding must NOT leak to overlay surface or clear selection
+	lr := ov.pane.liveOCR.tx.LastLensRect
+	if lr.W < 200 || lr.H < 120 {
+		t.Fatalf("expected non-empty LastLensRect, got %+v", lr)
+	}
+	tt.ClickAt(lr.X+4, lr.Y+4)
+	if !ov.HasSelection() || !ov.pane.liveOCR.tx.Active {
+		t.Fatalf("click on translation lens leaked through and dismissed selection/lens")
+	}
+
+	// 4. Copy full translation via Lens CTA closes overlay and populates clipboard
+	if err := tt.Click("复制全部译文"); err != nil {
+		t.Fatalf("click 复制全部译文 failed: %v", err)
+	}
+	if !strings.Contains(copied, "译文段落：") {
+		t.Fatalf("expected translated copy in clipboard, got %q", copied)
+	}
+	if !ov.Closed() {
+		t.Fatalf("expected overlay to close cleanly after 复制全部译文")
+	}
+
+	// 5. Closing an overlay mid-stream cancels the in-flight HTTP context immediately
+	var canceled atomic.Bool
+	blockCh := make(chan struct{})
+	a2 := New()
+	a2.translateBlocksHook = func(ctx context.Context, _ translate.Config, _ []string, _ translate.TargetLang, _ func(translate.StreamUpdate)) (translate.StreamUpdate, error) {
+		close(blockCh)
+		<-ctx.Done()
+		canceled.Store(true)
+		return translate.StreamUpdate{}, ctx.Err()
+	}
+	ov2 := NewTestOverlayView(a2, img, canvas.ToolSelect)
+	tt2 := newFastUITester(ov2.View, 1120, 680)
+	ov2.ApplyLiveOCRResultForTest(sampleDarkLiveOCRResult())
+	tt2.Frame()
+	ov2.pane.enterLiveTranslate(1120, 680, false)
+	<-blockCh
+	ov2.pane.session.closeAll()
+	for range 20 {
+		if canceled.Load() {
+			break
+		}
+		sleepMs(10)
+	}
+	if !canceled.Load() {
+		t.Fatalf("expected closing overlay to cancel in-flight translation context")
+	}
+}
+
+func TestOverlayTranslateUnconfiguredShowsInlineSetupCard(t *testing.T) {
+	a := New()
+	a.SetOCRDataDir(t.TempDir())
+	// Explicitly pick an API-key provider with an empty key so the inline setup card triggers
+	// (default provider is zero-config free Google Translate).
+	a.SetTranslateConfig(translate.Config{
+		Provider: translate.ProviderDeepSeek,
+		APIKey:   "",
+	})
+	img := GenerateSampleCanvas()
+	ov := NewTestOverlayView(a, img, canvas.ToolSelect)
+	tt := newFastUITester(ov.View, 1120, 680)
+	ov.ApplyLiveOCRResultForTest(sampleDarkLiveOCRResult())
+	tt.Frame()
+
+	ov.pane.enterLiveTranslate(1120, 680, false)
+	tt.Frame()
+	if !ov.pane.liveOCR.tx.NotConfigured {
+		t.Fatalf("expected NotConfigured=true when API key is blank for DeepSeek")
+	}
+	if !tt.HasText("当前翻译服务尚未配置") || !tt.HasText("改用免费 Google 翻译") || !tt.HasText("探测本机 Ollama") {
+		t.Fatalf("expected inline setup card in unconfigured lens, got texts: %q", tt.Texts())
+	}
+}
+
+func TestTranslatePinViewToggleAndGCReclaim(t *testing.T) {
+	a := New()
+	a.skipPinNativeWindowForTest = true
+	var copied string
+	a.clipboardWriteHook = func(s string) { copied = s }
+
+	srcImg := GenerateSampleCanvas()
+	pw := a.OpenTranslatePin(srcImg, nil, "硬件加速与渲染管线\n\n在复杂桌面背景上自动保障对比度。", "Hardware Acceleration\nAdaptive Optical Contrast", "自动 → 简中", 1.0)
+	if pw == nil {
+		t.Fatalf("expected non-nil translate PinWindow")
+	}
+	tt := newFastUITester(pw.view, 400, 300)
+	if !tt.HasText("原图") || !tt.HasText("对照") {
+		t.Fatalf("expected 原图 and 对照 pills on translate PinWindow, got %q", tt.Texts())
+	}
+
+	// Space toggles to original image preview and lazily decodes GPU bitmap
+	tt.Key(0, ui.KeySpace)
+	if !pw.txShowImage || pw.bmp == nil {
+		t.Fatalf("expected Space to toggle original image preview on translate pin: showImg=%v bmp=%v", pw.txShowImage, pw.bmp != nil)
+	}
+	bmpWeak := weak.Make(pw.bmp)
+
+	// Toggle back & copy via primaryMod+C
+	tt.Key(0, ui.KeySpace)
+	tt.Key(primaryMod, ui.KeyC)
+	if !strings.Contains(copied, "硬件加速与渲染管线") {
+		t.Fatalf("expected Ctrl+C on translate pin to copy translated text, got %q", copied)
+	}
+
+	// Releasing resources drops pngBytes, bmp, and strings cleanly for GC
+	pw.releaseResources()
+	if pw.bmp != nil || pw.pngBytes != nil || pw.txTranslated != "" {
+		t.Fatalf("expected releaseResources to clear translate pin buffers")
+	}
+	runtime.GC()
+	runtime.GC()
+	if bmpWeak.Value() != nil {
+		t.Fatalf("expected translate pin bitmap to be garbage collected after releaseResources")
+	}
+	runtime.KeepAlive(pw)
+}
+
+func TestTranslateSettingsTabRendersCleanly(t *testing.T) {
+	a := New()
+	ed := NewEditorState(a)
+	ed.OpenSettingsTab(settingsTabTranslate)
+	tt := newFastUITester(ed.View, 1180, 760)
+	if !tt.HasText("Google 翻译（免费）") || !tt.HasText("开箱即用") || !tt.HasText("中英智能翻转") || !tt.HasText("测试连接") {
+		t.Fatalf("expected free Google Translate default settings controls, got %q", tt.Texts())
+	}
+}
+
+func TestTranslateVisualPreviews(t *testing.T) {
+	dumpDir := os.Getenv("KOMA_PREVIEW_DIR")
+	if dumpDir == "" {
+		t.Skip("set KOMA_PREVIEW_DIR to emit AI Translate visual QA PNGs")
+	}
+	if err := os.MkdirAll(dumpDir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", dumpDir, err)
+	}
+	savePNG := func(name string, img *image.RGBA) {
+		t.Helper()
+		f, err := os.Create(filepath.Join(dumpDir, name))
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, img); err != nil {
+			t.Fatalf("encode %s: %v", name, err)
+		}
+	}
+
+	sample := GenerateSampleCanvas() // 860x520 telemetry dashboard
+	// Pixel-accurate OCR fixture matching GenerateSampleCanvas() in full-image coordinates
+	fullImgWords := []winapi.OCRWord{
+		{Text: "P99", Rect: image.Rect(260, 100, 285, 114)},
+		{Text: "LATENCY", Rect: image.Rect(289, 100, 344, 114)},
+		{Text: "14.2", Rect: image.Rect(260, 124, 318, 152)},
+		{Text: "ms", Rect: image.Rect(324, 124, 364, 152)},
+		{Text: "-18.4%", Rect: image.Rect(260, 162, 304, 176)},
+		{Text: "vs", Rect: image.Rect(308, 162, 322, 176)},
+		{Text: "last", Rect: image.Rect(326, 162, 346, 176)},
+		{Text: "week", Rect: image.Rect(350, 162, 378, 176)},
+		{Text: "THROUGHPUT", Rect: image.Rect(462, 100, 548, 114)},
+		{Text: "48.9k/s", Rect: image.Rect(462, 124, 564, 152)},
+		{Text: "99.99%", Rect: image.Rect(462, 162, 504, 176)},
+		{Text: "uptime", Rect: image.Rect(508, 162, 548, 176)},
+		{Text: "Frame", Rect: image.Rect(264, 226, 308, 244)},
+		{Text: "Render", Rect: image.Rect(312, 226, 364, 244)},
+		{Text: "Time", Rect: image.Rect(368, 226, 404, 244)},
+		{Text: "(D3D11", Rect: image.Rect(408, 226, 462, 244)},
+		{Text: "Native", Rect: image.Rect(466, 226, 512, 244)},
+		{Text: "GPU)", Rect: image.Rect(516, 226, 552, 244)},
+	}
+	ocrForSel := func(selOrigin image.Point) winapi.OCRResult {
+		rel := make([]winapi.OCRWord, len(fullImgWords))
+		for i, w := range fullImgWords {
+			rel[i] = winapi.OCRWord{Text: w.Text, Rect: w.Rect.Sub(selOrigin)}
+		}
+		return winapi.OCRResult{
+			Text:  "P99 LATENCY\n14.2 ms\n-18.4% vs last week\nTHROUGHPUT\n48.9k/s\n99.99% uptime\nFrame Render Time (D3D11 Native GPU)",
+			Lines: []string{"P99 LATENCY", "14.2 ms", "-18.4% vs last week", "THROUGHPUT", "48.9k/s", "99.99% uptime", "Frame Render Time (D3D11 Native GPU)"},
+			Words: rel,
+		}
+	}
+
+	makeBlocksHook := func(doneCh chan struct{}) func(context.Context, translate.Config, []string, translate.TargetLang, func(translate.StreamUpdate)) (translate.StreamUpdate, error) {
+		return func(_ context.Context, _ translate.Config, sources []string, _ translate.TargetLang, onUpdate func(translate.StreamUpdate)) (translate.StreamUpdate, error) {
+			dict := map[string]string{
+				"P99 LATENCY":                        "P99 延迟",
+				"14.2 ms":                            "14.2 毫秒",
+				"-18.4% vs last week":                "较上周降低 18.4%",
+				"THROUGHPUT":                         "系统吞吐量",
+				"48.9k/s":                            "48.9k 次/秒",
+				"99.99% uptime":                      "99.99% 可用性",
+				"Frame Render Time (D3D11 Native GPU)": "帧渲染耗时（Direct3D 11 原生 GPU 加速）",
+			}
+			out := make([]string, len(sources))
+			for i, src := range sources {
+				if v, ok := dict[strings.TrimSpace(src)]; ok {
+					out[i] = v
+				} else {
+					out[i] = "已翻译：" + src
+				}
+			}
+			upd := translate.StreamUpdate{Blocks: out, MatchedMarkers: true, Done: true}
+			if onUpdate != nil {
+				onUpdate(upd)
+			}
+			if doneCh != nil {
+				close(doneCh)
+			}
+			return upd, nil
+		}
+	}
+
+	// 1. Exterior-right Magnetic Liquid Glass Lens beside normal selection (1180x680)
+	// Selection covers the left/center telemetry cards (px 225..585, 75..375 -> DIP 309..803? Use 225..585 in 860x520 scaled to 1180x680!)
+	// Keeping selX1 <= 780 leaves >380 DIP on the right for the exterior Liquid Glass Lens.
+	done1 := make(chan struct{})
+	a1 := New()
+	a1.translateBlocksHook = makeBlocksHook(done1)
+	ov1 := NewTestOverlayView(a1, sample, canvas.ToolSelect)
+	ov1.pane.annotations = nil
+	ov1.pane.selX0, ov1.pane.selY0, ov1.pane.selX1, ov1.pane.selY1 = 290, 92, 790, 480
+	ov1.pane.lastViewW, ov1.pane.lastViewH = 1180, 680
+	selPx1 := ov1.pane.selectionPxRect(1180, 680)
+	ov1.ApplyLiveOCRResultForTest(ocrForSel(selPx1.Min))
+	ov1.pane.enterLiveTranslate(1180, 680, false)
+	<-done1
+	ov1.pane.liveOCR.tx.Drain()
+	ov1.pane.liveOCR.tx.HoveredBlock = 0
+	tt1 := newGlassPreviewTester(ov1.View, 1180, 680)
+	tt1.Advance(400 * time.Millisecond)
+	if !tt1.HasText("P99 延迟") || !tt1.HasText("译文") || !tt1.HasText("复制译文") {
+		t.Fatalf("translate_lens_normal missing visible Lens/subbar text, got: %q", tt1.Texts())
+	}
+	savePNG("translate_lens_normal.png", tt1.Image())
+
+	// 2. Fullscreen webpage capture with interior right-docked Liquid Glass Lens (bilingual mode)
+	done2 := make(chan struct{})
+	a2 := New()
+	a2.translateBlocksHook = makeBlocksHook(done2)
+	ov2 := NewTestOverlayView(a2, sample, canvas.ToolSelect)
+	ov2.pane.annotations = nil
+	ov2.pane.selX0, ov2.pane.selY0, ov2.pane.selX1, ov2.pane.selY1 = 0, 0, 1180, 680
+	ov2.pane.lastViewW, ov2.pane.lastViewH = 1180, 680
+	ov2.ApplyLiveOCRResultForTest(ocrForSel(image.Point{}))
+	ov2.pane.enterLiveTranslate(1180, 680, false)
+	<-done2
+	ov2.pane.liveOCR.tx.Drain()
+	ov2.pane.liveOCR.tx.ShowSource = true
+	ov2.pane.liveOCR.tx.HoveredBlock = 1
+	tt2 := newGlassPreviewTester(ov2.View, 1180, 680)
+	tt2.Advance(400 * time.Millisecond)
+	if !tt2.HasText("系统吞吐量") || !tt2.HasText("THROUGHPUT") || !tt2.HasText("对照") {
+		t.Fatalf("translate_lens_fullscreen missing visible Lens bilingual text, got: %q", tt2.Texts())
+	}
+	savePNG("translate_lens_fullscreen.png", tt2.Image())
+
+	// 3. Inline Micro-Selection Translate card beside selected Live Text span ("48.9k/s")
+	done3 := make(chan struct{})
+	a3m := New()
+	a3m.translateTextHook = func(_ context.Context, _ translate.Config, _ string, _ translate.TargetLang, onUpdate func(string)) (string, error) {
+		res := "每秒处理 48,900 次请求（实时峰值吞吐量）"
+		if onUpdate != nil {
+			onUpdate(res)
+		}
+		close(done3)
+		return res, nil
+	}
+	ov3 := NewTestOverlayView(a3m, sample, canvas.ToolSelect)
+	ov3.pane.annotations = nil
+	ov3.pane.selX0, ov3.pane.selY0, ov3.pane.selX1, ov3.pane.selY1 = 140, 70, 740, 410
+	ov3.pane.lastViewW, ov3.pane.lastViewH = 860, 520
+	selPx3 := ov3.pane.selectionPxRect(860, 520)
+	ov3.ApplyLiveOCRResultForTest(ocrForSel(selPx3.Min))
+	// Select "48.9k/s" directly via pointer click in pixel coordinates (513, 138)
+	ov3.pane.liveOCR.PointerDown(513, 138, 1, 0)
+	ov3.pane.liveOCR.PointerUp(513, 138, 0, false)
+	ov3.pane.liveOCR.tx.StartMicro(a3m, ov3.pane.liveOCR.SelectedText(), nil)
+	<-done3
+	ov3.pane.liveOCR.tx.Drain()
+	tt3m := newGlassPreviewTester(ov3.View, 860, 520)
+	tt3m.Advance(400 * time.Millisecond)
+	if !tt3m.HasText("每秒处理 48,900 次请求") {
+		t.Fatalf("translate_micro_pill missing visible micro translation text, got: %q", tt3m.Texts())
+	}
+	savePNG("translate_micro_pill.png", tt3m.Image())
+
+	// 4. Settings -> AI 翻译 tab
+	a3 := New()
+	ed3 := NewEditorState(a3)
+	ed3.OpenSettingsTab(settingsTabTranslate)
+	tt3 := newGlassPreviewTester(ed3.View, 1120, 720)
+	savePNG("translate_settings_tab.png", tt3.Image())
+
+	// 5. Desktop Bilingual Pin card
+	a4 := New()
+	a4.skipPinNativeWindowForTest = true
+	pw := a4.OpenTranslatePin(sample, nil, "P99 延迟：14.2 毫秒（较上周降低 18.4%）\n\n系统吞吐量：48.9k 次/秒，99.99% 可用性\n\n帧渲染耗时（Direct3D 11 原生 GPU 加速）", fullImgWords[0].Text+"\n"+ocrForSel(image.Point{}).Text, "自动 → 简中", 1.0)
+	tt4 := newGlassPreviewTester(pw.view, 420, 290)
+	savePNG("translate_bilingual_pin.png", tt4.Image())
+}

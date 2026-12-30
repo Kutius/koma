@@ -216,6 +216,16 @@ func (e *EditorState) liveOCRHost() liveOCRHost {
 			}
 			return e.ExportComposite()
 		},
+		OnOpenTranslateSettings: func() {
+			e.OpenSettingsTab(settingsTabTranslate)
+		},
+		OnPinTranslated: func(translated, source, dirLabel string) {
+			if e.app == nil {
+				return
+			}
+			comp := e.ExportComposite()
+			e.app.OpenTranslatePin(comp, nil, translated, source, dirLabel, float64(e.pxScale()))
+		},
 	}
 }
 
@@ -225,6 +235,32 @@ func (e *EditorState) toggleLiveOCR() {
 	}
 	e.commitTextEdit()
 	e.liveOCRHost().Toggle()
+}
+
+func (e *EditorState) toggleLiveTranslate() {
+	if e.baseImg == nil {
+		return
+	}
+	e.commitTextEdit()
+	e.liveOCRSkipAutoCopy = true
+	e.liveOCRHost().ToggleTranslate()
+}
+
+func (e *EditorState) enterLiveTranslate(force bool) {
+	if e.baseImg == nil {
+		return
+	}
+	e.commitTextEdit()
+	e.liveOCRSkipAutoCopy = true
+	e.liveOCRHost().EnterTranslate(force)
+}
+
+func (e *EditorState) copyLiveTranslateText() {
+	e.liveOCRHost().CopyTranslated(false)
+}
+
+func (e *EditorState) pinLiveTranslate() {
+	e.liveOCRHost().PinTranslated()
 }
 
 func (e *EditorState) exitLiveOCR() {
@@ -882,8 +918,11 @@ func (e *EditorState) View(c *ui.Context) {
 			e.renderAppleHomeStage(c, tk)
 		} else {
 			e.renderCanvasViewport(c, tk)
-			if e.liveOCR.Active && !e.liveOCR.Loading && e.liveOCR.HasSelection() && !e.liveOCR.Dragging {
+			if e.liveOCR.Active && !e.liveOCR.tx.Active && !e.liveOCR.Loading && e.liveOCR.HasSelection() && !e.liveOCR.Dragging {
 				e.renderStudioLiveOCRSelectionPill(c, tk)
+			}
+			if e.liveOCR.Active && e.liveOCR.tx.Active && !e.textEditing {
+				e.renderStudioTranslateLens(c, tk)
 			}
 			if e.textEditing {
 				e.renderStudioInlineTextEditor(c, tk)
@@ -1045,7 +1084,21 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 		e.toggleLiveOCR()
 		return
 	}
-	if e.liveOCR.Active && !c.FocusTakesText() {
+	if e.baseImg != nil && !c.FocusTakesText() && e.app.MatchLocalShortcut(c, LocalActionTranslate) {
+		e.toggleLiveTranslate()
+		return
+	}
+	if e.liveOCR.Active && e.liveOCR.tx.Active && !c.FocusTakesText() {
+		if (matchPrimaryShortcut(c, ui.KeyC) || c.Shortcut(0, ui.KeyEnter)) && e.liveOCR.tx.HasTranslatedText() {
+			e.copyLiveTranslateText()
+			return
+		}
+		if e.app.MatchLocalShortcut(c, LocalActionPin) && e.liveOCR.tx.HasTranslatedText() {
+			e.pinLiveTranslate()
+			return
+		}
+	}
+	if e.liveOCR.Active && !e.liveOCR.tx.Active && !c.FocusTakesText() {
 		if matchPrimaryShortcut(c, ui.KeyA) && !e.liveOCR.Loading {
 			e.liveOCR.SelectAll()
 			return

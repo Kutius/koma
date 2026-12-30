@@ -27,6 +27,7 @@ const (
 	captureModeArea overlayCaptureMode = iota
 	captureModeLong
 	captureModeOCR
+	captureModeTranslate
 	captureModeRepeatLast
 )
 
@@ -353,6 +354,56 @@ func (s *overlaySession) triggerOCRReentry() {
 	}
 }
 
+// triggerTranslateReentry handles pressing the global Translate hotkey while a capture
+// overlay is already open: launches Translation Lens immediately if a selection exists,
+// or promotes the open session to direct Translate capture mode.
+func (s *overlaySession) triggerTranslateReentry() {
+	if s == nil {
+		return
+	}
+	s.closedMu.Lock()
+	if s.closed {
+		s.closedMu.Unlock()
+		return
+	}
+	panes := append([]*overlayPane(nil), s.panes...)
+	hover := s.hoverPane
+	s.closedMu.Unlock()
+
+	var selected *overlayPane
+	for _, p := range panes {
+		if p.hasSelection {
+			selected = p
+			break
+		}
+	}
+	if selected != nil {
+		run := func() {
+			if s.isClosed() || !selected.hasSelection || selected.textEditing {
+				return
+			}
+			vw, vh := selected.lastViewW, selected.lastViewH
+			if vw <= 0 || vh <= 0 {
+				vw = float32(selected.display.Bounds.Width)
+				vh = float32(selected.display.Bounds.Height)
+			}
+			selected.liveOCRSkipAutoCopy = true
+			selected.toggleLiveTranslate(vw, vh)
+		}
+		if selected.win != nil {
+			selected.win.Update(run)
+		} else {
+			run()
+		}
+		return
+	}
+
+	s.setCaptureMode(captureModeTranslate)
+	if hover != nil {
+		hover.invalidateWin()
+	}
+}
+
 func (s *overlaySession) isClosed() bool {
 	if s == nil {
 		return true
@@ -672,6 +723,20 @@ func (a *App) StartOCRCapture(hideEditorFirst bool) {
 		return
 	}
 	a.startAreaCaptureMode(hideEditorFirst, captureModeOCR)
+}
+
+// StartTranslateCapture opens the capture overlay in direct AI Translation mode:
+// once a window, element, or region is selected, it runs local OCR and immediately
+// streams the translation in Koma's non-destructive Magnetic Liquid Glass Lens.
+func (a *App) StartTranslateCapture(hideEditorFirst bool) {
+	a.mu.Lock()
+	ov := a.activeOverlay
+	a.mu.Unlock()
+	if ov != nil {
+		ov.triggerTranslateReentry()
+		return
+	}
+	a.startAreaCaptureMode(hideEditorFirst, captureModeTranslate)
 }
 
 // RepeatLastAreaCapture launches the capture overlay pre-framed to the exact last committed
@@ -1786,12 +1851,49 @@ func (p *overlayPane) liveOCRHost(viewW, viewH float32) liveOCRHost {
 		ExportWindowImage: func(_ bool) *image.RGBA {
 			return p.renderFinalSelection(viewW, viewH)
 		},
+		OnOpenTranslateSettings: func() {
+			if onClose != nil {
+				onClose()
+			}
+			if app != nil {
+				app.ShowSettingsTab(settingsTabTranslate)
+			}
+		},
+		OnPinTranslated: func(translated, source, dirLabel string) {
+			vw, vh := viewW, viewH
+			if vw <= 0 || vh <= 0 {
+				vw, vh = p.lastViewW, p.lastViewH
+			}
+			img := p.renderFinalSelection(vw, vh)
+			scale := p.capture.Monitor.Scale
+			if scale <= 0 {
+				scale = 1
+			}
+			if onClose != nil {
+				onClose()
+			}
+			if app != nil {
+				app.OpenTranslatePin(img, nil, translated, source, dirLabel, scale)
+			}
+		},
 	}
 }
 
 func (p *overlayPane) toggleLiveOCR(viewW, viewH float32) {
 	p.commitTextEdit()
 	p.liveOCRHost(viewW, viewH).Toggle()
+}
+
+func (p *overlayPane) toggleLiveTranslate(viewW, viewH float32) {
+	p.commitTextEdit()
+	p.liveOCRSkipAutoCopy = true
+	p.liveOCRHost(viewW, viewH).ToggleTranslate()
+}
+
+func (p *overlayPane) enterLiveTranslate(viewW, viewH float32, force bool) {
+	p.commitTextEdit()
+	p.liveOCRSkipAutoCopy = true
+	p.liveOCRHost(viewW, viewH).EnterTranslate(force)
 }
 
 func (p *overlayPane) exitLiveOCR() {
@@ -1810,11 +1912,19 @@ func (p *overlayPane) drainPendingLiveOCR() (closed bool) {
 	if p.splicedImg != nil {
 		srcImg = p.splicedImg
 	}
-	return p.liveOCRHost(0, 0).Drain(srcImg)
+	return p.liveOCRHost(p.lastViewW, p.lastViewH).Drain(srcImg)
 }
 
 func (p *overlayPane) copyLiveOCRText(closeAfter bool) {
 	p.liveOCRHost(0, 0).CopyText(closeAfter, false)
+}
+
+func (p *overlayPane) copyLiveTranslateText(closeAfter bool) {
+	p.liveOCRHost(0, 0).CopyTranslated(closeAfter)
+}
+
+func (p *overlayPane) pinLiveTranslate(viewW, viewH float32) {
+	p.liveOCRHost(viewW, viewH).PinTranslated()
 }
 
 func (p *overlayPane) openLiveOCRTextWindow(viewW, viewH float32) {

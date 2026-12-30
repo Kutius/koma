@@ -114,6 +114,8 @@ func (p *overlayPane) dispatchCaptureModeAction(viewW, viewH float32) {
 	case captureModeOCR:
 		p.liveOCRSkipAutoCopy = false
 		p.toggleLiveOCR(viewW, viewH)
+	case captureModeTranslate:
+		p.enterLiveTranslate(viewW, viewH, false)
 	}
 }
 
@@ -155,11 +157,17 @@ func (p *overlayPane) view(c *ui.Context) {
 	root.ObserveInput(func(ev ui.InputEvent) {
 		switch ev.Kind {
 		case ui.InputKeyDown:
+			if p.hasSelection && p.liveOCR.Active && p.liveOCR.tx.Active && ev.Key == ui.KeySpace && !p.textEditing {
+				p.liveOCR.tx.Peeking = true
+			}
 			if p.pendingKeyCloseAction == nil && !ev.Repeat {
 				p.lastKeyDown = ev.Key
 				p.lastKeyCode = ev.Code
 			}
 		case ui.InputKeyUp:
+			if ev.Key == ui.KeySpace && p.liveOCR.tx.Peeking {
+				p.liveOCR.tx.Peeking = false
+			}
 			if p.matchesPendingKeyClose(ev) {
 				p.flushPendingKeyClose()
 			}
@@ -188,8 +196,16 @@ func (p *overlayPane) view(c *ui.Context) {
 		}
 
 		// SIBLING layer above `surface`: Floating quick-copy pill beside active Live Text selection
-		if p.hasSelection && p.liveOCR.Active && !p.liveOCR.Loading && p.liveOCR.HasSelection() && !p.liveOCR.Dragging && p.dragMode == dragNone {
+		if p.hasSelection && p.liveOCR.Active && !p.liveOCR.tx.Active && !p.liveOCR.Loading && p.liveOCR.HasSelection() && !p.liveOCR.Dragging && p.dragMode == dragNone {
 			p.renderLiveOCRSelectionPill(c, viewW, viewH)
+			if p.session.isClosed() {
+				return
+			}
+		}
+
+		// SIBLING layer above `surface`: Non-destructive Magnetic Liquid Glass Translation Lens
+		if p.hasSelection && p.liveOCR.Active && p.liveOCR.tx.Active && p.dragMode == dragNone && !p.drawing && !p.cutoutDragging && !p.textEditing {
+			p.renderOverlayTranslateLens(c, viewW, viewH)
 			if p.session.isClosed() {
 				return
 			}
@@ -384,10 +400,23 @@ func (p *overlayPane) handleSelectionShortcuts(c *ui.Context, viewW, viewH float
 		p.liveOCRSkipAutoCopy = false
 		p.toggleLiveOCR(viewW, viewH)
 		return true
-	case p.liveOCR.Active && !c.FocusTakesText() && matchPrimaryShortcut(c, ui.KeyA) && !p.liveOCR.Loading:
+	case !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionTranslate):
+		p.toggleLiveTranslate(viewW, viewH)
+		return true
+	case p.liveOCR.Active && p.liveOCR.tx.Active && !c.FocusTakesText() && (c.Shortcut(0, ui.KeyEnter) || matchPrimaryShortcut(c, ui.KeyC)) && p.liveOCR.tx.HasTranslatedText():
+		p.armKeyClose(c, ui.KeyEnter, func() {
+			p.copyLiveTranslateText(true)
+		})
+		return p.session.isClosed()
+	case p.liveOCR.Active && p.liveOCR.tx.Active && !c.FocusTakesText() && app.MatchLocalShortcut(c, LocalActionPin) && p.liveOCR.tx.HasTranslatedText():
+		p.armKeyClose(c, 0, func() {
+			p.pinLiveTranslate(viewW, viewH)
+		})
+		return p.session.isClosed()
+	case p.liveOCR.Active && !p.liveOCR.tx.Active && !c.FocusTakesText() && matchPrimaryShortcut(c, ui.KeyA) && !p.liveOCR.Loading:
 		p.liveOCR.SelectAll()
 		return true
-	case p.liveOCR.Active && !c.FocusTakesText() && (c.Shortcut(0, ui.KeyEnter) || matchPrimaryShortcut(c, ui.KeyC)) && !p.liveOCR.Loading && p.liveOCR.HasText():
+	case p.liveOCR.Active && !p.liveOCR.tx.Active && !c.FocusTakesText() && (c.Shortcut(0, ui.KeyEnter) || matchPrimaryShortcut(c, ui.KeyC)) && !p.liveOCR.Loading && p.liveOCR.HasText():
 		p.armKeyClose(c, ui.KeyEnter, func() {
 			p.copyLiveOCRText(true)
 		})
@@ -1065,13 +1094,18 @@ func (p *overlayPane) handleOverlayPointerUp(ev ui.InputEvent, viewW, viewH floa
 			p.cleanWindowShadow = false
 		}
 		wasLiveOCR := p.liveOCR.Active
+		wasTranslate := p.liveOCR.tx.Active || p.liveOCR.tx.PendingAfterOCR
 		prevEng := p.liveOCR.Engine
 		p.clearRedactCache()
 		p.invalidateSnapHover()
 		if p.splicedImg != nil && mode == dragMove {
 			p.resetQRState()
 		}
-		if wasLiveOCR {
+		if wasTranslate {
+			p.liveOCR.tx.DragOffX = 0
+			p.liveOCR.tx.DragOffY = 0
+			p.enterLiveTranslate(viewW, viewH, true)
+		} else if wasLiveOCR {
 			p.startLiveOCR(viewW, viewH, prevEng, true)
 		}
 	}
@@ -1300,6 +1334,8 @@ func (p *overlayPane) paintOverlaySelectionBox(
 		badge = "长截图 · " + badge
 	case captureModeOCR:
 		badge = "文字识别 · " + badge
+	case captureModeTranslate:
+		badge = "截图翻译 · " + badge
 	}
 	if p.redactNotice != "" && time.Now().Before(p.redactUntil) {
 		badge = badge + "  ·  " + p.redactNotice

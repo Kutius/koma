@@ -74,11 +74,17 @@ type PinWindow struct {
 	qrFound  bool
 	qrResult qr.Result
 
-	// Text / Color pin payload
+	// Text / Color / Bilingual Translate pin payload
 	noteText       string
 	noteFontSize   float32
 	fontWheelAccum float32
 	swatchColor    ui.Color
+	txTranslated   string
+	txSource       string
+	txDirLabel     string
+	txShowImage    bool
+	txShowSource   bool
+	txStreaming    bool
 }
 
 // OpenPin spawns a frameless, always-on-top floating screenshot card at (x, y) in DIPs.
@@ -533,6 +539,9 @@ func (p *PinWindow) releaseResources() {
 	p.ocrImg = nil
 	p.pngBytes = nil
 	p.bmp = nil
+	p.txTranslated = ""
+	p.txSource = ""
+	p.txDirLabel = ""
 }
 
 func (p *PinWindow) startQRScanAsync() {
@@ -696,6 +705,19 @@ func (p *PinWindow) copyLiveOCRText() {
 
 func (p *PinWindow) openLiveOCRTextWindow() {
 	p.liveOCRHost().OpenTextWindow()
+}
+
+func (p *PinWindow) openTranslateFromImagePin() {
+	if p.kind != pinKindImage || len(p.pngBytes) == 0 || p.app == nil {
+		return
+	}
+	pngCopy := append([]byte(nil), p.pngBytes...)
+	anchor := p.contentBounds()
+	scale := p.displayScale
+	if scale <= 0 {
+		scale = 1
+	}
+	p.app.OpenTranslatePinFromImage(nil, pngCopy, anchor, scale)
 }
 
 func (p *PinWindow) dipToImgPx(dx, dy float32) (float32, float32) {
@@ -908,6 +930,37 @@ func (p *PinWindow) buildContextMenuItems() []*mygo.MenuItem {
 			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.isClickThrough()) }),
 			trayItem("重置字号与透明度", "0", p.resetTransform),
 		)
+	case pinKindTranslate:
+		copyTx := func() { p.copyTextValue(p.effectiveTranslateText()) }
+		items = append(items,
+			trayItem("复制全部译文", primaryModAcc+"+C", copyTx),
+		)
+		if src := p.effectiveTranslateSource(); src != "" {
+			items = append(items, trayItem("复制原文", "", func() { p.copyTextValue(src) }))
+		}
+		if len(p.pngBytes) > 0 {
+			items = append(items, trayItem("复制原图", "", p.copyImage))
+			toggleImgLbl := "查看原图"
+			if p.txShowImage {
+				toggleImgLbl = "返回译文"
+			}
+			items = append(items, trayItem(toggleImgLbl, "Space", func() { p.toggleTranslatePinImage() }))
+		}
+		srcToggleLbl := "显示原文对照"
+		if p.txShowSource {
+			srcToggleLbl = "隐藏原文对照"
+		}
+		items = append(items,
+			trayItem(srcToggleLbl, "", func() {
+				p.txShowSource = !p.txShowSource
+				if w := p.window(); w != nil {
+					w.Update(func() {})
+				}
+			}),
+			trayItem(collapseLabel, "H", p.toggleCollapse),
+			trayItem(clickThroughLabel, "", func() { p.setClickThrough(!p.isClickThrough()) }),
+			trayItem("重置字号与透明度", "0", p.resetTransform),
+		)
 	default:
 		if qrRes, ok := p.qrSnapshot(); ok {
 			if qrRes.IsURL() {
@@ -924,6 +977,7 @@ func (p *PinWindow) buildContextMenuItems() []*mygo.MenuItem {
 			trayItem("复制图片", primaryModAcc+"+C", p.copyImage),
 			trayItem("保存图片", primaryModAcc+"+S", p.saveImage),
 			trayItem(ocrLabel, p.app.LocalShortcut(LocalActionOCR), p.toggleLiveOCR),
+			trayItem("翻译文字", p.app.LocalShortcut(LocalActionTranslate), p.openTranslateFromImagePin),
 			trayItem("复制光标处色值", "C", func() { p.pickColorAtHover() }),
 			trayItem("在工作台编辑", "", func() {
 				p.withDecodedImage(func(img *image.RGBA) {
@@ -1232,6 +1286,9 @@ func (p *PinWindow) view(c *ui.Context) {
 	if p.kind == pinKindImage && p.liveOCR.Active && p.ocrImg != nil {
 		p.liveOCR.Drain(p.ocrImg, nil)
 	}
+	if p.kind == pinKindTranslate && p.txStreaming {
+		p.drainTranslatePinStream()
+	}
 
 	if !p.pendingEscClose {
 		if matchPrimaryShortcut(c, ui.KeyW) {
@@ -1252,6 +1309,12 @@ func (p *PinWindow) view(c *ui.Context) {
 		if p.kind == pinKindImage && !p.collapsed && p.app != nil && p.app.MatchLocalShortcut(c, LocalActionOCR) {
 			p.toggleLiveOCR()
 		}
+		if p.kind == pinKindImage && !p.collapsed && p.app != nil && p.app.MatchLocalShortcut(c, LocalActionTranslate) {
+			p.openTranslateFromImagePin()
+		}
+		if p.kind == pinKindTranslate && !p.collapsed && len(p.pngBytes) > 0 && c.Shortcut(0, ui.KeySpace) {
+			p.toggleTranslatePinImage()
+		}
 		if p.liveOCR.Active && !p.liveOCR.Loading {
 			if matchPrimaryShortcut(c, ui.KeyA) {
 				p.liveOCR.SelectAll()
@@ -1266,6 +1329,8 @@ func (p *PinWindow) view(c *ui.Context) {
 					p.copyTextValue(FormatPickedColor(p.swatchColor.R, p.swatchColor.G, p.swatchColor.B, ColorFormatHEX))
 				case pinKindText:
 					p.copyTextValue(p.noteText)
+				case pinKindTranslate:
+					p.copyTextValue(p.effectiveTranslateText())
 				default:
 					p.copyImage()
 				}
@@ -1317,6 +1382,9 @@ func (p *PinWindow) view(c *ui.Context) {
 			return
 		case pinKindText:
 			p.renderTextPinView(c, hovered)
+			return
+		case pinKindTranslate:
+			p.renderTranslatePinView(c, hovered)
 			return
 		}
 

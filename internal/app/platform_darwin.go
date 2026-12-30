@@ -32,15 +32,17 @@ const (
 
 	// macOS default global capture shortcuts follow the QQ/WeChat Mac convention (⌃⌘+Key)
 	// so they never collide with macOS built-in ⌘⇧3/4/5 screenshots or app ⌘⇧A/P shortcuts.
-	DefaultHotkeyArea   = "Ctrl+Super+A"
-	DefaultHotkeyLong   = "Ctrl+Super+L"
-	DefaultHotkeyOCR    = "Ctrl+Super+O"
-	DefaultHotkeyFull   = "Ctrl+Super+S"
-	DefaultHotkeyDelay  = "Ctrl+Super+D"
-	DefaultHotkeyPin    = "Ctrl+Super+P"
-	DefaultHotkeyRepeat = ""
+	DefaultHotkeyArea      = "Ctrl+Super+A"
+	DefaultHotkeyLong      = "Ctrl+Super+L"
+	DefaultHotkeyOCR       = "Ctrl+Super+O"
+	DefaultHotkeyTranslate = "Ctrl+Super+T"
+	DefaultHotkeyFull      = "Ctrl+Super+S"
+	DefaultHotkeyDelay     = "Ctrl+Super+D"
+	DefaultHotkeyPin       = "Ctrl+Super+P"
+	DefaultHotkeyRepeat    = ""
 
 	DefaultLocalOCR         = "Shift+C"
+	DefaultLocalTranslate   = "Shift+T"
 	DefaultLocalPin         = "Super+T"
 	DefaultLocalLongCapture = "L"
 	DefaultLocalEditStudio  = "E"
@@ -301,6 +303,7 @@ func (a *App) refreshPlatformMenus() {
 				items = append(items,
 					trayItem("滚动长截图", menuAcc(a.Hotkey(HotkeyLong)), func() { a.StartLongCapture(true) }),
 					trayItem("文字识别", menuAcc(a.Hotkey(HotkeyOCR)), func() { a.StartOCRCapture(true) }),
+					trayItem("截图翻译", menuAcc(a.Hotkey(HotkeyTranslate)), func() { a.StartTranslateCapture(true) }),
 					trayItem("全屏截图", menuAcc(a.Hotkey(HotkeyFull)), a.CaptureFullscreenFromTray),
 					trayItem("延时截图 (3 秒)", menuAcc(a.Hotkey(HotkeyDelay)), func() { a.StartDelayedCapture(3) }),
 					mygo.Separator(),
@@ -354,6 +357,7 @@ func (a *App) refreshPlatformMenus() {
 	dockItems = append(dockItems,
 		trayItem("滚动长截图", "", func() { a.StartLongCapture(true) }),
 		trayItem("文字识别", "", func() { a.StartOCRCapture(true) }),
+		trayItem("截图翻译", "", func() { a.StartTranslateCapture(true) }),
 		trayItem("全屏截图", "", a.CaptureFullscreenFromTray),
 		trayItem("延时截图 (3 秒)", "", func() { a.StartDelayedCapture(3) }),
 		mygo.Separator(),

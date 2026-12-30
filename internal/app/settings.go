@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/ocr"
+	"koma/internal/translate"
 )
 
 // Supported export image formats for quick save and default save dialog filter.
@@ -142,6 +144,7 @@ type persistedSettings struct {
 	HotkeyArea         *string           `json:"hotkey_area,omitempty"`
 	HotkeyLong         *string           `json:"hotkey_long,omitempty"`
 	HotkeyOCR          *string           `json:"hotkey_ocr,omitempty"`
+	HotkeyTranslate    *string           `json:"hotkey_translate,omitempty"`
 	HotkeyFull         *string           `json:"hotkey_full,omitempty"`
 	HotkeyDelay        *string           `json:"hotkey_delay,omitempty"`
 	HotkeyPin          *string           `json:"hotkey_pin,omitempty"`
@@ -167,6 +170,12 @@ type persistedSettings struct {
 	OverlayToolbarPreset *string          `json:"overlay_toolbar_preset,omitempty"`
 	OverlayToolbarItems  *[]string        `json:"overlay_toolbar_items,omitempty"`
 	OverlayAutoHideUndo  *bool            `json:"overlay_auto_hide_undo,omitempty"`
+	TranslateProvider    *string          `json:"translate_provider,omitempty"`
+	TranslateBaseURL     *string          `json:"translate_base_url,omitempty"`
+	TranslateModel       *string          `json:"translate_model,omitempty"`
+	TranslateAPIKey      *string          `json:"translate_api_key,omitempty"`
+	TranslateTargetLang  *string          `json:"translate_target_lang,omitempty"`
+	TranslateSmartFlip   *bool            `json:"translate_smart_flip,omitempty"`
 }
 
 func (ps *persistedSettings) hotkeyField(action HotkeyAction) **string {
@@ -177,6 +186,8 @@ func (ps *persistedSettings) hotkeyField(action HotkeyAction) **string {
 		return &ps.HotkeyLong
 	case HotkeyOCR:
 		return &ps.HotkeyOCR
+	case HotkeyTranslate:
+		return &ps.HotkeyTranslate
 	case HotkeyFull:
 		return &ps.HotkeyFull
 	case HotkeyDelay:
@@ -261,6 +272,14 @@ func (a *App) LoadSettings() error {
 			}
 		}
 	}
+	if ps.HotkeyTranslate == nil && a.hotkeys[HotkeyTranslate] != "" {
+		for _, m := range hotkeyOrder {
+			if m.Action != HotkeyTranslate && strings.EqualFold(a.hotkeys[m.Action], a.hotkeys[HotkeyTranslate]) {
+				a.hotkeys[HotkeyTranslate] = ""
+				break
+			}
+		}
+	}
 	if ps.SaveDir != nil {
 		a.saveDir = strings.TrimSpace(*ps.SaveDir)
 	}
@@ -310,29 +329,51 @@ func (a *App) LoadSettings() error {
 			applyLocal(m.Action, raw)
 		}
 	}
-	// Upgrading from an older settings.json without strip_frame: never hijack an
-	// accelerator the user already assigned to another local or global shortcut.
-	if _, hasStrip := ps.LocalShortcuts[string(LocalActionStripFrame)]; !hasStrip && a.localShortcuts[LocalActionStripFrame] != "" {
-		stripAcc := a.localShortcuts[LocalActionStripFrame]
+	// Upgrading from an older settings.json without strip_frame or translate: never hijack
+	// an accelerator the user already assigned to another local or global shortcut.
+	for _, upgradeAct := range []LocalAction{LocalActionStripFrame, LocalActionTranslate} {
+		if _, exists := ps.LocalShortcuts[string(upgradeAct)]; exists || a.localShortcuts[upgradeAct] == "" {
+			continue
+		}
+		acc := a.localShortcuts[upgradeAct]
 		conflict := false
 		for _, m := range localActionOrder {
-			if m.Action != LocalActionStripFrame && strings.EqualFold(a.localShortcuts[m.Action], stripAcc) {
+			if m.Action != upgradeAct && strings.EqualFold(a.localShortcuts[m.Action], acc) {
 				conflict = true
 				break
 			}
 		}
 		if !conflict {
 			for _, gm := range hotkeyOrder {
-				if strings.EqualFold(a.hotkeys[gm.Action], stripAcc) {
+				if strings.EqualFold(a.hotkeys[gm.Action], acc) {
 					conflict = true
 					break
 				}
 			}
 		}
 		if conflict {
-			a.setLocalShortcutLocked(LocalActionStripFrame, "")
+			a.setLocalShortcutLocked(upgradeAct, "")
 		}
 	}
+	if ps.TranslateProvider != nil {
+		a.translateCfg.Provider = translate.NormalizeProvider(*ps.TranslateProvider)
+	}
+	if ps.TranslateBaseURL != nil {
+		a.translateCfg.BaseURL = strings.TrimSpace(*ps.TranslateBaseURL)
+	}
+	if ps.TranslateModel != nil {
+		a.translateCfg.Model = strings.TrimSpace(*ps.TranslateModel)
+	}
+	if ps.TranslateAPIKey != nil {
+		a.translateCfg.APIKey = translate.UnprotectSecret(*ps.TranslateAPIKey)
+	}
+	if ps.TranslateTargetLang != nil {
+		a.translateCfg.TargetLang = translate.NormalizeTargetLang(*ps.TranslateTargetLang)
+	}
+	if ps.TranslateSmartFlip != nil {
+		a.translateCfg.SmartFlip = *ps.TranslateSmartFlip
+	}
+	a.translateCfg = a.translateCfg.Resolved()
 	if ps.RedactKeywords != nil {
 		a.redactKeywords = strings.TrimSpace(*ps.RedactKeywords)
 	}
@@ -401,6 +442,13 @@ func (a *App) SaveSettings() error {
 	tbCfg := a.overlayToolbar.Clone()
 	tbPreset := string(tbCfg.Preset)
 	tbAutoHideUndo := tbCfg.AutoHideUndo
+	txCfg := a.translateCfg.Resolved()
+	txProvider := string(txCfg.Provider)
+	txBaseURL := txCfg.BaseURL
+	txModel := txCfg.Model
+	txKeyEnc := translate.ProtectSecret(txCfg.APIKey)
+	txTarget := string(txCfg.TargetLang)
+	txSmartFlip := txCfg.SmartFlip
 	var tbItems *[]string
 	if tbCfg.Preset == OverlayToolbarPresetCustom {
 		canon := canonicalOverlayToolbarItems(tbCfg.Pinned)
@@ -442,6 +490,12 @@ func (a *App) SaveSettings() error {
 		OverlayToolbarPreset: &tbPreset,
 		OverlayToolbarItems:  tbItems,
 		OverlayAutoHideUndo:  &tbAutoHideUndo,
+		TranslateProvider:    &txProvider,
+		TranslateBaseURL:     &txBaseURL,
+		TranslateModel:       &txModel,
+		TranslateAPIKey:      &txKeyEnc,
+		TranslateTargetLang:  &txTarget,
+		TranslateSmartFlip:   &txSmartFlip,
 	}
 	for _, m := range hotkeyOrder {
 		val := a.hotkeys[m.Action]
@@ -1007,4 +1061,110 @@ func (a *App) ResetOverlayToolbar() {
 	a.invalidateOverlayPanes()
 	a.invalidateEditor()
 	_ = a.SaveSettings()
+}
+
+// TranslateConfig returns a resolved snapshot of the user's AI text translation settings.
+func (a *App) TranslateConfig() translate.Config {
+	if a == nil {
+		return translate.DefaultConfig()
+	}
+	a.mu.Lock()
+	cfg := a.translateCfg
+	a.mu.Unlock()
+	return cfg.Resolved()
+}
+
+// SetTranslateConfig updates and persists AI text translation settings (encrypting API keys at rest).
+func (a *App) SetTranslateConfig(cfg translate.Config) {
+	if a == nil {
+		return
+	}
+	resolved := cfg.Resolved()
+	a.mu.Lock()
+	a.translateCfg = resolved
+	a.mu.Unlock()
+	a.invalidateOverlayPanes()
+	a.invalidateEditor()
+	_ = a.SaveSettings()
+}
+
+// SetTranslateProvider switches provider preset and updates BaseURL/Model to the
+// new preset's defaults (preserving API key only when staying on custom or non-empty).
+func (a *App) SetTranslateProvider(p translate.Provider) translate.Config {
+	if a == nil {
+		return translate.DefaultConfig()
+	}
+	p = translate.NormalizeProvider(string(p))
+	meta := translate.MetaForProvider(p)
+	a.mu.Lock()
+	cur := a.translateCfg.Resolved()
+	next := cur
+	next.Provider = p
+	if p != translate.ProviderCustom {
+		next.BaseURL = meta.DefaultBaseURL
+		next.Model = meta.DefaultModel
+	}
+	if p == translate.ProviderOllama {
+		next.APIKey = ""
+	}
+	next = next.Resolved()
+	a.translateCfg = next
+	a.mu.Unlock()
+	a.invalidateOverlayPanes()
+	a.invalidateEditor()
+	_ = a.SaveSettings()
+	return next
+}
+
+// SetTranslateTargetLang updates and persists the default target translation language.
+func (a *App) SetTranslateTargetLang(lang translate.TargetLang) {
+	if a == nil {
+		return
+	}
+	lang = translate.NormalizeTargetLang(string(lang))
+	a.mu.Lock()
+	changed := a.translateCfg.TargetLang != lang
+	a.translateCfg.TargetLang = lang
+	a.mu.Unlock()
+	if changed {
+		a.invalidateOverlayPanes()
+		a.invalidateEditor()
+		_ = a.SaveSettings()
+	}
+}
+
+// TranslateBlocksStream executes block-streaming text translation via the configured
+// OpenAI-compatible provider (or deterministic test hook when set).
+func (a *App) TranslateBlocksStream(
+	ctx context.Context,
+	sources []string,
+	target translate.TargetLang,
+	onUpdate func(translate.StreamUpdate),
+) (translate.StreamUpdate, error) {
+	cfg := a.TranslateConfig()
+	a.mu.Lock()
+	hook := a.translateBlocksHook
+	a.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, cfg, sources, target, onUpdate)
+	}
+	return translate.TranslateBlocksStream(ctx, cfg, sources, target, onUpdate)
+}
+
+// TranslateTextStream executes single-selection micro-translation via the configured
+// provider (or deterministic test hook when set).
+func (a *App) TranslateTextStream(
+	ctx context.Context,
+	text string,
+	target translate.TargetLang,
+	onUpdate func(string),
+) (string, error) {
+	cfg := a.TranslateConfig()
+	a.mu.Lock()
+	hook := a.translateTextHook
+	a.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, cfg, text, target, onUpdate)
+	}
+	return translate.TranslateTextStream(ctx, cfg, text, target, onUpdate)
 }

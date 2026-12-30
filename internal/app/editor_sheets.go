@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -11,6 +12,7 @@ import (
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/ocr"
+	"koma/internal/translate"
 	"koma/internal/winapi"
 )
 
@@ -20,6 +22,7 @@ const (
 	settingsTabGeneral   settingsTab = "general"
 	settingsTabToolbar   settingsTab = "toolbar"
 	settingsTabShortcuts settingsTab = "shortcuts"
+	settingsTabTranslate settingsTab = "translate"
 )
 
 // syncedSelect tracks a glasswork.Select bound value, its popup open flag, and
@@ -70,6 +73,18 @@ type settingsSheetState struct {
 	annotFontOpen          bool
 	ocrAutoCopyToggle      bool
 	redactKeywordsInput    string
+	translateProviderSel   syncedSelect[translate.Provider]
+	translateTargetSel     syncedSelect[translate.TargetLang]
+	translateBaseURLInput  string
+	translateModelInput    string
+	translateAPIKeyInput   string
+	translateSmartFlip     bool
+	translateShowKey       bool
+	translateProbeMu       sync.Mutex
+	translateTesting       bool
+	translateTestOK        bool
+	translateTestMsg       string
+	translateProbingOllama bool
 	recordingHotkey        HotkeyAction
 	recordingLocalAction   LocalAction
 	settingsErr            string
@@ -94,6 +109,8 @@ func (s *settingsSheetState) closeSettingsSelects() {
 	s.pinStyleSelect.open = false
 	s.fullscreenModeSelect.open = false
 	s.ocrEngineSelect.open = false
+	s.translateProviderSel.open = false
+	s.translateTargetSel.open = false
 	s.uiFontOpen = false
 	s.annotFontOpen = false
 }
@@ -105,10 +122,13 @@ func (s *settingsSheetState) syncSelectChoices(a *App) {
 	s.pinStyleSelect.sync(a.PinStyle())
 	s.fullscreenModeSelect.sync(a.FullscreenCaptureMode())
 	s.ocrEngineSelect.sync(a.OCREngine())
+	tx := a.TranslateConfig()
+	s.translateProviderSel.sync(tx.Provider)
+	s.translateTargetSel.sync(tx.TargetLang)
 }
 
 func (s *settingsSheetState) anySettingsSelectOpen() bool {
-	return s.themeSelect.open || s.formatSelect.open || s.winStyleSelect.open || s.pinStyleSelect.open || s.fullscreenModeSelect.open || s.ocrEngineSelect.open || s.uiFontOpen || s.annotFontOpen
+	return s.themeSelect.open || s.formatSelect.open || s.winStyleSelect.open || s.pinStyleSelect.open || s.fullscreenModeSelect.open || s.ocrEngineSelect.open || s.translateProviderSel.open || s.translateTargetSel.open || s.uiFontOpen || s.annotFontOpen
 }
 
 func (s *settingsSheetState) ensureHotkeyRecHandles() {
@@ -131,7 +151,7 @@ func (e *EditorState) OpenSettings() {
 
 // OpenSettingsTab opens the Settings sheet directly on the requested tab.
 func (e *EditorState) OpenSettingsTab(tab settingsTab) {
-	if tab != settingsTabShortcuts && tab != settingsTabToolbar {
+	if tab != settingsTabShortcuts && tab != settingsTabToolbar && tab != settingsTabTranslate {
 		tab = settingsTabGeneral
 	}
 	e.app.SyncOpenAtLogin()
@@ -146,6 +166,16 @@ func (e *EditorState) OpenSettingsTab(tab settingsTab) {
 	e.autoHideUndoToggle = e.app.OverlayAutoHideUndo()
 	e.ocrAutoCopyToggle = e.app.OCRAutoCopy()
 	e.redactKeywordsInput = e.app.RedactKeywords()
+	txCfg := e.app.TranslateConfig()
+	e.translateBaseURLInput = txCfg.BaseURL
+	e.translateModelInput = txCfg.Model
+	e.translateAPIKeyInput = txCfg.APIKey
+	e.translateSmartFlip = txCfg.SmartFlip
+	e.translateShowKey = false
+	e.translateProbeMu.Lock()
+	e.translateTestMsg = ""
+	e.translateTestOK = false
+	e.translateProbeMu.Unlock()
 	e.settingsHasCrashLog = e.app.HasCrashLog()
 	e.refreshMacOSPermissions(true)
 	e.syncSelectChoices(e.app)
@@ -157,7 +187,7 @@ func (e *EditorState) OpenSettingsTab(tab settingsTab) {
 }
 
 func (e *EditorState) setSettingsTab(tab settingsTab) {
-	if tab != settingsTabShortcuts && tab != settingsTabToolbar {
+	if tab != settingsTabShortcuts && tab != settingsTabToolbar && tab != settingsTabTranslate {
 		tab = settingsTabGeneral
 	}
 	if e.settingsTab == tab {
@@ -178,9 +208,25 @@ func (e *EditorState) SyncUpdaterState() {
 func (e *EditorState) CloseSettings() {
 	e.stopRecordingHotkey()
 	e.app.SetRedactKeywords(e.redactKeywordsInput)
+	e.commitTranslateInputs()
 	e.closeSettingsSelects()
 	e.settingsOpen = false
 	e.settingsErr = ""
+}
+
+func (e *EditorState) commitTranslateInputs() {
+	cur := e.app.TranslateConfig()
+	next := translate.Config{
+		Provider:   cur.Provider,
+		BaseURL:    strings.TrimSpace(e.translateBaseURLInput),
+		Model:      strings.TrimSpace(e.translateModelInput),
+		APIKey:     strings.TrimSpace(e.translateAPIKeyInput),
+		TargetLang: cur.TargetLang,
+		SmartFlip:  e.translateSmartFlip,
+	}
+	if next.Resolved() != cur {
+		e.app.SetTranslateConfig(next)
+	}
 }
 
 func (e *EditorState) startRecordingHotkey(c *ui.Context, idx int, action HotkeyAction) {
@@ -426,6 +472,7 @@ func (e *EditorState) renderSettingsTabControl(c *ui.Context, tk appleTokens) {
 			{settingsTabGeneral, "常规"},
 			{settingsTabToolbar, "工具栏"},
 			{settingsTabShortcuts, "快捷键"},
+			{settingsTabTranslate, "翻译"},
 		}
 		for _, item := range tabs {
 			active := e.settingsTab == item.tab
@@ -523,6 +570,8 @@ func (e *EditorState) renderSettingsSheet(c *ui.Context, tk appleTokens) {
 						e.renderSettingsShortcutsTab(c, tk)
 					case settingsTabToolbar:
 						e.renderSettingsToolbarTab(c, tk)
+					case settingsTabTranslate:
+						e.renderSettingsTranslateTab(c, tk)
 					default:
 						e.renderSettingsGeneralTab(c, tk)
 					}
