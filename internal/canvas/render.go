@@ -149,6 +149,23 @@ func RenderRasterEffects(base *image.RGBA, anns []Annotation) *image.RGBA {
 	return out
 }
 
+// BlendSVGOverlay parses an SVG document, rasterizes it at dst's pixel dimensions,
+// and alpha-composites it directly onto dst.
+func BlendSVGOverlay(dst *image.RGBA, svgData []byte) {
+	if dst == nil || len(svgData) == 0 {
+		return
+	}
+	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	if parsed, err := ui.ParseSVG(svgData); err == nil {
+		if overlay := parsed.Image(w, h, color.White); overlay != nil {
+			blendOver(dst, overlay)
+		}
+	}
+}
+
 // RenderComposite produces the final export-ready *image.RGBA with raster effects and vector annotations.
 func RenderComposite(base *image.RGBA, anns []Annotation) *image.RGBA {
 	if base == nil {
@@ -157,11 +174,7 @@ func RenderComposite(base *image.RGBA, anns []Annotation) *image.RGBA {
 	out := RenderRasterEffects(base, anns)
 	w, h := out.Bounds().Dx(), out.Bounds().Dy()
 	if svgData := buildAnnotationsSVG(w, h, anns); len(svgData) > 0 {
-		if parsed, err := ui.ParseSVG(svgData); err == nil {
-			if overlay := parsed.Image(w, h, color.White); overlay != nil {
-				blendOver(out, overlay)
-			}
-		}
+		BlendSVGOverlay(out, svgData)
 	}
 	return out
 }
@@ -1215,6 +1228,11 @@ func defaultSVGMonoFontFamily() string {
 		return "SF Mono, Menlo, monospace"
 	}
 	return "Segoe UI, Consolas, monospace"
+}
+
+// SVGTextFontFamily returns an SVG-safe font-family fallback list suitable for CJK + Latin text.
+func SVGTextFontFamily(custom string) string {
+	return svgTextFontFamily(custom)
 }
 
 func svgTextFontFamily(custom string) string {

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"koma/internal/winapi"
@@ -220,6 +221,7 @@ type ctcChar struct {
 	Text   string
 	TStart int
 	TEnd   int
+	Score  float32
 }
 
 type cropRecResult struct {
@@ -331,11 +333,14 @@ func decodeCTCWithSpans(probs []float32, timeSteps, numClasses int, charList []s
 				if bestIdx < len(charList) {
 					tok := charList[bestIdx]
 					sb.WriteString(tok)
-					spans = append(spans, ctcChar{Text: tok, TStart: t, TEnd: t + 1})
+					spans = append(spans, ctcChar{Text: tok, TStart: t, TEnd: t + 1, Score: bestVal})
 					scoreSum += float64(bestVal)
 				}
 			} else if len(spans) > 0 {
 				spans[len(spans)-1].TEnd = t + 1
+				if bestVal > spans[len(spans)-1].Score {
+					spans[len(spans)-1].Score = bestVal
+				}
 			}
 		}
 		prevIdx = bestIdx
@@ -365,6 +370,9 @@ func ctcSpansToWords(box textBox, pad, origW, origH, resizedW, batchW, timeSteps
 	type glyphPos struct {
 		text    string
 		isSpace bool
+		score   float32
+		tStart  int
+		tEnd    int
 		cx      float64
 		halfW   float64
 		x0, x1  float64
@@ -378,7 +386,10 @@ func ctcSpansToWords(box textBox, pad, origW, origH, resizedW, batchW, timeSteps
 		cx := min(boxX1, max(boxX0, boxX0+tMid*stepToOrigX))
 		r, _ := utf8.DecodeRuneInString(ch.Text)
 		hw := max(boxH*runeVisualWeight(r)*0.52, float64(ch.TEnd-ch.TStart)*stepToOrigX*0.5)
-		glyphs = append(glyphs, glyphPos{text: ch.Text, isSpace: isSp, cx: cx, halfW: hw})
+		glyphs = append(glyphs, glyphPos{
+			text: ch.Text, isSpace: isSp, score: ch.Score,
+			tStart: ch.TStart, tEnd: ch.TEnd, cx: cx, halfW: hw,
+		})
 		if !isSp {
 			visIdx = append(visIdx, i)
 		}
@@ -387,14 +398,26 @@ func ctcSpansToWords(box textBox, pad, origW, origH, resizedW, batchW, timeSteps
 		return nil
 	}
 
+	// Voronoi clamping across visible glyphs, respecting explicit CTC space tokens
+	// between words so DBNet vertical unclip bloat never closes inter-word gaps.
 	for k, gi := range visIdx {
 		g := &glyphs[gi]
 		left, right := g.cx-g.halfW, g.cx+g.halfW
 		if k > 0 {
-			left = max(left, (glyphs[visIdx[k-1]].cx+g.cx)*0.5)
+			if gi > visIdx[k-1]+1 {
+				// Explicit space glyph(s) precede g: stop at midpoint to the space token.
+				left = max(left, (glyphs[gi-1].cx+g.cx)*0.5)
+			} else {
+				left = max(left, (glyphs[visIdx[k-1]].cx+g.cx)*0.5)
+			}
 		}
 		if k+1 < len(visIdx) {
-			right = min(right, (g.cx+glyphs[visIdx[k+1]].cx)*0.5)
+			if visIdx[k+1] > gi+1 {
+				// Explicit space glyph(s) follow g: stop at midpoint to the space token.
+				right = min(right, (g.cx+glyphs[gi+1].cx)*0.5)
+			} else {
+				right = min(right, (g.cx+glyphs[visIdx[k+1]].cx)*0.5)
+			}
 		}
 		left = max(left, boxX0)
 		right = max(left+1, min(right, boxX1))
@@ -402,24 +425,19 @@ func ctcSpansToWords(box textBox, pad, origW, origH, resizedW, batchW, timeSteps
 	}
 
 	gapBreak := max(4.0, boxH*0.28)
-	var out []winapi.OCRWord
-	var curTxt strings.Builder
-	var curX0, curX1 float64
-	hasCur := false
+	type wordTok struct {
+		glyphs []glyphPos
+	}
+	var toks []wordTok
+	var cur []glyphPos
+	var curX1 float64
 
 	flush := func() {
-		if !hasCur {
+		if len(cur) == 0 {
 			return
 		}
-		if txt := strings.TrimSpace(curTxt.String()); txt != "" {
-			ix0 := winapi.ClampInt(int(math.Floor(curX0)), 0, max(0, origW-1))
-			ix1 := winapi.ClampInt(int(math.Ceil(curX1)), ix0+1, origW)
-			if ix1 > ix0 && boxY1 > boxY0 {
-				out = append(out, winapi.OCRWord{Text: txt, Rect: image.Rect(ix0, boxY0, ix1, boxY1)})
-			}
-		}
-		curTxt.Reset()
-		hasCur = false
+		toks = append(toks, wordTok{glyphs: cur})
+		cur = nil
 	}
 
 	for _, g := range glyphs {
@@ -427,17 +445,141 @@ func ctcSpansToWords(box textBox, pad, origW, origH, resizedW, batchW, timeSteps
 			flush()
 			continue
 		}
-		if hasCur && g.x0-curX1 > gapBreak {
+		if len(cur) > 0 && g.x0-curX1 > gapBreak {
 			flush()
 		}
-		if !hasCur {
-			curX0, curX1, hasCur = g.x0, g.x1, true
+		if len(cur) == 0 {
+			curX1 = g.x1
 		} else {
-			curX0, curX1 = min(curX0, g.x0), max(curX1, g.x1)
+			curX1 = max(curX1, g.x1)
 		}
-		curTxt.WriteString(g.text)
+		cur = append(cur, g)
 	}
 	flush()
+
+	// Trim leading/trailing attached icon glyphs on individual tokens so the
+	// word's Rect starts at real text and leaves crisp UI icons untouched.
+	tokText := func(gs []glyphPos) string {
+		var sb strings.Builder
+		for _, g := range gs {
+			sb.WriteString(g.text)
+		}
+		return strings.TrimSpace(sb.String())
+	}
+	tokScores := func(gs []glyphPos) (minSc, avgSc float32) {
+		var sum float32
+		var n int
+		minSc = 2.0
+		for _, g := range gs {
+			if g.score > 0 {
+				if g.score < minSc {
+					minSc = g.score
+				}
+				sum += g.score
+				n++
+			}
+		}
+		if n == 0 {
+			return 0, 0
+		}
+		return minSc, sum / float32(n)
+	}
+	hasASCIILetter := func(gs []glyphPos) bool {
+		for _, g := range gs {
+			for _, r := range g.text {
+				if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	for ti := range toks {
+		gs := toks[ti].glyphs
+		for len(gs) >= 3 && hasASCIILetter(gs[1:]) {
+			r0, _ := utf8.DecodeRuneInString(gs[0].text)
+			r1, _ := utf8.DecodeRuneInString(gs[1].text)
+			dropLead := isIconGlyphRune(r0) ||
+				(isLeadingUnmatchedIconPunct(r0) && unicode.IsLetter(r1)) ||
+				(gs[0].score > 0 && gs[0].score < 0.72 && !unicode.IsLetter(r0) &&
+					gs[1].score >= 0.90 && unicode.IsLetter(r1) &&
+					(gs[1].tStart-gs[0].tEnd >= 1 || r0 == ')' || r0 == ']'))
+			if !dropLead {
+				break
+			}
+			gs = gs[1:]
+		}
+		for len(gs) >= 2 {
+			last := gs[len(gs)-1]
+			rn, _ := utf8.DecodeRuneInString(last.text)
+			dropTrail := isIconGlyphRune(rn) ||
+				(rn == 'Δ' && !unicode.IsLetter(func() rune { r, _ := utf8.DecodeRuneInString(gs[len(gs)-2].text); return r }())) ||
+				(last.score > 0 && last.score < 0.65 && !unicode.IsLetter(rn) && !unicode.IsDigit(rn) &&
+					!strings.ContainsRune(".,;:!?)]\"'%", rn))
+			if !dropTrail {
+				break
+			}
+			gs = gs[:len(gs)-1]
+		}
+		toks[ti].glyphs = gs
+	}
+
+	// Drop standalone leading/trailing UI icon tokens inside a multi-word textBox
+	// (e.g. "<> Code", "4 Activity", "83 Contributing", "① Theme", "￥ Hacker News",
+	// "DeferredRequestInit ∆"), shifting the box edge past the original icon.
+	for len(toks) >= 2 {
+		t0 := tokText(toks[0].glyphs)
+		t1 := tokText(toks[1].glyphs)
+		r1, _ := utf8.DecodeRuneInString(t1)
+		if !unicode.IsLetter(r1) {
+			break
+		}
+		min0, _ := tokScores(toks[0].glyphs)
+		_, avg1 := tokScores(toks[1].glyphs)
+		lowConfIcon := min0 > 0 && min0 < 0.72 && avg1 >= 0.90 &&
+			len([]rune(t0)) <= 2 && !isNumberedListToken(t0) && !isCommonShortWord(t0)
+		if isPureIconToken(t0) || lowConfIcon {
+			toks = toks[1:]
+			continue
+		}
+		break
+	}
+	for len(toks) >= 2 {
+		lastIdx := len(toks) - 1
+		tLast := tokText(toks[lastIdx].glyphs)
+		minL, _ := tokScores(toks[lastIdx].glyphs)
+		rLast, _ := utf8.DecodeRuneInString(tLast)
+		lowConfTrail := minL > 0 && minL < 0.60 && len([]rune(tLast)) == 1 &&
+			!unicode.IsLetter(rLast) && !unicode.IsDigit(rLast) &&
+			!strings.ContainsRune(".,;:!?)]\"'%", rLast)
+		if isPureIconToken(tLast) || lowConfTrail {
+			toks = toks[:lastIdx]
+			continue
+		}
+		break
+	}
+
+	out := make([]winapi.OCRWord, 0, len(toks))
+	for _, tk := range toks {
+		if len(tk.glyphs) == 0 {
+			continue
+		}
+		txt := tokText(tk.glyphs)
+		if txt == "" {
+			continue
+		}
+		curX0, curX1 := tk.glyphs[0].x0, tk.glyphs[0].x1
+		for _, g := range tk.glyphs[1:] {
+			curX0 = min(curX0, g.x0)
+			curX1 = max(curX1, g.x1)
+		}
+		ix0 := winapi.ClampInt(int(math.Round(curX0)), 0, max(0, origW-1))
+		ix1 := winapi.ClampInt(int(math.Round(curX1)), ix0+1, origW)
+		if ix1 > ix0 && boxY1 > boxY0 {
+			out = append(out, winapi.OCRWord{Text: txt, Rect: image.Rect(ix0, boxY0, ix1, boxY1)})
+		}
+	}
 	return out
 }
 

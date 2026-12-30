@@ -107,9 +107,9 @@ func GroupWordsIntoLines(words []winapi.OCRWord) []TextLine {
 			maxH := max(refH, wH)
 			refMid := float64(bk.refY0+bk.refY1) * 0.5
 			if minH > 0 &&
-				float64(ov)/float64(minH) >= 0.48 &&
+				float64(ov)/float64(minH) >= 0.56 &&
 				float64(maxH)/float64(minH) <= 1.75 &&
-				math.Abs(wMid-refMid) <= float64(minH)*0.65 {
+				math.Abs(wMid-refMid) <= float64(minH)*0.45 {
 				bk.words = append(bk.words, w)
 				bk.y0, bk.y1 = min(bk.y0, w.Rect.Min.Y), max(bk.y1, w.Rect.Max.Y)
 				placed = true
@@ -188,10 +188,21 @@ func shouldJoinWithSpace(prevLast, nextFirst rune, gapPx int, avgH float64) bool
 	if winapi.IsCJKOrPunct(prevLast) && winapi.IsCJKOrPunct(nextFirst) {
 		return false
 	}
-	if strings.ContainsRune("@.-_/:", prevLast) || strings.ContainsRune("@.-_/:", nextFirst) {
+	// Keep paths, emails, and tight punctuation attachments glued (e.g. "Kutius/koma", "a.b"),
+	// while still preserving true word spaces after list/sentence dots & colons ("7. Beating", "cfg: add").
+	if strings.ContainsRune("@-_/", prevLast) || strings.ContainsRune("@.-_/:", nextFirst) {
 		return float64(gapPx) > avgH*0.45
 	}
-	return float64(gapPx) > avgH*0.18
+	if strings.ContainsRune(".:", prevLast) {
+		if unicode.IsLetter(nextFirst) && gapPx >= 4 && float64(gapPx) > avgH*0.14 {
+			return true
+		}
+		return float64(gapPx) > avgH*0.45
+	}
+	// DBNet unclip vertically inflates 10-14px web text to ~22-28px box height, so real
+	// inter-word spaces are often ~10-17% of avgH (3-5px). Join any distinct non-CJK words
+	// with a genuine positive visual gap.
+	return gapPx >= 2 && float64(gapPx) > avgH*0.09
 }
 
 func runeVisualWeight(r rune) float64 {

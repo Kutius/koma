@@ -223,7 +223,9 @@ func (e *EditorState) liveOCRHost() liveOCRHost {
 			if e.app == nil {
 				return
 			}
-			comp := e.ExportComposite()
+			// Keep the Desktop Bilingual Text Card's flip-to-image preview unbaked
+			// so pressing Space ("原图") reveals the authentic original screenshot.
+			comp := e.exportCompositeOpts(false)
 			e.app.OpenTranslatePin(comp, nil, translated, source, dirLabel, float64(e.pxScale()))
 		},
 	}
@@ -556,8 +558,13 @@ func (e *EditorState) rebuildCaches() {
 	e.rasterDirty = false
 }
 
-// ExportComposite returns the final export-ready image with raster effects and vector annotations.
+// ExportComposite returns the final export-ready image with raster effects, vector annotations,
+// and active WeChat-style in-place translations (when visible).
 func (e *EditorState) ExportComposite() *image.RGBA {
+	return e.exportCompositeOpts(true)
+}
+
+func (e *EditorState) exportCompositeOpts(allowInPlaceBake bool) *image.RGBA {
 	e.commitTextEdit()
 	base := e.baseImg
 	if base == nil && len(e.basePNG) > 0 {
@@ -566,7 +573,11 @@ func (e *EditorState) ExportComposite() *image.RGBA {
 	if base == nil {
 		return nil
 	}
-	return canvas.RenderComposite(base, e.annotations)
+	out := canvas.RenderComposite(base, e.annotations)
+	if allowInPlaceBake && shouldBakeInPlaceTranslations(&e.liveOCR) {
+		out = BakeInPlaceTranslations(out, image.Point{}, e.pxScale(), &e.liveOCR.tx, e.liveOCR.DarkBg)
+	}
+	return out
 }
 
 func (e *EditorState) copyComposite() {

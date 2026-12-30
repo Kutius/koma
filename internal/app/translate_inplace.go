@@ -1,13 +1,18 @@
 package app
 
 import (
+	"fmt"
+	"html"
 	"image"
+	"math"
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/egoist/mygo/ui"
 
+	"koma/internal/canvas"
 	"koma/internal/ocr"
 )
 
@@ -47,7 +52,7 @@ func sampleOneInPlaceBlockStyle(srcImg *image.RGBA, coordOffset image.Point, blk
 		b := srcImg.Bounds()
 		rc := blk.Rect.Sub(coordOffset)
 		if !rc.Empty() {
-			// Sample ~28 pixels along a 2px outer perimeter ring around the text block
+			// Sample ~28 pixels along a 3px outer perimeter ring around the text block
 			// and take per-channel median so adjacent UI strokes/text glyphs don't skew bg.
 			var rs, gs, bs []uint8
 			addPt := func(x, y int) {
@@ -143,12 +148,13 @@ func estimateBlockLineHeightPx(blk ocr.TextBlock) float32 {
 			lineH = clamp32(avgCharW*1.85, 13, 24)
 		}
 	}
-	return clamp32(lineH, 11, 36)
+	return clamp32(lineH, 10, 36)
 }
 
 type inPlaceBlockLayout struct {
 	idx        int
-	rect       ui.Rect
+	rect       ui.Rect // Full background cover patch (erases all original ink)
+	textRect   ui.Rect // Non-overlapping vertical text slot inside/matching rect
 	text       string
 	span       ui.Span
 	textW      float32
@@ -160,24 +166,29 @@ type inPlaceBlockLayout struct {
 	loaded     bool
 }
 
-// drawInPlaceTranslations paints WeChat-style simple background-covered translated text
-// blocks directly in place over the screenshot region.
-func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rect, ox, oy, sx, sy float32) {
-	ts := &s.tx
-	if !ts.Active || ts.Peeking || len(ts.Blocks) == 0 {
-		return
+type inPlaceTextMeasurer func(maxW float32, text string, size float32, weight int) (w, h float32)
+
+// computeInPlaceLayouts resolves cover-patch rectangles, column-smoothed font sizes,
+// and collision-safe heights in DIP space. Shared by both on-screen Painter rendering
+// and offline exported-image baking so exported PNGs match screen typography.
+func computeInPlaceLayouts(
+	ts *translateState,
+	fallbackDark bool,
+	regionDip ui.Rect,
+	ox, oy, sx, sy float32,
+	measure inPlaceTextMeasurer,
+) []inPlaceBlockLayout {
+	if ts == nil || len(ts.Blocks) == 0 {
+		return nil
 	}
 
-	// If translation hasn't started or failed with no text, show subtle block outlines only.
-	if ts.NotConfigured || (ts.ErrMsg != "" && !ts.HasTranslatedText()) {
-		return
-	}
-
-	// Precompute raw DIP rects so horizontal expansion never invades a neighbor block.
+	// Precompute raw DIP rects with height-proportional padding so dense 10px lists
+	// (e.g. Hacker News) retain crisp row separation while headings still cover fully.
 	rawRects := make([]ui.Rect, len(ts.Blocks))
-	const coverPadX float32 = 3.5
-	const coverPadY float32 = 2.0
 	for bi, blk := range ts.Blocks {
+		blkHDip := float32(blk.Rect.Dy()) * sy
+		coverPadX := clamp32(blkHDip*0.18, 2.0, 3.5)
+		coverPadY := clamp32(blkHDip*0.10, 0.8, 2.0)
 		rawRects[bi] = clampRectInside(ui.Rect{
 			X: ox + float32(blk.Rect.Min.X)*sx - coverPadX,
 			Y: oy + float32(blk.Rect.Min.Y)*sy - coverPadY,
@@ -186,13 +197,27 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 		}, regionDip)
 	}
 
-	layouts := make([]inPlaceBlockLayout, 0, len(ts.Blocks))
+	type candidate struct {
+		idx      int
+		blk      ocr.TextBlock
+		rect     ui.Rect
+		style    inPlacePatchStyle
+		txText   string
+		padX     float32
+		padY     float32
+		minFont  float32
+		isSingle bool
+		effLineH float32
+		baseSize float32
+	}
+
+	cands := make([]candidate, 0, len(ts.Blocks))
 	for bi, blk := range ts.Blocks {
 		var style inPlacePatchStyle
 		if bi < len(ts.InPlaceStyles) {
 			style = ts.InPlaceStyles[bi]
 		} else {
-			style = sampleOneInPlaceBlockStyle(nil, image.Point{}, blk, s.DarkBg)
+			style = sampleOneInPlaceBlockStyle(nil, image.Point{}, blk, fallbackDark)
 		}
 
 		r := rawRects[bi]
@@ -208,7 +233,7 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 		}
 
 		// Keep original crisp pixels untouched when the source block is pure code,
-		// a filename/path/URL/domain, a pure number/hash, or when translation didn't change it.
+		// a filename/path/URL/domain, a pure number/hash, or unchanged by translation.
 		if shouldSkipInPlaceTranslation(blk.Text) {
 			continue
 		}
@@ -216,55 +241,132 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 			continue
 		}
 
-		padX := clamp32(r.W*0.03, 2.5, 6)
-		padY := clamp32(r.H*0.06, 1.5, 4)
-		isSingle := len(blk.SegRects) <= 1 && r.H <= style.LineHPx*sy*1.9
+		lineHDip := style.LineHPx * sy
+		blkHDip := float32(blk.Rect.Dy()) * sy
+		isSingle := len(blk.SegRects) <= 1 && blkHDip <= lineHDip*1.95
+		effLineH := min(lineHDip, blkHDip)
+
+		padX := clamp32(r.W*0.03, 2.0, 6.0)
+		padY := clamp32(r.H*0.06, 1.5, 4.0)
+		minFont := float32(9.5)
+		if isSingle && blkHDip <= 18 {
+			padY = clamp32(r.H*0.04, 0.5, 1.5)
+			minFont = 8.0
+		}
+		baseSize := clamp32(effLineH*0.74, minFont, 22)
+
+		cands = append(cands, candidate{
+			idx:      bi,
+			blk:      blk,
+			rect:     r,
+			style:    style,
+			txText:   txText,
+			padX:     padX,
+			padY:     padY,
+			minFont:  minFont,
+			isSingle: isSingle,
+			effLineH: effLineH,
+			baseSize: baseSize,
+		})
+	}
+
+	// Same-column unimodal font-size smoothing: eliminates random DBNet box-height
+	// spikes on uniform table/sidebar columns (e.g. GitHub "3周前" / "17小时前" jumping
+	// larger than sibling rows), while leaving headings and bimodal title+metadata lists
+	// (e.g. Hacker News) completely intact via a >=65% unimodal peer consensus check.
+	if len(cands) >= 3 {
+		rawSizes := make([]float32, len(cands))
+		for i, c := range cands {
+			rawSizes[i] = c.baseSize
+		}
+		var peers []float32
+		for i := range cands {
+			ci := &cands[i]
+			si := rawSizes[i]
+			cyi := ci.rect.Y + ci.rect.H*0.5
+			riRight := ci.rect.X + ci.rect.W
+
+			peers = peers[:0]
+			for j := range cands {
+				cj := &cands[j]
+				sj := rawSizes[j]
+				if max(si, sj)/max(float32(1), min(si, sj)) > 1.80 {
+					continue
+				}
+				cyj := cj.rect.Y + cj.rect.H*0.5
+				if math.Abs(float64(cyj-cyi)) > 360 {
+					continue
+				}
+				rjRight := cj.rect.X + cj.rect.W
+				aligned := rectsOverlapHoriz(ci.rect, cj.rect) ||
+					math.Abs(float64(ci.rect.X-cj.rect.X)) <= 28 ||
+					math.Abs(float64(riRight-rjRight)) <= 28
+				if !aligned {
+					continue
+				}
+				peers = append(peers, sj)
+			}
+			if len(peers) < 3 {
+				continue
+			}
+			slices.Sort(peers)
+			med := peers[len(peers)/2]
+			inBand := 0
+			for _, v := range peers {
+				if v >= med*0.85 && v <= med*1.15 {
+					inBand++
+				}
+			}
+			if float64(inBand)/float64(len(peers)) >= 0.65 {
+				ci.baseSize = clamp32(si, max(ci.minFont, med*0.92), min(float32(22), med*1.08))
+			}
+		}
+	}
+
+	layouts := make([]inPlaceBlockLayout, 0, len(cands))
+	for _, c := range cands {
+		r := c.rect
 		lay := inPlaceBlockLayout{
-			idx:        bi,
+			idx:        c.idx,
 			rect:       r,
-			text:       txText,
-			padX:       padX,
-			padY:       padY,
-			singleLine: isSingle,
-			style:      style,
-			loaded:     txText != "",
+			text:       c.txText,
+			padX:       c.padX,
+			padY:       c.padY,
+			singleLine: c.isSingle,
+			style:      c.style,
+			loaded:     c.txText != "",
 		}
 
-		if txText != "" {
-			lineHDip := style.LineHPx * sy
-			// Keep font size tightly anchored to the actual box height so minor OCR
-			// vertical jitter on table rows never makes one cell jump to giant bold text.
-			effLineH := min(lineHDip, r.H)
-			baseSize := clamp32(effLineH*0.76, 10.5, 22)
+		if c.txText != "" {
 			weight := 450
-			if isSingle && effLineH >= 25 && len([]rune(blk.Text)) <= 48 {
+			if c.isSingle && c.baseSize >= 18.5 && len([]rune(c.blk.Text)) <= 48 {
 				weight = 650
-			} else if isSingle && effLineH >= 19 {
+			} else if c.isSingle && c.baseSize >= 14.5 && len([]rune(c.blk.Text)) <= 64 {
 				weight = 500
 			}
 
-			innerW := max(float32(20), r.W-padX*2)
-			span := ui.Span{Text: txText, Size: baseSize, Weight: weight, Color: style.Fg}
-			tw, th := pt.MeasureText(innerW, span)
+			innerW := max(float32(20), r.W-c.padX*2)
+			span := ui.Span{Text: c.txText, Size: c.baseSize, Weight: weight, Color: c.style.Fg}
+			tw, th := measure(innerW, span.Text, span.Size, span.Weight)
 
 			// Step down font size cleanly if text overflows vertically inside the OCR box.
 			for _, scale := range []float32{0.88, 0.78, 0.70, 0.62} {
-				if th <= r.H-padY*2+1 {
+				if th <= r.H-c.padY*2+1 {
 					break
 				}
-				nextSz := max(float32(9.5), baseSize*scale)
+				nextSz := max(c.minFont, c.baseSize*scale)
 				if nextSz >= span.Size-0.2 {
 					break
 				}
 				span.Size = nextSz
-				tw, th = pt.MeasureText(innerW, span)
+				tw, th = measure(innerW, span.Text, span.Size, span.Weight)
 			}
 
 			// For short single-line labels, try modest rightward expansion bounded by neighbors.
-			if th > r.H-padY*2+1 && isSingle {
+			if th > r.H-c.padY*2+1 && c.isSingle {
 				maxRight := regionDip.X + regionDip.W - 4
 				for oi, other := range rawRects {
-					if oi == bi || other.W <= 0 {
+					if oi == c.idx || other.W <= 0 {
 						continue
 					}
 					if other.X >= r.X+r.W-2 && other.Y < r.Y+r.H && other.Y+other.H > r.Y {
@@ -274,61 +376,124 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 				availW := maxRight - r.X
 				desiredW := min(availW, max(r.W, min(r.W*1.6, r.W+100)))
 				if desiredW > r.W+4 {
-					newInner := max(float32(20), desiredW-padX*2)
-					tw2, th2 := pt.MeasureText(newInner, span)
+					newInner := max(float32(20), desiredW-c.padX*2)
+					tw2, th2 := measure(newInner, span.Text, span.Size, span.Weight)
 					if th2 < th {
-						r.W = min(desiredW, max(r.W, tw2+padX*2+4))
-						innerW = max(float32(20), r.W-padX*2)
+						r.W = min(desiredW, max(r.W, tw2+c.padX*2+4))
+						innerW = max(float32(20), r.W-c.padX*2)
 						tw, th = tw2, th2
 					}
 				}
 			}
 
 			// Expand patch height slightly if needed so translated lines never get sliced off.
-			if needH := th + padY*2; needH > r.H {
+			if needH := th + c.padY*2; needH > r.H {
 				maxH := max(r.H, regionDip.Y+regionDip.H-r.Y-3)
 				r.H = min(needH, maxH)
 			}
 
 			lay.rect = clampRectInside(r, regionDip)
+			lay.textRect = lay.rect
 			lay.span = span
 			lay.textW = tw
 			lay.textH = th
+		} else {
+			lay.textRect = lay.rect
 		}
 
 		layouts = append(layouts, lay)
 	}
 
-	// Lightweight vertical collision guard: only trim EXTRA expanded height above a
-	// block's original OCR box (never slice away a block's own original OCR rect!).
+	// Vertical separation pass:
+	// 1) Trim EXTRA expanded height above a block's original OCR box when it collides below.
+	// 2) If two dense single-line rows (e.g. Hacker News title + metadata) already had
+	//    overlapping DBNet boxes, keep their full cover patches (Pass 1) while splitting
+	//    their text slots cleanly at the vertical midpoint so text glyphs never collide!
 	for i := range layouts {
 		for j := i + 1; j < len(layouts); j++ {
 			a, b := &layouts[i], &layouts[j]
 			if !rectsOverlapHoriz(a.rect, b.rect) {
 				continue
 			}
-			origH := rawRects[a.idx].H
-			if a.rect.H <= origH+0.5 {
-				continue
+			// Ensure upper/lower ordering by Y.
+			upper, lower := a, b
+			if b.rect.Y < a.rect.Y {
+				upper, lower = b, a
 			}
-			if a.rect.Y < b.rect.Y && a.rect.Y+a.rect.H > b.rect.Y-2 {
-				gapH := max(origH, b.rect.Y-2-a.rect.Y)
-				if gapH < a.rect.H {
-					a.rect.H = gapH
-					if a.loaded && a.textH > gapH-a.padY*2 && a.span.Size > 9.5 {
-						innerW := max(float32(16), a.rect.W-a.padX*2)
-						for a.span.Size > 9.5 {
-							a.span.Size = max(float32(9.5), a.span.Size-1.0)
-							a.textW, a.textH = pt.MeasureText(innerW, a.span)
-							if a.textH <= gapH-a.padY*2 {
+			origH := rawRects[upper.idx].H
+			if upper.rect.H > origH+0.5 && upper.rect.Y+upper.rect.H > lower.rect.Y-2 {
+				gapH := max(origH, lower.rect.Y-2-upper.rect.Y)
+				if gapH < upper.rect.H {
+					upper.rect.H = gapH
+					upper.textRect.H = min(upper.textRect.H, gapH)
+					minSz := float32(9.5)
+					if upper.singleLine && origH <= 16 {
+						minSz = 8.5
+					}
+					if upper.loaded && upper.textH > gapH-upper.padY*2 && upper.span.Size > minSz {
+						innerW := max(float32(16), upper.rect.W-upper.padX*2)
+						for upper.span.Size > minSz {
+							upper.span.Size = max(minSz, upper.span.Size-1.0)
+							upper.textW, upper.textH = measure(innerW, upper.span.Text, upper.span.Size, upper.span.Weight)
+							if upper.textH <= gapH-upper.padY*2 {
 								break
 							}
 						}
 					}
 				}
 			}
+
+			// Split overlapping text slots cleanly between stacked dense rows.
+			uBot := upper.textRect.Y + upper.textRect.H
+			lTop := lower.textRect.Y
+			if uBot > lTop+0.5 && upper.singleLine && lower.singleLine {
+				uMid := upper.textRect.Y + upper.textRect.H*0.5
+				lMid := lower.textRect.Y + lower.textRect.H*0.5
+				if lMid-uMid >= 5 {
+					splitY := (uMid + lMid) * 0.5
+					newUH := max(float32(7.5), splitY-upper.textRect.Y-0.5)
+					newLTop := min(lower.textRect.Y+lower.textRect.H-7.5, splitY+0.5)
+					newLH := max(float32(7.5), lower.textRect.Y+lower.textRect.H-newLTop)
+					upper.textRect.H = newUH
+					lower.textRect.Y = newLTop
+					lower.textRect.H = newLH
+					shrinkToSlot := func(lay *inPlaceBlockLayout) {
+						if !lay.loaded {
+							return
+						}
+						innerW := max(float32(16), lay.textRect.W-lay.padX*2)
+						availH := max(float32(7.5), lay.textRect.H-0.5)
+						for lay.textH > availH && lay.span.Size > 6.5 {
+							lay.span.Size = max(float32(6.5), lay.span.Size-0.6)
+							lay.textW, lay.textH = measure(innerW, lay.span.Text, lay.span.Size, lay.span.Weight)
+						}
+					}
+					shrinkToSlot(upper)
+					shrinkToSlot(lower)
+				}
+			}
 		}
 	}
+
+	return layouts
+}
+
+// drawInPlaceTranslations paints WeChat-style simple background-covered translated text
+// blocks directly in place over the screenshot region.
+func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rect, ox, oy, sx, sy float32) {
+	ts := &s.tx
+	if !ts.Active || ts.Peeking || len(ts.Blocks) == 0 {
+		return
+	}
+
+	// If translation hasn't started or failed with no text, show subtle block outlines only.
+	if ts.NotConfigured || (ts.ErrMsg != "" && !ts.HasTranslatedText()) {
+		return
+	}
+
+	layouts := computeInPlaceLayouts(ts, s.DarkBg, regionDip, ox, oy, sx, sy, func(maxW float32, text string, size float32, weight int) (float32, float32) {
+		return pt.MeasureText(maxW, ui.Span{Text: text, Size: size, Weight: weight})
+	})
 
 	hovIdx := ts.HoveredBlock
 	accentRim := ui.Hex("#1A56DB").Alpha(0.90)
@@ -340,7 +505,7 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 	// boxes (common on dense lists like Hacker News) never erase each other's text.
 	for _, lay := range layouts {
 		r := lay.rect
-		rad := clamp32(min(r.W, r.H)*0.18, 2.5, 6.0)
+		rad := clamp32(min(r.W, r.H)*0.18, 2.0, 6.0)
 		patchCol := lay.style.Bg
 		if !lay.loaded {
 			patchCol = lay.style.Bg.Alpha(0.84)
@@ -354,15 +519,25 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 	// Pass 2: Paint ALL translated text (and hover outline) cleanly on top.
 	for _, lay := range layouts {
 		r := lay.rect
-		rad := clamp32(min(r.W, r.H)*0.18, 2.5, 6.0)
+		rad := clamp32(min(r.W, r.H)*0.18, 2.0, 6.0)
 		if lay.loaded {
-			innerW := max(float32(12), r.W-lay.padX*2)
-			tx := r.X + lay.padX
-			ty := r.Y + lay.padY
-			if lay.singleLine && lay.textH < r.H-lay.padY*2 {
-				ty = r.Y + (r.H-lay.textH)*0.5
+			tr := lay.textRect
+			if tr.W <= 0 || tr.H <= 0 {
+				tr = r
 			}
-			pt.Clip(r, rad, func() {
+			innerW := max(float32(12), tr.W-lay.padX*2)
+			tx := tr.X + lay.padX
+			ty := tr.Y + lay.padY
+			clipR := r
+			if lay.singleLine {
+				ty = tr.Y + (tr.H-lay.textH)*0.5
+				// Ensure single-line ascenders/descenders shifted by vertical slot splitting
+				// are never sliced horizontally by r's top/bottom edge while keeping horizontal clip.
+				cTop := min(r.Y, ty-1)
+				cBot := max(r.Y+r.H, ty+lay.textH+1)
+				clipR = ui.Rect{X: r.X, Y: cTop, W: r.W, H: cBot - cTop}
+			}
+			pt.Clip(clipR, rad, func() {
 				pt.RichText(tx, ty, innerW, lay.span)
 			})
 			if lay.idx == hovIdx {
@@ -380,6 +555,107 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 			}, barCol, barH*0.5)
 		}
 	}
+}
+
+func shouldBakeInPlaceTranslations(s *liveTextState) bool {
+	return s != nil && s.Active && s.tx.Active && s.tx.InPlace && !s.tx.Peeking && s.tx.HasTranslatedText()
+}
+
+// BakeInPlaceTranslations renders active WeChat-style in-place cover patches and
+// translated text directly onto a cloned copy of base for Clipboard Copy, Save, and Pin.
+// origin is the top-left pixel origin of base inside the OCR/block coordinate space
+// (selectionPxRect.Min in Overlay; image.Point{} in Studio).
+func BakeInPlaceTranslations(base *image.RGBA, origin image.Point, pxScale float32, ts *translateState, fallbackDark bool) *image.RGBA {
+	if base == nil || ts == nil || !ts.Active || !ts.InPlace || ts.Peeking || !ts.HasTranslatedText() || len(ts.Blocks) == 0 {
+		return base
+	}
+	w, h := base.Bounds().Dx(), base.Bounds().Dy()
+	if w <= 0 || h <= 0 {
+		return base
+	}
+	scale := pxScale
+	if scale <= 0 {
+		scale = 1
+	}
+
+	regionDip := ui.Rect{X: 0, Y: 0, W: float32(w) / scale, H: float32(h) / scale}
+	ox := -float32(origin.X) / scale
+	oy := -float32(origin.Y) / scale
+	invScale := 1.0 / scale
+
+	layouts := computeInPlaceLayouts(ts, fallbackDark, regionDip, ox, oy, invScale, invScale, func(maxW float32, text string, size float32, weight int) (float32, float32) {
+		return ui.ShapeText(text, ui.Font{Size: size, Weight: weight}, maxW).Size()
+	})
+
+	loadedCount := 0
+	for _, lay := range layouts {
+		if lay.loaded {
+			loadedCount++
+		}
+	}
+	if loadedCount == 0 {
+		return base
+	}
+
+	fontFam := canvas.SVGTextFontFamily("")
+	var sb strings.Builder
+	sb.Grow(loadedCount * 220)
+	fmt.Fprintf(&sb, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">`, w, h, w, h)
+
+	// Pass 1: Opaque background cover patches
+	for _, lay := range layouts {
+		if !lay.loaded {
+			continue
+		}
+		r := lay.rect
+		rad := clamp32(min(r.W, r.H)*0.18, 2.0, 6.0)
+		fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="#%02x%02x%02x"/>`,
+			r.X*scale, r.Y*scale, r.W*scale, r.H*scale, rad*scale,
+			lay.style.Bg.R, lay.style.Bg.G, lay.style.Bg.B)
+	}
+
+	// Pass 2: Wrapped translated text shaped with the exact same DirectWrite/CoreText engine
+	for _, lay := range layouts {
+		if !lay.loaded {
+			continue
+		}
+		r := lay.textRect
+		if r.W <= 0 || r.H <= 0 {
+			r = lay.rect
+		}
+		innerW := max(float32(12), r.W-lay.padX*2)
+		tx := r.X + lay.padX
+		ty := r.Y + lay.padY
+		if lay.singleLine {
+			ty = r.Y + (r.H-lay.textH)*0.5
+		}
+		shaped := ui.ShapeText(lay.text, ui.Font{Size: lay.span.Size, Weight: lay.span.Weight}, innerW)
+		u16 := utf16.Encode([]rune(lay.text))
+		fgHex := fmt.Sprintf("#%02x%02x%02x", lay.style.Fg.R, lay.style.Fg.G, lay.style.Fg.B)
+		fsPx := lay.span.Size * scale
+		for _, ln := range shaped.Lines() {
+			start := max(0, min(len(u16), ln.Start))
+			end := max(start, min(len(u16), ln.End))
+			if start >= end {
+				continue
+			}
+			lineStr := strings.TrimRight(string(utf16.Decode(u16[start:end])), "\r\n")
+			if strings.TrimSpace(lineStr) == "" {
+				continue
+			}
+			// Guard against text lines spilling past the patch bottom edge.
+			if ty+ln.Baseline-ln.Ascent > r.Y+r.H-0.5 {
+				break
+			}
+			fmt.Fprintf(&sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="%s" font-size="%.1f" font-weight="%d" dominant-baseline="alphabetic">%s</text>`,
+				(tx+ln.Rect.X)*scale, (ty+ln.Baseline)*scale, fgHex, fontFam, fsPx, lay.span.Weight, html.EscapeString(lineStr))
+		}
+	}
+	sb.WriteString(`</svg>`)
+
+	out := canvas.CloneRGBA(base)
+	canvas.BlendSVGOverlay(out, []byte(sb.String()))
+	return out
 }
 
 func clampRectInside(r, bounds ui.Rect) ui.Rect {
@@ -457,7 +733,8 @@ func shouldSkipInPlaceTranslation(raw string) bool {
 		strings.Contains(s, "console.") || (strings.HasPrefix(s, "async") && strings.Contains(s, "(")) ||
 		strings.HasPrefix(s, "const ") || strings.HasPrefix(s, "let ") || strings.HasPrefix(s, "var ") ||
 		strings.HasPrefix(s, "if (") || strings.HasPrefix(s, "if(") || strings.HasPrefix(s, "throw ") ||
-		strings.HasPrefix(s, "} catch") || strings.HasPrefix(s, "func ") || strings.HasPrefix(s, "return ") ||
+		strings.HasPrefix(s, "} catch") || strings.Contains(s, "catch (") || strings.Contains(s, "catch(") ||
+		strings.HasPrefix(s, "func ") || strings.HasPrefix(s, "return ") ||
 		(strings.HasSuffix(s, ";") && (strings.Contains(s, "=") || strings.Contains(s, "("))) {
 		return true
 	}

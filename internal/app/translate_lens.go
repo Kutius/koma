@@ -313,6 +313,21 @@ func (ts *translateState) StartBlocks(
 	if len(blocks) == 0 && strings.TrimSpace(fallbackText) != "" {
 		blocks = []ocr.TextBlock{{ID: 1, Text: strings.TrimSpace(fallbackText), Rect: region}}
 	}
+
+	// Clean residual UI-icon OCR noise (for both PP-OCRv6 & native OCR) and drop
+	// blocks that reduce to empty pure-icon artifacts so we never cover standalone icons.
+	cleanedBlocks := make([]ocr.TextBlock, 0, len(blocks))
+	for _, b := range blocks {
+		cleanTxt := ocr.CleanTranslateBlockText(b.Text)
+		if cleanTxt == "" {
+			continue
+		}
+		b.Text = cleanTxt
+		b.ID = len(cleanedBlocks) + 1
+		cleanedBlocks = append(cleanedBlocks, b)
+	}
+	blocks = cleanedBlocks
+
 	ts.Blocks = blocks
 	ts.InPlaceStyles = sampleInPlaceBlockStyles(srcImg, coordOffset, blocks, fallbackDark)
 

@@ -324,6 +324,149 @@ func TestOverlayTranslateInPlaceCoverModeToggleAndClickCopy(t *testing.T) {
 	}
 }
 
+func TestBakeInPlaceTranslationsAndColumnSmoothing(t *testing.T) {
+	// 1. Verify same-column unimodal font-size smoothing pulls a jittery outlier row
+	// (e.g. GitHub "3周前" with a taller DBNet box) back in line with its column peers.
+	blocks := make([]ocr.TextBlock, 6)
+	translated := make([]string, 6)
+	styles := make([]inPlacePatchStyle, 6)
+	for i := range 6 {
+		h := 15
+		if i == 2 {
+			h = 22 // DBNet vertical jitter outlier on one row
+		}
+		blocks[i] = ocr.TextBlock{
+			ID:          i + 1,
+			Text:        fmt.Sprintf("%d days ago", i+1),
+			Rect:        image.Rect(680, 100+i*36, 750, 100+i*36+h),
+			SegRects:    []image.Rectangle{image.Rect(680, 100+i*36, 750, 100+i*36+h)},
+			MedianLineH: h,
+		}
+		translated[i] = fmt.Sprintf("%d天前", i+1)
+		styles[i] = inPlacePatchStyle{
+			Bg:      ui.RGB(13, 17, 23),
+			Fg:      ui.Hex("#F5F5F7"),
+			LineHPx: float32(h),
+		}
+	}
+	tsSmooth := &translateState{
+		Active:         true,
+		InPlace:        true,
+		Blocks:         blocks,
+		InPlaceStyles:  styles,
+		Translated:     translated,
+		MatchedMarkers: true,
+	}
+	layouts := computeInPlaceLayouts(tsSmooth, true, ui.Rect{W: 900, H: 400}, 0, 0, 1, 1, func(maxW float32, text string, size float32, weight int) (float32, float32) {
+		return ui.ShapeText(text, ui.Font{Size: size, Weight: weight}, maxW).Size()
+	})
+	if len(layouts) != 6 {
+		t.Fatalf("expected 6 layouts, got %d", len(layouts))
+	}
+	peerSz := layouts[0].span.Size
+	outlierSz := layouts[2].span.Size
+	if outlierSz > peerSz*1.15 {
+		t.Fatalf("expected column smoothing to pull outlier font size near peer %.2f, got %.2f", peerSz, outlierSz)
+	}
+
+	// 2. Verify Overlay renderFinalSelection and Studio ExportComposite bake in-place
+	// translations ONLY when InPlace && HasTranslatedText() && !Peeking.
+	a := New()
+	a.SetOCRDataDir(t.TempDir())
+	doneCh := make(chan struct{})
+	a.translateBlocksHook = func(_ context.Context, _ translate.Config, sources []string, _ translate.TargetLang, onUpdate func(translate.StreamUpdate)) (translate.StreamUpdate, error) {
+		out := make([]string, len(sources))
+		for i := range sources {
+			out[i] = "硬件加速渲染管线"
+		}
+		upd := translate.StreamUpdate{Blocks: out, MatchedMarkers: true, Done: true}
+		if onUpdate != nil {
+			onUpdate(upd)
+		}
+		close(doneCh)
+		return upd, nil
+	}
+
+	img := GenerateSampleCanvas()
+	ov := NewTestOverlayView(a, img, canvas.ToolSelect)
+	ov.pane.annotations = nil
+	ov.pane.selX0, ov.pane.selY0, ov.pane.selX1, ov.pane.selY1 = 0, 0, 860, 520
+	ov.pane.lastViewW, ov.pane.lastViewH = 860, 520
+	ov.ApplyLiveOCRResultForTest(sampleDarkLiveOCRResult())
+	ov.pane.enterLiveTranslate(860, 520, false)
+	<-doneCh
+	ov.pane.liveOCR.tx.Drain()
+
+	diffPixelsInRect := func(aImg, bImg *image.RGBA, rc image.Rectangle) int {
+		rc = rc.Intersect(aImg.Bounds()).Intersect(bImg.Bounds())
+		changed := 0
+		for y := rc.Min.Y; y < rc.Max.Y; y++ {
+			for x := rc.Min.X; x < rc.Max.X; x++ {
+				oa := (y-aImg.Bounds().Min.Y)*aImg.Stride + (x-aImg.Bounds().Min.X)*4
+				ob := (y-bImg.Bounds().Min.Y)*bImg.Stride + (x-bImg.Bounds().Min.X)*4
+				if aImg.Pix[oa] != bImg.Pix[ob] || aImg.Pix[oa+1] != bImg.Pix[ob+1] || aImg.Pix[oa+2] != bImg.Pix[ob+2] {
+					changed++
+				}
+			}
+		}
+		return changed
+	}
+
+	blkRect := ov.pane.liveOCR.tx.Blocks[0].Rect
+	untouchedRect := image.Rect(4, 4, 24, 24)
+
+	// Lens mode: export must stay unbaked.
+	ov.pane.liveOCR.tx.InPlace = false
+	lensExport := ov.pane.renderFinalSelection(860, 520)
+	if d := diffPixelsInRect(img, lensExport, blkRect); d != 0 {
+		t.Fatalf("Lens mode export unexpectedly modified %d pixels inside block rect", d)
+	}
+
+	// InPlace mode: export MUST bake patch + text inside blkRect while keeping outside untouched.
+	ov.pane.liveOCR.tx.InPlace = true
+	bakedExport := ov.pane.renderFinalSelection(860, 520)
+	if d := diffPixelsInRect(img, bakedExport, blkRect); d < 40 {
+		t.Fatalf("InPlace export did not bake cover+text inside block rect %v (changed=%d)", blkRect, d)
+	}
+	if d := diffPixelsInRect(img, bakedExport, untouchedRect); d != 0 {
+		t.Fatalf("InPlace export modified %d pixels outside translated blocks", d)
+	}
+
+	// Peeking (holding Space): export must stay unbaked.
+	ov.pane.liveOCR.tx.Peeking = true
+	peekExport := ov.pane.renderFinalSelection(860, 520)
+	if d := diffPixelsInRect(img, peekExport, blkRect); d != 0 {
+		t.Fatalf("Peeking export unexpectedly modified %d pixels", d)
+	}
+	ov.pane.liveOCR.tx.Peeking = false
+
+	// Unbaked flag (used for Bilingual Text Card Space-flip preview): must stay unbaked.
+	rawForPin := ov.pane.renderFinalSelectionFull(860, 520, true, false)
+	if d := diffPixelsInRect(img, rawForPin, blkRect); d != 0 {
+		t.Fatalf("renderFinalSelectionFull(..., allowInPlaceBake=false) modified %d pixels", d)
+	}
+
+	// Studio ExportComposite: must also bake when InPlace is active.
+	ed := NewEditorState(a)
+	ed.loadOwnedImage(img, nil, "test")
+	ed.liveOCR.Active = true
+	ed.liveOCR.DarkBg = true
+	ed.liveOCR.tx.Active = true
+	ed.liveOCR.tx.InPlace = true
+	ed.liveOCR.tx.Blocks = ov.pane.liveOCR.tx.Blocks
+	ed.liveOCR.tx.InPlaceStyles = ov.pane.liveOCR.tx.InPlaceStyles
+	ed.liveOCR.tx.Translated = ov.pane.liveOCR.tx.Translated
+	ed.liveOCR.tx.MatchedMarkers = ov.pane.liveOCR.tx.MatchedMarkers
+	studioBaked := ed.ExportComposite()
+	if d := diffPixelsInRect(img, studioBaked, blkRect); d < 40 {
+		t.Fatalf("Studio ExportComposite did not bake in-place translation (changed=%d)", d)
+	}
+	studioRaw := ed.exportCompositeOpts(false)
+	if d := diffPixelsInRect(img, studioRaw, blkRect); d != 0 {
+		t.Fatalf("Studio exportCompositeOpts(false) unexpectedly modified %d pixels", d)
+	}
+}
+
 func TestTranslatePinViewToggleAndGCReclaim(t *testing.T) {
 	a := New()
 	a.skipPinNativeWindowForTest = true
@@ -674,6 +817,11 @@ func TestTranslateRealWebpageQA(t *testing.T) {
 			ttIn := newGlassPreviewTester(ov.View, viewW, viewH)
 			ttIn.Advance(400 * time.Millisecond)
 			savePNG(filepath.Join(dir, base+"_inplace.png"), ttIn.Image())
+
+			// Also emit offline baked export PNG (what Copy / Save / Pin produces in InPlace mode)
+			if baked := ov.pane.renderFinalSelection(float32(viewW), float32(viewH)); baked != nil {
+				savePNG(filepath.Join(dir, base+"_baked_export.png"), baked)
+			}
 
 			// Switch same cached result to Lens mode (0ms) and render Lens PNG
 			ov.pane.liveOCR.tx.InPlace = false

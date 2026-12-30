@@ -1507,10 +1507,14 @@ func (p *overlayPane) ensureRasterCache(viewW, viewH float32) {
 }
 
 func (p *overlayPane) renderFinalSelection(viewW, viewH float32) *image.RGBA {
-	return p.renderFinalSelectionOpts(viewW, viewH, true)
+	return p.renderFinalSelectionFull(viewW, viewH, true, true)
 }
 
 func (p *overlayPane) renderFinalSelectionOpts(viewW, viewH float32, allowShadow bool) *image.RGBA {
+	return p.renderFinalSelectionFull(viewW, viewH, allowShadow, true)
+}
+
+func (p *overlayPane) renderFinalSelectionFull(viewW, viewH float32, allowShadow, allowInPlaceBake bool) *image.RGBA {
 	r := p.selectionPxRect(viewW, viewH)
 	if r.Dx() < 2 || r.Dy() < 2 {
 		return nil
@@ -1527,6 +1531,9 @@ func (p *overlayPane) renderFinalSelectionOpts(viewW, viewH float32, allowShadow
 	out := cropped
 	if len(p.annotations) > 0 {
 		out = canvas.RenderComposite(cropped, p.shiftedAnnotations(r))
+	}
+	if allowInPlaceBake && shouldBakeInPlaceTranslations(&p.liveOCR) {
+		out = BakeInPlaceTranslations(out, r.Min, float32(p.effectiveScale(viewW)), &p.liveOCR.tx, p.liveOCR.DarkBg)
 	}
 	if p.cleanWindow {
 		out = canvas.RenderCleanWindowInPlace(out, p.cleanWindowOptions(viewW, allowShadow))
@@ -1864,7 +1871,9 @@ func (p *overlayPane) liveOCRHost(viewW, viewH float32) liveOCRHost {
 			if vw <= 0 || vh <= 0 {
 				vw, vh = p.lastViewW, p.lastViewH
 			}
-			img := p.renderFinalSelection(vw, vh)
+			// Keep the Desktop Bilingual Text Card's flip-to-image preview unbaked
+			// so pressing Space ("原图") reveals the authentic original screenshot.
+			img := p.renderFinalSelectionFull(vw, vh, true, false)
 			scale := p.capture.Monitor.Scale
 			if scale <= 0 {
 				scale = 1
