@@ -87,16 +87,29 @@ func GroupWordsIntoLines(words []winapi.OCRWord) []TextLine {
 	})
 
 	type rowBucket struct {
-		y0, y1 int
-		words  []winapi.OCRWord
+		y0, y1     int
+		refY0, refY1 int
+		words      []winapi.OCRWord
 	}
 	var buckets []rowBucket
 	for _, w := range valid {
 		placed := false
+		wH := w.Rect.Dy()
+		wMid := float64(w.Rect.Min.Y+w.Rect.Max.Y) * 0.5
 		for bi := range buckets {
 			bk := &buckets[bi]
-			ov := min(bk.y1, w.Rect.Max.Y) - max(bk.y0, w.Rect.Min.Y)
-			if minH := min(bk.y1-bk.y0, w.Rect.Dy()); minH > 0 && float64(ov)/float64(minH) >= 0.45 {
+			// Compare against the bucket's seed/reference row span (not its unioned
+			// y0..y1) so a tall or slightly offset box can never snowball multiple
+			// vertical rows across columns into a single giant TextLine.
+			refH := bk.refY1 - bk.refY0
+			ov := min(bk.refY1, w.Rect.Max.Y) - max(bk.refY0, w.Rect.Min.Y)
+			minH := min(refH, wH)
+			maxH := max(refH, wH)
+			refMid := float64(bk.refY0+bk.refY1) * 0.5
+			if minH > 0 &&
+				float64(ov)/float64(minH) >= 0.48 &&
+				float64(maxH)/float64(minH) <= 1.75 &&
+				math.Abs(wMid-refMid) <= float64(minH)*0.65 {
 				bk.words = append(bk.words, w)
 				bk.y0, bk.y1 = min(bk.y0, w.Rect.Min.Y), max(bk.y1, w.Rect.Max.Y)
 				placed = true
@@ -104,7 +117,11 @@ func GroupWordsIntoLines(words []winapi.OCRWord) []TextLine {
 			}
 		}
 		if !placed {
-			buckets = append(buckets, rowBucket{w.Rect.Min.Y, w.Rect.Max.Y, []winapi.OCRWord{w}})
+			buckets = append(buckets, rowBucket{
+				y0: w.Rect.Min.Y, y1: w.Rect.Max.Y,
+				refY0: w.Rect.Min.Y, refY1: w.Rect.Max.Y,
+				words: []winapi.OCRWord{w},
+			})
 		}
 	}
 	slices.SortFunc(buckets, func(a, b rowBucket) int { return cmp.Compare(a.y0, b.y0) })

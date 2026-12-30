@@ -87,7 +87,12 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 
 	hoverAnnOrHandle := false
 	cur := ui.CursorCrosshair
-	spacePanHold := !c.FocusTakesText() && !e.drawing && !e.movingAnn && !e.isResizingAnn() && !e.cropDrag && !e.cutoutDragging && c.KeyDown(ui.KeySpace)
+	if e.liveOCR.Active && e.liveOCR.tx.Active && !c.FocusTakesText() && !e.panning {
+		e.liveOCR.tx.Peeking = c.KeyDown(ui.KeySpace)
+	} else if e.liveOCR.tx.Peeking {
+		e.liveOCR.tx.Peeking = false
+	}
+	spacePanHold := !c.FocusTakesText() && !e.drawing && !e.movingAnn && !e.isResizingAnn() && !e.cropDrag && !e.cutoutDragging && !e.liveOCR.tx.Active && c.KeyDown(ui.KeySpace)
 	switch {
 	case e.panning:
 		cur = ui.CursorGrabbing
@@ -241,6 +246,9 @@ func (e *EditorState) renderCanvasViewport(c *ui.Context, tk appleTokens) {
 			if e.liveOCR.Active {
 				if ix >= 0 && ix <= bw && iy >= 0 && iy <= bh {
 					e.liveOCR.PointerDown(ix, iy, ev.Clicks, ev.Mods)
+					if clickedTx := e.liveOCR.tx.TakeClickedBlockText(); clickedTx != "" {
+						e.liveOCRHost().CopyExplicitText(clickedTx, false, "已复制此段译文 (%d 字)")
+					}
 				} else {
 					e.liveOCR.ClearSelection()
 				}

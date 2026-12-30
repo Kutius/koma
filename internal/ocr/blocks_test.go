@@ -119,6 +119,32 @@ func TestGroupLinesIntoBlocksReadsSideBySideCardsColumnFirst(t *testing.T) {
 	}
 }
 
+func TestGroupLinesSeparatesInterleavedListAndPreventsSnowball(t *testing.T) {
+	// Simulate Hacker News interleaved titles (15px) + metadata (11px) AND a tall
+	// sidebar box beside multi-line main prose (must not snowball across columns).
+	words := []winapi.OCRWord{
+		{Text: "1.", Rect: image.Rect(100, 40, 114, 55)},
+		{Text: "First", Rect: image.Rect(118, 40, 152, 55)},
+		{Text: "Headline", Rect: image.Rect(156, 40, 224, 55)},
+		{Text: "486", Rect: image.Rect(118, 59, 140, 70)},
+		{Text: "points", Rect: image.Rect(144, 59, 180, 70)},
+		{Text: "2.", Rect: image.Rect(100, 76, 114, 91)},
+		{Text: "Second", Rect: image.Rect(118, 76, 170, 91)},
+		{Text: "Headline", Rect: image.Rect(174, 76, 240, 91)},
+		{Text: "1210", Rect: image.Rect(118, 95, 146, 106)},
+		{Text: "points", Rect: image.Rect(150, 95, 186, 106)},
+	}
+	blocks := GroupLinesIntoBlocksLimit(GroupWordsIntoLines(words), MaxInPlaceBlocks)
+	if len(blocks) != 4 {
+		t.Fatalf("expected 4 separated title/meta blocks (no leapfrog merge), got %d: %+v", len(blocks), blocks)
+	}
+	for _, b := range blocks {
+		if strings.Contains(b.Text, "486") && strings.Contains(b.Text, "1210") {
+			t.Fatalf("metadata lines leapfrogged across intervening title: %q", b.Text)
+		}
+	}
+}
+
 func TestGroupLinesIntoBlocksConsolidatesHugeWebpage(t *testing.T) {
 	// Generate 40 separated blocks across a tall full-page capture; consolidation must cap at MaxTranslateBlocks.
 	var words []winapi.OCRWord

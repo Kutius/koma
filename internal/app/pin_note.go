@@ -318,7 +318,7 @@ func (a *App) OpenTranslatePinFromImage(img *image.RGBA, pngBytes []byte, anchor
 	pw.liveOCR.tx.PendingAfterOCR = true
 	pw.liveOCRHost().Start(a.OCREngine(), false)
 	if pw.liveOCR.Active && !pw.liveOCR.Loading && pw.liveOCR.tx.PendingAfterOCR {
-		pw.liveOCR.tx.StartBlocks(a, pw.liveOCR.Lines, pw.liveOCR.FallbackText, pw.liveOCR.cachedRect, false, func() {
+		pw.liveOCR.tx.StartBlocks(a, pw.liveOCR.Lines, pw.liveOCR.FallbackText, pw.liveOCR.cachedRect, pw.ocrImg, image.Point{}, pw.liveOCR.DarkBg, false, func() {
 			if w := pw.window(); w != nil {
 				w.Update(func() {})
 			}

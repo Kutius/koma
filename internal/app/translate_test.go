@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"image"
+	"image/draw"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
+	"koma/internal/ocr"
 	"koma/internal/translate"
 	"koma/internal/winapi"
 )
@@ -79,12 +82,13 @@ func TestTranslateSettingsPersistenceEncryptsAPIKey(t *testing.T) {
 	a := New()
 	a.SetSettingsPath(cfgPath)
 	a.SetTranslateConfig(translate.Config{
-		Provider:   translate.ProviderDeepSeek,
-		BaseURL:    "https://api.deepseek.com/v1",
-		Model:      "deepseek-chat",
-		APIKey:     secret,
-		TargetLang: translate.LangJA,
-		SmartFlip:  false,
+		Provider:    translate.ProviderDeepSeek,
+		BaseURL:     "https://api.deepseek.com/v1",
+		Model:       "deepseek-chat",
+		APIKey:      secret,
+		TargetLang:  translate.LangJA,
+		SmartFlip:   false,
+		DisplayMode: translate.DisplayModeInPlace,
 	})
 
 	raw, err := os.ReadFile(cfgPath)
@@ -104,7 +108,7 @@ func TestTranslateSettingsPersistenceEncryptsAPIKey(t *testing.T) {
 	if got.APIKey != secret {
 		t.Fatalf("reloaded APIKey = %q, want %q", got.APIKey, secret)
 	}
-	if got.Provider != translate.ProviderDeepSeek || got.TargetLang != translate.LangJA || got.SmartFlip {
+	if got.Provider != translate.ProviderDeepSeek || got.TargetLang != translate.LangJA || got.SmartFlip || got.DisplayMode != translate.DisplayModeInPlace {
 		t.Fatalf("reloaded translate config mismatch: %+v", got)
 	}
 }
@@ -244,6 +248,79 @@ func TestOverlayTranslateUnconfiguredShowsInlineSetupCard(t *testing.T) {
 	}
 	if !tt.HasText("当前翻译服务尚未配置") || !tt.HasText("改用免费 Google 翻译") || !tt.HasText("探测本机 Ollama") {
 		t.Fatalf("expected inline setup card in unconfigured lens, got texts: %q", tt.Texts())
+	}
+}
+
+func TestOverlayTranslateInPlaceCoverModeToggleAndClickCopy(t *testing.T) {
+	a := New()
+	a.SetOCRDataDir(t.TempDir())
+	var copied string
+	a.clipboardWriteHook = func(s string) { copied = s }
+	var calls atomic.Int32
+	doneCh := make(chan struct{})
+	a.translateBlocksHook = func(_ context.Context, _ translate.Config, sources []string, _ translate.TargetLang, onUpdate func(translate.StreamUpdate)) (translate.StreamUpdate, error) {
+		calls.Add(1)
+		out := make([]string, len(sources))
+		for i, src := range sources {
+			out[i] = "原位译文：" + src
+		}
+		upd := translate.StreamUpdate{Blocks: out, MatchedMarkers: true, Done: true}
+		if onUpdate != nil {
+			onUpdate(upd)
+		}
+		close(doneCh)
+		return upd, nil
+	}
+
+	img := GenerateSampleCanvas()
+	ov := NewTestOverlayView(a, img, canvas.ToolSelect)
+	tt := newFastUITester(ov.View, 860, 520)
+	ov.ApplyLiveOCRResultForTest(sampleDarkLiveOCRResult())
+	ov.pane.enterLiveTranslate(860, 520, false)
+	<-doneCh
+	tt.Frame()
+
+	// Default is Lens mode
+	if ov.pane.liveOCR.tx.InPlace || !ov.pane.liveOCR.tx.ShowsFloatingLens() {
+		t.Fatalf("expected default Lens mode before switching")
+	}
+
+	// Switch to WeChat-style InPlace mode via sub-bar pill (0ms, no re-request!)
+	if err := tt.Click("原位"); err != nil {
+		t.Fatalf("click 原位 mode pill failed: %v", err)
+	}
+	if !ov.pane.liveOCR.tx.InPlace || ov.pane.liveOCR.tx.ShowsFloatingLens() {
+		t.Fatalf("expected InPlace=true and floating Lens hidden after clicking 原位")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("switching display mode must reuse translation without re-requesting, got %d calls", calls.Load())
+	}
+	if a.TranslateConfig().DisplayMode != translate.DisplayModeInPlace {
+		t.Fatalf("expected DisplayModeInPlace persisted on App, got %q", a.TranslateConfig().DisplayMode)
+	}
+	if len(ov.pane.liveOCR.tx.InPlaceStyles) != len(ov.pane.liveOCR.tx.Blocks) {
+		t.Fatalf("expected InPlaceStyles sampled for every block")
+	}
+	if !ov.pane.liveOCR.tx.InPlaceStyles[0].IsDarkBg {
+		t.Fatalf("expected dark background sampled from dark sample dashboard, got %+v", ov.pane.liveOCR.tx.InPlaceStyles[0])
+	}
+
+	// Clicking directly on a translated block in InPlace mode copies that single block cleanly
+	b0 := ov.pane.liveOCR.tx.Blocks[0].Rect
+	tt.ClickAt(float32(b0.Min.X+b0.Dx()/2), float32(b0.Min.Y+b0.Dy()/2))
+	if !strings.HasPrefix(copied, "原位译文：") {
+		t.Fatalf("expected clicking in-place block to copy its translation, got %q", copied)
+	}
+	if ov.Closed() {
+		t.Fatalf("clicking a single in-place block should keep overlay open")
+	}
+
+	// Switch back to Lens mode cleanly
+	if err := tt.Click("译镜"); err != nil {
+		t.Fatalf("click 译镜 mode pill failed: %v", err)
+	}
+	if ov.pane.liveOCR.tx.InPlace || !ov.pane.liveOCR.tx.ShowsFloatingLens() {
+		t.Fatalf("expected Lens mode restored after clicking 译镜")
 	}
 }
 
@@ -428,7 +505,30 @@ func TestTranslateVisualPreviews(t *testing.T) {
 	}
 	savePNG("translate_lens_fullscreen.png", tt2.Image())
 
-	// 3. Inline Micro-Selection Translate card beside selected Live Text span ("48.9k/s")
+	// 3. Fullscreen WeChat-style In-Place Cover translation (simple background cover + translated text directly on image)
+	doneInPlace := make(chan struct{})
+	aIn := New()
+	aIn.SetTranslateDisplayMode(translate.DisplayModeInPlace)
+	aIn.translateBlocksHook = makeBlocksHook(doneInPlace)
+	ovIn := NewTestOverlayView(aIn, sample, canvas.ToolSelect)
+	ovIn.pane.annotations = nil
+	ovIn.pane.selX0, ovIn.pane.selY0, ovIn.pane.selX1, ovIn.pane.selY1 = 0, 0, 1180, 680
+	ovIn.pane.lastViewW, ovIn.pane.lastViewH = 1180, 680
+	ovIn.ApplyLiveOCRResultForTest(ocrForSel(image.Point{}))
+	ovIn.pane.enterLiveTranslate(1180, 680, false)
+	<-doneInPlace
+	ovIn.pane.liveOCR.tx.Drain()
+	ttIn := newGlassPreviewTester(ovIn.View, 1180, 680)
+	ttIn.Advance(400 * time.Millisecond)
+	if !ovIn.pane.liveOCR.tx.InPlace || ovIn.pane.liveOCR.tx.ShowsFloatingLens() {
+		t.Fatalf("expected InPlace preview without floating lens")
+	}
+	if !ttIn.HasText("原位") || !ttIn.HasText("复制译文") {
+		t.Fatalf("translate_inplace_fullscreen missing subbar controls, got: %q", ttIn.Texts())
+	}
+	savePNG("translate_inplace_fullscreen.png", ttIn.Image())
+
+	// 4. Inline Micro-Selection Translate card beside selected Live Text span ("48.9k/s")
 	done3 := make(chan struct{})
 	a3m := New()
 	a3m.translateTextHook = func(_ context.Context, _ translate.Config, _ string, _ translate.TargetLang, onUpdate func(string)) (string, error) {
@@ -471,4 +571,125 @@ func TestTranslateVisualPreviews(t *testing.T) {
 	pw := a4.OpenTranslatePin(sample, nil, "P99 延迟：14.2 毫秒（较上周降低 18.4%）\n\n系统吞吐量：48.9k 次/秒，99.99% 可用性\n\n帧渲染耗时（Direct3D 11 原生 GPU 加速）", fullImgWords[0].Text+"\n"+ocrForSel(image.Point{}).Text, "自动 → 简中", 1.0)
 	tt4 := newGlassPreviewTester(pw.view, 420, 290)
 	savePNG("translate_bilingual_pin.png", tt4.Image())
+}
+
+// TestTranslateRealWebpageQA runs Koma's real local OCR (PP-OCRv6 / system native),
+// real block clustering, real live Google Translate Free API, and full Liquid Glass
+// rendering on real webpage PNGs (*_raw.png) inside KOMA_WEB_QA_DIR.
+func TestTranslateRealWebpageQA(t *testing.T) {
+	dir := os.Getenv("KOMA_WEB_QA_DIR")
+	if dir == "" {
+		t.Skip("set KOMA_WEB_QA_DIR to run real webpage OCR + live Google Translate QA")
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "*_raw.png"))
+	if err != nil || len(matches) == 0 {
+		t.Fatalf("no *_raw.png found in %s (err=%v)", dir, err)
+	}
+
+	ocrDir := os.Getenv("KOMA_WEB_QA_OCR_DIR")
+	if ocrDir == "" {
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			ocrDir = filepath.Join(appData, "Koma", "ocr")
+		}
+	}
+
+	savePNG := func(path string, img *image.RGBA) {
+		t.Helper()
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatalf("create %s: %v", path, err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, img); err != nil {
+			t.Fatalf("encode %s: %v", path, err)
+		}
+	}
+
+	for _, rawPath := range matches {
+		base := strings.TrimSuffix(filepath.Base(rawPath), "_raw.png")
+		t.Run(base, func(t *testing.T) {
+			f, err := os.Open(rawPath)
+			if err != nil {
+				t.Fatalf("open %s: %v", rawPath, err)
+			}
+			decoded, err := png.Decode(f)
+			f.Close()
+			if err != nil {
+				t.Fatalf("decode %s: %v", rawPath, err)
+			}
+			b := decoded.Bounds()
+			rgba := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+			draw.Draw(rgba, rgba.Bounds(), decoded, b.Min, draw.Src)
+
+			a := New()
+			if ocrDir != "" {
+				a.SetOCRDataDir(ocrDir)
+			}
+			eng := ocr.EngineSystem
+			if a.PPOCRInstalled() {
+				eng = ocr.EnginePPOCRv6
+			}
+			a.SetOCREngine(eng)
+
+			tOCR := time.Now()
+			ocrRes, usedEng, err := a.RecognizeOCRWithEngine(rgba, eng)
+			ocrDur := time.Since(tOCR)
+			if err != nil {
+				t.Fatalf("OCR failed (%s): %v", usedEng, err)
+			}
+
+			// Render at realistic 1440-wide logical DIP matching the webpage aspect ratio.
+			viewW := 1440
+			viewH := max(600, int(float64(viewW)*float64(rgba.Bounds().Dy())/float64(max(1, rgba.Bounds().Dx()))))
+
+			// 1) WeChat-style InPlace Cover mode (full-page capture)
+			a.SetTranslateDisplayMode(translate.DisplayModeInPlace)
+			ov := NewTestOverlayView(a, rgba, canvas.ToolSelect)
+			ov.pane.annotations = nil
+			ov.pane.selX0, ov.pane.selY0, ov.pane.selX1, ov.pane.selY1 = 0, 0, float32(viewW), float32(viewH)
+			ov.pane.lastViewW, ov.pane.lastViewH = float32(viewW), float32(viewH)
+			ov.ApplyLiveOCRResultForTest(ocrRes)
+
+			tTx := time.Now()
+			ov.pane.enterLiveTranslate(float32(viewW), float32(viewH), true)
+			deadline := time.Now().Add(20 * time.Second)
+			for time.Now().Before(deadline) {
+				ov.pane.liveOCR.tx.Drain()
+				if !ov.pane.liveOCR.tx.Loading && !ov.pane.liveOCR.tx.Streaming {
+					break
+				}
+				sleepMs(30)
+			}
+			txDur := time.Since(tTx)
+			if ov.pane.liveOCR.tx.ErrMsg != "" {
+				t.Fatalf("live translate error: %s", ov.pane.liveOCR.tx.ErrMsg)
+			}
+			t.Logf("%s: img=%dx%d eng=%s ocr=%s words=%d lines=%d blocks=%d tx=%s matched=%v runes=%d",
+				base, rgba.Bounds().Dx(), rgba.Bounds().Dy(), usedEng, ocrDur.Round(time.Millisecond),
+				len(ocrRes.Words), len(ov.pane.liveOCR.Lines), len(ov.pane.liveOCR.tx.Blocks),
+				txDur.Round(time.Millisecond), ov.pane.liveOCR.tx.MatchedMarkers,
+				len([]rune(ov.pane.liveOCR.tx.FullTranslatedText())))
+
+			// Render InPlace Cover PNG
+			ttIn := newGlassPreviewTester(ov.View, viewW, viewH)
+			ttIn.Advance(400 * time.Millisecond)
+			savePNG(filepath.Join(dir, base+"_inplace.png"), ttIn.Image())
+
+			// Switch same cached result to Lens mode (0ms) and render Lens PNG
+			ov.pane.liveOCR.tx.InPlace = false
+			ttLens := newGlassPreviewTester(ov.View, viewW, viewH)
+			ttLens.Advance(400 * time.Millisecond)
+			savePNG(filepath.Join(dir, base+"_lens.png"), ttLens.Image())
+
+			// Also log sample first 5 blocks for inspection
+			for i := 0; i < min(5, len(ov.pane.liveOCR.tx.Blocks)); i++ {
+				src := strings.ReplaceAll(ov.pane.liveOCR.tx.Blocks[i].Text, "\n", " / ")
+				dst := ""
+				if i < len(ov.pane.liveOCR.tx.Translated) {
+					dst = strings.ReplaceAll(ov.pane.liveOCR.tx.Translated[i], "\n", " / ")
+				}
+				t.Logf("  [%d] rect=%v | %s  ==>  %s", i+1, ov.pane.liveOCR.tx.Blocks[i].Rect, fmt.Sprintf("%.55s", src), fmt.Sprintf("%.55s", dst))
+			}
+		})
+	}
 }

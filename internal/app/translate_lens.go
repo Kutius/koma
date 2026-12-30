@@ -29,9 +29,10 @@ type translateState struct {
 	TargetLang   translate.TargetLang
 	OverrideLang translate.TargetLang
 	Flipped      bool
+	InPlace      bool // true = WeChat-style simple in-place cover directly over screenshot
 	ShowSource   bool
 	Collapsed    bool
-	Peeking      bool // Hold Space to ghost the floating lens and inspect desktop behind it
+	Peeking      bool // Hold Space to hide in-place cover / ghost floating lens and inspect original image
 
 	// Interactive header-drag offset for large-webpage / fullscreen docked sheets
 	DragOffX        float32
@@ -45,15 +46,17 @@ type translateState struct {
 
 	// Clustered semantic OCR blocks and streamed per-block translations
 	Blocks         []ocr.TextBlock
+	InPlaceStyles  []inPlacePatchStyle
 	Translated     []string
 	RawFallback    string
 	MatchedMarkers bool
 	SourceAllText  string
 
 	// Bidirectional optical spotlight coupling (Lens <-> Screenshot)
-	HoveredBlock int // -1 if none
-	JumpToBlock  int // >= 0 triggers ScrollIntoView on the next frame, then resets to -1
-	LastLensRect ui.Rect
+	HoveredBlock     int // -1 if none
+	JumpToBlock      int // >= 0 triggers ScrollIntoView on the next frame, then resets to -1
+	PendingCopyBlock int // >= 0 after clicking a translated block in InPlace mode
+	LastLensRect     ui.Rect
 
 	// Inline micro-selection translation inside Live Text floating quick pill
 	MicroActive  bool
@@ -97,7 +100,37 @@ func (ts *translateState) initDefaults() {
 	if !ts.Active && !ts.MicroActive && ts.HoveredBlock == 0 && len(ts.Blocks) == 0 {
 		ts.HoveredBlock = -1
 		ts.JumpToBlock = -1
+		ts.PendingCopyBlock = -1
 	}
+}
+
+// ShowsFloatingLens reports whether the side Magnetic Liquid Glass Lens should be mounted.
+// In WeChat-style InPlace mode, the Lens stays hidden unless an error or setup card needs display.
+func (ts *translateState) ShowsFloatingLens() bool {
+	if !ts.Active {
+		return false
+	}
+	if !ts.InPlace {
+		return true
+	}
+	return ts.NotConfigured || (ts.ErrMsg != "" && !ts.HasTranslatedText())
+}
+
+// TakeClickedBlockText returns and clears the translated text of a block clicked
+// directly on the screenshot in InPlace mode.
+func (ts *translateState) TakeClickedBlockText() string {
+	idx := ts.PendingCopyBlock
+	ts.PendingCopyBlock = -1
+	if idx < 0 || !ts.Active {
+		return ""
+	}
+	if ts.MatchedMarkers && idx < len(ts.Translated) {
+		return strings.TrimSpace(ts.Translated[idx])
+	}
+	if idx == 0 {
+		return strings.TrimSpace(ts.RawFallback)
+	}
+	return ""
 }
 
 // CancelStreams stops any in-flight SSE HTTP requests immediately so closing an
@@ -150,12 +183,14 @@ func (ts *translateState) Reset() {
 	ts.DragOffY = 0
 	ts.dragging = false
 	ts.Blocks = nil
+	ts.InPlaceStyles = nil
 	ts.Translated = nil
 	ts.RawFallback = ""
 	ts.MatchedMarkers = false
 	ts.SourceAllText = ""
 	ts.HoveredBlock = -1
 	ts.JumpToBlock = -1
+	ts.PendingCopyBlock = -1
 	ts.LastLensRect = ui.Rect{}
 	ts.ResetMicro()
 
@@ -180,6 +215,7 @@ func (ts *translateState) Exit() {
 	ts.dragging = false
 	ts.HoveredBlock = -1
 	ts.JumpToBlock = -1
+	ts.PendingCopyBlock = -1
 	ts.ResetMicro()
 }
 
@@ -216,13 +252,16 @@ func (ts *translateState) HasTranslatedText() bool {
 	return ts.FullTranslatedText() != ""
 }
 
-// StartBlocks launches (or serves from cache) per-block SSE streaming translation
+// StartBlocks launches (or serves from cache) per-block streaming translation
 // for the recognized Live Text lines in region.
 func (ts *translateState) StartBlocks(
 	appRef *App,
 	lines []liveTextLine,
 	fallbackText string,
 	region image.Rectangle,
+	srcImg *image.RGBA,
+	coordOffset image.Point,
+	fallbackDark bool,
 	force bool,
 	notify func(),
 ) {
@@ -234,11 +273,20 @@ func (ts *translateState) StartBlocks(
 	ts.Peeking = false
 	ts.HoveredBlock = -1
 	ts.JumpToBlock = -1
+	ts.PendingCopyBlock = -1
 	ts.ErrMsg = ""
 	ts.NotConfigured = false
 	ts.ResetMicro()
 
+	cfg := translate.DefaultConfig()
+	if appRef != nil {
+		cfg = appRef.TranslateConfig()
+	}
+	ts.InPlace = cfg.DisplayMode == translate.DisplayModeInPlace
+
 	// Cluster Live Text lines into column-aware Gestalt reading blocks.
+	// Free web batch translation & InPlace cover allow finer per-row granularity
+	// (up to MaxInPlaceBlocks) so dense lists/tables never collapse into giant blobs.
 	ocrLines := make([]ocr.TextLine, 0, len(lines))
 	for _, ln := range lines {
 		if len(ln.Runes) == 0 || len(ln.RuneBoxes) == 0 {
@@ -252,11 +300,21 @@ func (ts *translateState) StartBlocks(
 			Y1:    ln.Bounds.Max.Y,
 		})
 	}
-	blocks := ocr.GroupLinesIntoBlocks(ocrLines)
+	var blocks []ocr.TextBlock
+	if ts.InPlace {
+		blocks = ocr.GroupLinesForInPlace(ocrLines)
+	} else {
+		maxBlocks := ocr.MaxTranslateBlocks
+		if cfg.IsFreeWeb() {
+			maxBlocks = 40
+		}
+		blocks = ocr.GroupLinesIntoBlocksLimit(ocrLines, maxBlocks)
+	}
 	if len(blocks) == 0 && strings.TrimSpace(fallbackText) != "" {
 		blocks = []ocr.TextBlock{{ID: 1, Text: strings.TrimSpace(fallbackText), Rect: region}}
 	}
 	ts.Blocks = blocks
+	ts.InPlaceStyles = sampleInPlaceBlockStyles(srcImg, coordOffset, blocks, fallbackDark)
 
 	if len(blocks) == 0 {
 		ts.Loading = false
@@ -276,11 +334,6 @@ func (ts *translateState) StartBlocks(
 	}
 	ts.SourceAllText = allSrc.String()
 
-	cfg := translate.DefaultConfig()
-	if appRef != nil {
-		cfg = appRef.TranslateConfig()
-	}
-
 	target, flipped := cfg.SmartResolveTarget(ts.SourceAllText)
 	if ts.OverrideLang != "" {
 		target = translate.NormalizeTargetLang(string(ts.OverrideLang))
@@ -289,10 +342,11 @@ func (ts *translateState) StartBlocks(
 	ts.TargetLang = target
 	ts.Flipped = flipped
 
-	// Serve instantaneously from cache if selection & target language match.
+	// Serve instantaneously from cache if selection, display grouping, & target language match.
 	if !force && region != (image.Rectangle{}) && ts.cacheRegion == region && ts.cacheTarget == target &&
 		len(ts.cacheBlocks) == len(blocks) && (len(ts.cacheTranslated) > 0 || ts.cacheRaw != "") {
 		ts.Blocks = append([]ocr.TextBlock(nil), ts.cacheBlocks...)
+		ts.InPlaceStyles = sampleInPlaceBlockStyles(srcImg, coordOffset, ts.Blocks, fallbackDark)
 		ts.Translated = append([]string(nil), ts.cacheTranslated...)
 		ts.RawFallback = ts.cacheRaw
 		ts.MatchedMarkers = ts.cacheMatched
@@ -762,7 +816,7 @@ func renderTranslateLens(
 	kind glasswork.Kind,
 	cb translateLensCallbacks,
 ) {
-	if !ts.Active || viewW <= 0 || viewH <= 0 {
+	if !ts.ShowsFloatingLens() || viewW <= 0 || viewH <= 0 {
 		return
 	}
 

@@ -944,6 +944,9 @@ func (p *overlayPane) handleOverlaySelectionPointerDown(ev ui.InputEvent, viewW,
 		if insideSel {
 			px, py := p.dipToPxF(ev.X, ev.Y, viewW, viewH)
 			p.liveOCR.PointerDown(px, py, ev.Clicks, ev.Mods)
+			if clickedTx := p.liveOCR.tx.TakeClickedBlockText(); clickedTx != "" {
+				p.liveOCRHost(viewW, viewH).CopyExplicitText(clickedTx, false, "已复制此段译文 (%d 字)")
+			}
 			return true
 		}
 	}

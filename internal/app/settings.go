@@ -176,6 +176,7 @@ type persistedSettings struct {
 	TranslateAPIKey      *string          `json:"translate_api_key,omitempty"`
 	TranslateTargetLang  *string          `json:"translate_target_lang,omitempty"`
 	TranslateSmartFlip   *bool            `json:"translate_smart_flip,omitempty"`
+	TranslateDisplayMode *string          `json:"translate_display_mode,omitempty"`
 }
 
 func (ps *persistedSettings) hotkeyField(action HotkeyAction) **string {
@@ -373,6 +374,9 @@ func (a *App) LoadSettings() error {
 	if ps.TranslateSmartFlip != nil {
 		a.translateCfg.SmartFlip = *ps.TranslateSmartFlip
 	}
+	if ps.TranslateDisplayMode != nil {
+		a.translateCfg.DisplayMode = translate.NormalizeDisplayMode(*ps.TranslateDisplayMode)
+	}
 	a.translateCfg = a.translateCfg.Resolved()
 	if ps.RedactKeywords != nil {
 		a.redactKeywords = strings.TrimSpace(*ps.RedactKeywords)
@@ -449,6 +453,7 @@ func (a *App) SaveSettings() error {
 	txKeyEnc := translate.ProtectSecret(txCfg.APIKey)
 	txTarget := string(txCfg.TargetLang)
 	txSmartFlip := txCfg.SmartFlip
+	txDisplayMode := string(txCfg.DisplayMode)
 	var tbItems *[]string
 	if tbCfg.Preset == OverlayToolbarPresetCustom {
 		canon := canonicalOverlayToolbarItems(tbCfg.Pinned)
@@ -496,6 +501,7 @@ func (a *App) SaveSettings() error {
 		TranslateAPIKey:      &txKeyEnc,
 		TranslateTargetLang:  &txTarget,
 		TranslateSmartFlip:   &txSmartFlip,
+		TranslateDisplayMode: &txDisplayMode,
 	}
 	for _, m := range hotkeyOrder {
 		val := a.hotkeys[m.Action]
@@ -1125,6 +1131,24 @@ func (a *App) SetTranslateTargetLang(lang translate.TargetLang) {
 	a.mu.Lock()
 	changed := a.translateCfg.TargetLang != lang
 	a.translateCfg.TargetLang = lang
+	a.mu.Unlock()
+	if changed {
+		a.invalidateOverlayPanes()
+		a.invalidateEditor()
+		_ = a.SaveSettings()
+	}
+}
+
+// SetTranslateDisplayMode updates and persists the preferred translation display mode
+// (Magnetic Liquid Glass Lens vs WeChat-style simple InPlace cover).
+func (a *App) SetTranslateDisplayMode(mode translate.DisplayMode) {
+	if a == nil {
+		return
+	}
+	mode = translate.NormalizeDisplayMode(string(mode))
+	a.mu.Lock()
+	changed := a.translateCfg.DisplayMode != mode
+	a.translateCfg.DisplayMode = mode
 	a.mu.Unlock()
 	if changed {
 		a.invalidateOverlayPanes()

@@ -14,6 +14,7 @@ import (
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/ocr"
+	"koma/internal/translate"
 )
 
 // studioPopoverGlass returns a high-legibility frosted Liquid Glass surface for
@@ -929,6 +930,9 @@ func (e *EditorState) renderStudioContextualRibbon(c *ui.Context, tk appleTokens
 						},
 						OnEnterTranslate: func() {
 							e.enterLiveTranslate(false)
+						},
+						OnSetDisplayMode: func(mode translate.DisplayMode) {
+							e.liveOCRHost().SetTranslateDisplayMode(mode)
 						},
 						OnCycleTarget: func() {
 							e.liveOCRHost().CycleTranslateTarget()

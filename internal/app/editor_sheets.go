@@ -75,6 +75,7 @@ type settingsSheetState struct {
 	redactKeywordsInput    string
 	translateProviderSel   syncedSelect[translate.Provider]
 	translateTargetSel     syncedSelect[translate.TargetLang]
+	translateModeSel       syncedSelect[translate.DisplayMode]
 	translateBaseURLInput  string
 	translateModelInput    string
 	translateAPIKeyInput   string
@@ -111,6 +112,7 @@ func (s *settingsSheetState) closeSettingsSelects() {
 	s.ocrEngineSelect.open = false
 	s.translateProviderSel.open = false
 	s.translateTargetSel.open = false
+	s.translateModeSel.open = false
 	s.uiFontOpen = false
 	s.annotFontOpen = false
 }
@@ -125,10 +127,11 @@ func (s *settingsSheetState) syncSelectChoices(a *App) {
 	tx := a.TranslateConfig()
 	s.translateProviderSel.sync(tx.Provider)
 	s.translateTargetSel.sync(tx.TargetLang)
+	s.translateModeSel.sync(tx.DisplayMode)
 }
 
 func (s *settingsSheetState) anySettingsSelectOpen() bool {
-	return s.themeSelect.open || s.formatSelect.open || s.winStyleSelect.open || s.pinStyleSelect.open || s.fullscreenModeSelect.open || s.ocrEngineSelect.open || s.translateProviderSel.open || s.translateTargetSel.open || s.uiFontOpen || s.annotFontOpen
+	return s.themeSelect.open || s.formatSelect.open || s.winStyleSelect.open || s.pinStyleSelect.open || s.fullscreenModeSelect.open || s.ocrEngineSelect.open || s.translateProviderSel.open || s.translateTargetSel.open || s.translateModeSel.open || s.uiFontOpen || s.annotFontOpen
 }
 
 func (s *settingsSheetState) ensureHotkeyRecHandles() {
@@ -217,12 +220,13 @@ func (e *EditorState) CloseSettings() {
 func (e *EditorState) commitTranslateInputs() {
 	cur := e.app.TranslateConfig()
 	next := translate.Config{
-		Provider:   cur.Provider,
-		BaseURL:    strings.TrimSpace(e.translateBaseURLInput),
-		Model:      strings.TrimSpace(e.translateModelInput),
-		APIKey:     strings.TrimSpace(e.translateAPIKeyInput),
-		TargetLang: cur.TargetLang,
-		SmartFlip:  e.translateSmartFlip,
+		Provider:    cur.Provider,
+		BaseURL:     strings.TrimSpace(e.translateBaseURLInput),
+		Model:       strings.TrimSpace(e.translateModelInput),
+		APIKey:      strings.TrimSpace(e.translateAPIKeyInput),
+		TargetLang:  cur.TargetLang,
+		SmartFlip:   e.translateSmartFlip,
+		DisplayMode: cur.DisplayMode,
 	}
 	if next.Resolved() != cur {
 		e.app.SetTranslateConfig(next)

@@ -193,15 +193,34 @@ func NextTargetLang(cur TargetLang) TargetLang {
 	return LangZHCN
 }
 
-// Config holds the user's AI text translation settings.
+// DisplayMode controls how screenshot translations are presented on screen.
+type DisplayMode string
+
+const (
+	DisplayModeLens    DisplayMode = "lens"    // Non-destructive Magnetic Liquid Glass companion lens
+	DisplayModeInPlace DisplayMode = "inplace" // WeChat-style simple in-place cover directly over screenshot
+)
+
+// NormalizeDisplayMode maps persisted/raw display mode strings to a known DisplayMode.
+func NormalizeDisplayMode(raw string) DisplayMode {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(DisplayModeInPlace), "overlay", "cover":
+		return DisplayModeInPlace
+	default:
+		return DisplayModeLens
+	}
+}
+
+// Config holds the user's text translation settings.
 // APIKey is kept in plaintext only in memory and encrypted before persistence.
 type Config struct {
-	Provider   Provider
-	BaseURL    string
-	Model      string
-	APIKey     string
-	TargetLang TargetLang
-	SmartFlip  bool
+	Provider    Provider
+	BaseURL     string
+	Model       string
+	APIKey      string
+	TargetLang  TargetLang
+	SmartFlip   bool
+	DisplayMode DisplayMode
 }
 
 // DefaultConfig returns Koma's zero-config default translation configuration
@@ -209,11 +228,12 @@ type Config struct {
 func DefaultConfig() Config {
 	m := MetaForProvider(ProviderGoogleFree)
 	return Config{
-		Provider:   m.ID,
-		BaseURL:    m.DefaultBaseURL,
-		Model:      m.DefaultModel,
-		TargetLang: LangZHCN,
-		SmartFlip:  true,
+		Provider:    m.ID,
+		BaseURL:     m.DefaultBaseURL,
+		Model:       m.DefaultModel,
+		TargetLang:  LangZHCN,
+		SmartFlip:   true,
+		DisplayMode: DisplayModeLens,
 	}
 }
 
@@ -221,6 +241,7 @@ func DefaultConfig() Config {
 func (c Config) Resolved() Config {
 	c.Provider = NormalizeProvider(string(c.Provider))
 	c.TargetLang = NormalizeTargetLang(string(c.TargetLang))
+	c.DisplayMode = NormalizeDisplayMode(string(c.DisplayMode))
 	meta := MetaForProvider(c.Provider)
 	c.BaseURL = strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
 	if c.BaseURL == "" {

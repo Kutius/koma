@@ -13,9 +13,12 @@ import (
 )
 
 const (
-	// MaxTranslateBlocks caps clustered blocks on full-desktop/webpage captures so
-	// streaming translation stays fast, scannable, and immune to prompt bloat.
+	// MaxTranslateBlocks caps clustered blocks for LLM translation prompts so
+	// streaming stays fast, scannable, and immune to prompt bloat.
 	MaxTranslateBlocks = 24
+	// MaxInPlaceBlocks allows fine per-row / per-cell granularity for WeChat-style
+	// in-place cover so dense tables, nav bars, and sidebars keep exact row alignment.
+	MaxInPlaceBlocks = 120
 )
 
 // TextBlock represents one semantic reading unit (paragraph, heading, button group,
@@ -26,6 +29,7 @@ type TextBlock struct {
 	Rect        image.Rectangle
 	SegRects    []image.Rectangle
 	LineIndices []int
+	MedianLineH int // Typical single-line pixel height of constituent OCR segments
 }
 
 type lineSegment struct {
@@ -37,10 +41,176 @@ type lineSegment struct {
 
 // GroupLinesIntoBlocks splits OCR lines across wide column gutters, clusters
 // vertically adjacent lines into Gestalt reading paragraphs, orders them via
-// column-aware recursive XY-cut, and consolidates dense full-page captures.
+// column-aware recursive XY-cut, and consolidates dense captures to MaxTranslateBlocks.
 func GroupLinesIntoBlocks(lines []TextLine) []TextBlock {
+	return GroupLinesIntoBlocksLimit(lines, MaxTranslateBlocks)
+}
+
+// GroupLinesForInPlace produces layout-faithful blocks for WeChat-style in-place
+// cover translation: keeps tabs, buttons, table cells, and sidebar items strictly
+// in their original slots, while still merging genuine wide wrapped prose paragraphs
+// so sentences translate naturally instead of breaking mid-sentence.
+func GroupLinesForInPlace(lines []TextLine) []TextBlock {
 	if len(lines) == 0 {
 		return nil
+	}
+	segs := splitLinesIntoColumnSegmentsWithFactor(lines, 1.15, 13.0, 32.0)
+	if len(segs) == 0 {
+		return nil
+	}
+
+	slices.SortFunc(segs, func(a, b lineSegment) int {
+		if c := cmp.Compare(a.rect.Min.Y, b.rect.Min.Y); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.rect.Min.X, b.rect.Min.X)
+	})
+
+	type blockAccum struct {
+		texts     []string
+		rect      image.Rectangle
+		lastRect  image.Rectangle
+		lastLineH int
+		lineHs    []int
+		segRects  []image.Rectangle
+		lineSet   map[int]struct{}
+	}
+
+	var accs []blockAccum
+	for _, seg := range segs {
+		bestIdx := -1
+		bestGap := math.MaxFloat64
+		startsList := looksLikeListItemStart(seg.text)
+
+		for bi := range accs {
+			b := &accs[bi]
+			if startsList || len(b.segRects) >= 8 {
+				continue
+			}
+
+			avgH := float64(b.lastLineH+seg.lineH) * 0.5
+			if avgH < 6 {
+				avgH = 12
+			}
+			minH := float64(min(b.lastLineH, seg.lineH))
+			maxH := float64(max(b.lastLineH, seg.lineH))
+			if minH <= 0 || maxH/minH > 1.25 {
+				continue
+			}
+
+			// Tight prose line-spacing check (GitHub table rows have ~24px gaps between
+			// ~14px text, whereas wrapped prose paragraphs have ~4-10px gaps).
+			gapY := float64(seg.rect.Min.Y - b.lastRect.Max.Y)
+			if gapY < -minH*0.25 || gapY > max(7.0, avgH*0.70) {
+				continue
+			}
+
+			// CRITICAL for preserving tables, sidebars, and menus:
+			// Only merge vertically when the previous line is a genuinely WIDE wrapped
+			// prose line (not a short filename, sidebar link, date, or menu label) and
+			// the next line shares nearly the same left margin!
+			if b.lastRect.Dx() < max(220, int(avgH*13)) {
+				continue
+			}
+			if len(b.segRects) >= 1 && float64(b.lastRect.Dx()) < float64(b.rect.Dx())*0.72 {
+				continue
+			}
+			leftDelta := math.Abs(float64(seg.rect.Min.X - b.rect.Min.X))
+			if leftDelta > max(16.0, avgH*1.2) {
+				continue
+			}
+
+			// Reject merging across an intervening block in the same horizontal band.
+			blocked := false
+			for oi := range accs {
+				if oi == bi {
+					continue
+				}
+				o := accs[oi].lastRect
+				if o.Max.X > min(b.lastRect.Min.X, seg.rect.Min.X) && o.Min.X < max(b.lastRect.Max.X, seg.rect.Max.X) {
+					oMid := (o.Min.Y + o.Max.Y) / 2
+					if oMid > (b.lastRect.Min.Y+b.lastRect.Max.Y)/2 && oMid < (seg.rect.Min.Y+seg.rect.Max.Y)/2 {
+						blocked = true
+						break
+					}
+				}
+			}
+			if blocked {
+				continue
+			}
+
+			if gapY < bestGap {
+				bestGap = gapY
+				bestIdx = bi
+			}
+		}
+
+		if bestIdx >= 0 {
+			b := &accs[bestIdx]
+			b.texts = append(b.texts, seg.text)
+			b.rect = b.rect.Union(seg.rect)
+			b.lastRect = seg.rect
+			b.lastLineH = seg.lineH
+			b.lineHs = append(b.lineHs, seg.lineH)
+			b.segRects = append(b.segRects, seg.rect)
+			b.lineSet[seg.lineIdx] = struct{}{}
+		} else {
+			accs = append(accs, blockAccum{
+				texts:     []string{seg.text},
+				rect:      seg.rect,
+				lastRect:  seg.rect,
+				lastLineH: seg.lineH,
+				lineHs:    []int{seg.lineH},
+				segRects:  []image.Rectangle{seg.rect},
+				lineSet:   map[int]struct{}{seg.lineIdx: {}},
+			})
+		}
+	}
+
+	blocks := make([]TextBlock, 0, len(accs))
+	for _, a := range accs {
+		txt := joinBlockLines(a.texts)
+		if txt == "" {
+			continue
+		}
+		lineIdx := make([]int, 0, len(a.lineSet))
+		for li := range a.lineSet {
+			lineIdx = append(lineIdx, li)
+		}
+		slices.Sort(lineIdx)
+		medH := medianInt(a.lineHs)
+		if medH <= 0 {
+			medH = max(12, a.rect.Dy())
+		}
+		blocks = append(blocks, TextBlock{
+			Text:        txt,
+			Rect:        a.rect,
+			SegRects:    a.segRects,
+			LineIndices: lineIdx,
+			MedianLineH: medH,
+		})
+	}
+	if len(blocks) == 0 {
+		return nil
+	}
+	blocks = orderBlocksXYCut(blocks)
+	if len(blocks) > MaxInPlaceBlocks {
+		blocks = consolidateBlocks(blocks, MaxInPlaceBlocks)
+	}
+	for i := range blocks {
+		blocks[i].ID = i + 1
+	}
+	return blocks
+}
+
+// GroupLinesIntoBlocksLimit clusters OCR lines with an explicit maximum block cap
+// (e.g. MaxInPlaceBlocks for fine-grained in-place webpage translation).
+func GroupLinesIntoBlocksLimit(lines []TextLine, maxBlocks int) []TextBlock {
+	if len(lines) == 0 {
+		return nil
+	}
+	if maxBlocks < 1 {
+		maxBlocks = MaxTranslateBlocks
 	}
 	segs := splitLinesIntoColumnSegments(lines)
 	if len(segs) == 0 {
@@ -60,6 +230,7 @@ func GroupLinesIntoBlocks(lines []TextLine) []TextBlock {
 		rect      image.Rectangle
 		lastRect  image.Rectangle
 		lastLineH int
+		lineHs    []int
 		segRects  []image.Rectangle
 		lineSet   map[int]struct{}
 	}
@@ -68,25 +239,61 @@ func GroupLinesIntoBlocks(lines []TextLine) []TextBlock {
 	for _, seg := range segs {
 		bestIdx := -1
 		bestGap := math.MaxFloat64
+		startsList := looksLikeListItemStart(seg.text)
 
 		for bi := range accs {
 			b := &accs[bi]
+			// Keep paragraphs bounded and never fold a new numbered/bulleted list item
+			// into the previous item.
+			if startsList || len(b.segRects) >= 10 {
+				continue
+			}
+
 			avgH := float64(b.lastLineH+seg.lineH) * 0.5
 			if avgH < 6 {
 				avgH = 12
 			}
 			minH := float64(min(b.lastLineH, seg.lineH))
 			maxH := float64(max(b.lastLineH, seg.lineH))
-			if minH <= 0 || maxH/minH > 1.55 {
+			// Wrapped lines inside the same paragraph share the same font size;
+			// reject merging headings/titles with smaller metadata or subtext.
+			if minH <= 0 || maxH/minH > 1.30 {
 				continue
 			}
 
 			gapY := float64(seg.rect.Min.Y - b.lastRect.Max.Y)
-			if gapY < -minH*0.25 || gapY > max(10.0, avgH*0.88) {
+			if gapY < -minH*0.25 || gapY > max(8.0, avgH*0.72) {
+				continue
+			}
+
+			// If the previous line was noticeably shorter than the block's full width,
+			// it likely terminated a paragraph or list item — start a fresh block.
+			if len(b.segRects) >= 1 && b.rect.Dx() > int(avgH*10) && float64(b.lastRect.Dx()) < float64(b.rect.Dx())*0.62 {
 				continue
 			}
 
 			if !segmentsShareColumn(b.rect, b.lastRect, seg.rect, avgH, gapY) {
+				continue
+			}
+
+			// Never leapfrog across another block lying vertically between b and seg
+			// in the same horizontal band (e.g. Hacker News metadata lines separated
+			// by intervening post titles).
+			blocked := false
+			for oi := range accs {
+				if oi == bi {
+					continue
+				}
+				o := accs[oi].lastRect
+				if o.Max.X > min(b.lastRect.Min.X, seg.rect.Min.X) && o.Min.X < max(b.lastRect.Max.X, seg.rect.Max.X) {
+					oMid := (o.Min.Y + o.Max.Y) / 2
+					if oMid > (b.lastRect.Min.Y+b.lastRect.Max.Y)/2 && oMid < (seg.rect.Min.Y+seg.rect.Max.Y)/2 {
+						blocked = true
+						break
+					}
+				}
+			}
+			if blocked {
 				continue
 			}
 
@@ -102,6 +309,7 @@ func GroupLinesIntoBlocks(lines []TextLine) []TextBlock {
 			b.rect = b.rect.Union(seg.rect)
 			b.lastRect = seg.rect
 			b.lastLineH = seg.lineH
+			b.lineHs = append(b.lineHs, seg.lineH)
 			b.segRects = append(b.segRects, seg.rect)
 			b.lineSet[seg.lineIdx] = struct{}{}
 		} else {
@@ -110,6 +318,7 @@ func GroupLinesIntoBlocks(lines []TextLine) []TextBlock {
 				rect:      seg.rect,
 				lastRect:  seg.rect,
 				lastLineH: seg.lineH,
+				lineHs:    []int{seg.lineH},
 				segRects:  []image.Rectangle{seg.rect},
 				lineSet:   map[int]struct{}{seg.lineIdx: {}},
 			})
@@ -127,11 +336,16 @@ func GroupLinesIntoBlocks(lines []TextLine) []TextBlock {
 			lineIdx = append(lineIdx, li)
 		}
 		slices.Sort(lineIdx)
+		medH := medianInt(a.lineHs)
+		if medH <= 0 {
+			medH = max(12, a.rect.Dy())
+		}
 		blocks = append(blocks, TextBlock{
 			Text:        txt,
 			Rect:        a.rect,
 			SegRects:    a.segRects,
 			LineIndices: lineIdx,
+			MedianLineH: medH,
 		})
 	}
 	if len(blocks) == 0 {
@@ -139,8 +353,8 @@ func GroupLinesIntoBlocks(lines []TextLine) []TextBlock {
 	}
 
 	blocks = orderBlocksXYCut(blocks)
-	if len(blocks) > MaxTranslateBlocks {
-		blocks = consolidateBlocks(blocks, MaxTranslateBlocks)
+	if len(blocks) > maxBlocks {
+		blocks = consolidateBlocks(blocks, maxBlocks)
 	}
 	for i := range blocks {
 		blocks[i].ID = i + 1
@@ -148,7 +362,44 @@ func GroupLinesIntoBlocks(lines []TextLine) []TextBlock {
 	return blocks
 }
 
+func looksLikeListItemStart(s string) bool {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return false
+	}
+	r, size := utf8.DecodeRuneInString(t)
+	switch r {
+	case '•', '·', '▪', '▸', '►', '▲', '●', '○', '-', '—':
+		return len(t) > size
+	}
+	// Numbered list item like "1. ...", "12. ...", "1．...", "2) ..."
+	i := 0
+	for i < len(t) && i < 3 && t[i] >= '0' && t[i] <= '9' {
+		i++
+	}
+	if i > 0 && i < len(t) {
+		rest := t[i:]
+		if strings.HasPrefix(rest, ".") || strings.HasPrefix(rest, ")") || strings.HasPrefix(rest, "．") || strings.HasPrefix(rest, "、") {
+			return true
+		}
+	}
+	return false
+}
+
+func medianInt(vals []int) int {
+	if len(vals) == 0 {
+		return 0
+	}
+	cp := slices.Clone(vals)
+	slices.Sort(cp)
+	return cp[len(cp)/2]
+}
+
 func splitLinesIntoColumnSegments(lines []TextLine) []lineSegment {
+	return splitLinesIntoColumnSegmentsWithFactor(lines, 1.55, 16.0, 46.0)
+}
+
+func splitLinesIntoColumnSegmentsWithFactor(lines []TextLine, heightFactor, minGutter, maxGutter float64) []lineSegment {
 	var out []lineSegment
 	for li, ln := range lines {
 		if len(ln.Runes) == 0 || len(ln.Boxes) == 0 {
@@ -158,11 +409,42 @@ func splitLinesIntoColumnSegments(lines []TextLine) []lineSegment {
 		if bounds.Empty() {
 			continue
 		}
-		lineH := max(1, bounds.Dy())
-		gutter := math.Max(18.0, float64(lineH)*1.65)
+		// Prefer tightened line bounds (Y0..Y1) clamped against constituent rune heights
+		// so DBNet unclip bloat never inflates column gutter thresholds.
+		var hs []int
+		lineSpanH := bounds.Dy()
+		for i, b := range ln.Boxes {
+			if i < len(ln.Runes) && !unicode.IsSpace(ln.Runes[i]) && b.Y1 > b.Y0 {
+				h := b.Y1 - b.Y0
+				if lineSpanH > 0 && h > lineSpanH {
+					h = lineSpanH
+				}
+				hs = append(hs, h)
+			}
+		}
+		medH := medianInt(hs)
+		if medH <= 0 {
+			medH = max(1, lineSpanH)
+		}
+		gutter := math.Min(maxGutter, math.Max(minGutter, float64(medH)*heightFactor))
 
 		startIdx := -1
 		segX0, segX1 := 0.0, 0.0
+		segY0, segY1 := bounds.Max.Y, bounds.Min.Y
+		var segHs []int
+		clampBoxY := func(b RuneBox) (int, int) {
+			y0, y1 := b.Y0, b.Y1
+			if bounds.Min.Y > y0 {
+				y0 = bounds.Min.Y
+			}
+			if bounds.Max.Y < y1 {
+				y1 = bounds.Max.Y
+			}
+			if y1 <= y0 {
+				return bounds.Min.Y, bounds.Max.Y
+			}
+			return y0, y1
+		}
 		flush := func(endIdx int) {
 			if startIdx < 0 || endIdx <= startIdx {
 				startIdx = -1
@@ -170,17 +452,27 @@ func splitLinesIntoColumnSegments(lines []TextLine) []lineSegment {
 			}
 			txt := strings.TrimSpace(string(ln.Runes[startIdx:endIdx]))
 			if txt != "" && segX1 > segX0 {
-				rc := image.Rect(int(math.Floor(segX0)), bounds.Min.Y, int(math.Ceil(segX1)), bounds.Max.Y)
+				y0, y1 := segY0, segY1
+				if y1 <= y0 {
+					y0, y1 = bounds.Min.Y, bounds.Max.Y
+				}
+				rc := image.Rect(int(math.Floor(segX0)), y0, int(math.Ceil(segX1)), y1)
 				if !rc.Empty() {
+					lh := medianInt(segHs)
+					if lh <= 0 {
+						lh = max(1, rc.Dy())
+					}
 					out = append(out, lineSegment{
 						text:    txt,
 						rect:    rc,
 						lineIdx: li,
-						lineH:   lineH,
+						lineH:   lh,
 					})
 				}
 			}
 			startIdx = -1
+			segY0, segY1 = bounds.Max.Y, bounds.Min.Y
+			segHs = segHs[:0]
 		}
 
 		for i, b := range ln.Boxes {
@@ -193,17 +485,31 @@ func splitLinesIntoColumnSegments(lines []TextLine) []lineSegment {
 				}
 				continue
 			}
+			by0, by1 := clampBoxY(b)
 			if startIdx < 0 {
 				startIdx = i
 				segX0, segX1 = b.X0, b.X1
+				segY0, segY1 = by0, by1
+				segHs = append(segHs, by1-by0)
 				continue
 			}
 			if b.X0-segX1 > gutter {
 				flush(i)
 				startIdx = i
 				segX0, segX1 = b.X0, b.X1
-			} else if b.X1 > segX1 {
-				segX1 = b.X1
+				segY0, segY1 = by0, by1
+				segHs = append(segHs, by1-by0)
+			} else {
+				if b.X1 > segX1 {
+					segX1 = b.X1
+				}
+				if by0 < segY0 {
+					segY0 = by0
+				}
+				if by1 > segY1 {
+					segY1 = by1
+				}
+				segHs = append(segHs, by1-by0)
 			}
 		}
 		flush(len(ln.Runes))
@@ -379,11 +685,16 @@ func consolidateBlocks(blocks []TextBlock, maxBlocks int) []TextBlock {
 		slices.Sort(mergedLines)
 		mergedLines = slices.Compact(mergedLines)
 
+		medH := a.MedianLineH
+		if medH <= 0 || (b.MedianLineH > 0 && b.MedianLineH < medH) {
+			medH = b.MedianLineH
+		}
 		out[bestIdx] = TextBlock{
 			Text:        a.Text + "\n" + b.Text,
 			Rect:        a.Rect.Union(b.Rect),
 			SegRects:    append(slices.Clone(a.SegRects), b.SegRects...),
 			LineIndices: mergedLines,
+			MedianLineH: medH,
 		}
 		out = append(out[:bestIdx+1], out[bestIdx+2:]...)
 	}

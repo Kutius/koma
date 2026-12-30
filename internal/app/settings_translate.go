@@ -217,6 +217,23 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 						})
 					settingsInsetDivider(c, tk)
 
+					settingsSelectRow(c, tk, "settings-tx-mode-row", "settings-tx-mode-select",
+						"默认展示方式", "选择翻译展示方式", "可在翻译工具栏中随时一键切换「原位」与「译镜」",
+						&e.translateModeSel, 136,
+						[]glasswork.SelectOption[translate.DisplayMode]{
+							{Value: translate.DisplayModeLens, Label: "对照译镜"},
+							{Value: translate.DisplayModeInPlace, Label: "原位覆盖"},
+						}, func(mode translate.DisplayMode) {
+							e.translateModeSel.synced = mode
+							e.app.SetTranslateDisplayMode(mode)
+							if mode == translate.DisplayModeInPlace {
+								e.SetToast("默认展示已设为「原位覆盖」（按住 Space 透视原图）")
+							} else {
+								e.SetToast("默认展示已设为「对照译镜」")
+							}
+						})
+					settingsInsetDivider(c, tk)
+
 					e.renderLiquidSwitchRowTip(c, tk, "settings-tx-smartflip", "中英智能翻转",
 						"当默认目标为中文且识别到的原文主要是中文时，自动翻为英文，无需手动切语种",
 						&e.translateSmartFlip, func(on bool) {

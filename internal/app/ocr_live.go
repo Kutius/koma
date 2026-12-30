@@ -689,7 +689,11 @@ func (s *liveTextState) PointerDown(px, py float32, clicks int, mods ui.Modifier
 	if s.tx.Active {
 		if idx := s.tx.BlockIndexAtPixel(px, py); idx >= 0 {
 			s.tx.HoveredBlock = idx
-			s.tx.JumpToBlock = idx
+			if s.tx.InPlace {
+				s.tx.PendingCopyBlock = idx
+			} else {
+				s.tx.JumpToBlock = idx
+			}
 			return true
 		}
 		return false
@@ -883,10 +887,14 @@ func (s *liveTextState) Draw(pt *ui.Painter, regionDip ui.Rect, ox, oy, sx, sy f
 		}
 	}
 
-	// When AI Translation Lens is active, render non-destructive, whisper-clean
-	// optical spotlight highlights over clustered blocks (Bidirectional Coupling
-	// with Apple "Dim to Focus") while keeping original screenshot pixels untouched.
+	// When Translation is active:
+	// - InPlace mode: WeChat-style simple background-covered translated text over original blocks.
+	// - Lens mode: non-destructive whisper-clean optical spotlight coupled with side Lens.
 	if s.tx.Active && len(s.tx.Blocks) > 0 {
+		if s.tx.InPlace {
+			s.drawInPlaceTranslations(pt, regionDip, ox, oy, sx, sy)
+			return
+		}
 		hovIdx := s.tx.HoveredBlock
 		idleFill := ui.Hex("#1E62F0").Alpha(0.08)
 		spotFill := ui.Hex("#1E62F0").Alpha(0.22)
@@ -1292,6 +1300,7 @@ type liveOCRBarCallbacks struct {
 	OnOpenTextWindow        func()
 	OnEnterOCR              func()
 	OnEnterTranslate        func()
+	OnSetDisplayMode        func(mode translate.DisplayMode)
 	OnCycleTarget           func()
 	OnCopyTranslated        func()
 	OnPinTranslated         func()
@@ -1377,6 +1386,55 @@ func renderLiveOCRSubControls(
 			return
 		}
 
+		if cb.OnSetDisplayMode != nil {
+			trackBg := ui.RGBA(18, 20, 26, 0.08)
+			if cb.Dark {
+				trackBg = ui.RGBA(255, 255, 255, 0.09)
+			}
+			ui.Row(c.Key(cb.KeyPrefix+"-tx-disp-seg")).
+				Height(26).Padding(2).Gap(2).Radius(13).
+				Background(trackBg).AlignItems(ui.Center).Shrink(0).Children(func() {
+				for _, dm := range []struct {
+					id     string
+					label  string
+					tip    string
+					mode   translate.DisplayMode
+					active bool
+				}{
+					{"inplace", "原位", "直接覆盖原图文字（按住 Space 透视原图）", translate.DisplayModeInPlace, live.tx.InPlace},
+					{"lens", "译镜", "侧边液态玻璃对照浮窗（支持双语对照）", translate.DisplayModeLens, !live.tx.InPlace},
+				} {
+					btn := ui.Row(c.Key(cb.KeyPrefix+"-tx-disp-"+dm.id)).
+						Height(22).Padding(0, 9, 0, 9).Radius(11).
+						AlignItems(ui.Center).Justify(ui.Center).Shrink(0).
+						Role(ui.RoleButton).Label(dm.label).
+						Cursor(ui.CursorPointer)
+					glasswork.AttachTooltip(c, btn, dm.tip)
+					fg := inks.Secondary
+					if dm.active {
+						fg = inks.Primary
+						if cb.Dark {
+							fg = ui.Hex("#FFFFFF")
+						}
+					} else if btn.Hovered() {
+						fg = inks.Primary
+					}
+					btn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+					glasswork.ApplyLiquidButton(btn, glasswork.CompactButtonOpts())
+					btn.Children(func() {
+						if dm.active {
+							glasswork.SlidingSegmentLens(c, cb.KeyPrefix+"-tx-disp-lens", 11, cb.Dark)
+						}
+						ui.Text(c, dm.label).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine()
+					})
+					if btn.Clicked() && !dm.active {
+						cb.OnSetDisplayMode(dm.mode)
+					}
+				}
+			})
+			glassSep(c, inks)
+		}
+
 		dirLabel := translate.DirectionBadge(live.tx.TargetLang, live.tx.Flipped)
 		if cb.OnCycleTarget != nil && glassChipTip(c, inks, dirLabel, "点击切换目标语言", false) {
 			cb.OnCycleTarget()
@@ -1387,23 +1445,27 @@ func renderLiveOCRSubControls(
 		case live.tx.Loading || live.tx.Streaming:
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Icon(c, icons.Translate.Active).Size(14, 14).TextColor(inks.Accent).Shrink(0)
-				ui.Text(c, "流式翻译中…").FontSize(11.5).FontWeight(600).TextColor(inks.Accent).SingleLine().Shrink(0)
+				ui.Text(c, "翻译中…").FontSize(11.5).FontWeight(600).TextColor(inks.Accent).SingleLine().Shrink(0)
 			})
 		case live.tx.HasTranslatedText():
-			ui.Textf(c, "%d 段 · %d 字", max(1, len(live.tx.Blocks)), len([]rune(live.tx.FullTranslatedText()))).
-				FontSize(11.5).FontWeight(600).TextColor(inks.Primary).SingleLine().Shrink(0).
-				ContentTransition(glasswork.ContentNumeric)
+			if !live.tx.InPlace {
+				ui.Textf(c, "%d 段 · %d 字", max(1, len(live.tx.Blocks)), len([]rune(live.tx.FullTranslatedText()))).
+					FontSize(11.5).FontWeight(600).TextColor(inks.Primary).SingleLine().Shrink(0).
+					ContentTransition(glasswork.ContentNumeric)
+			}
 		case live.tx.ErrMsg != "":
 			ui.Text(c, "翻译失败").FontSize(11.5).FontWeight(600).TextColor(inks.Danger).SingleLine().Shrink(0)
 		}
 
 		// Keep the secondary bar quiet while the expanded Translation Lens already owns
 		// the single primary blue "复制译文" CTA and "贴图" button; surface quick copy/pin
-		// here only when the Lens is collapsed so there are never two competing blue CTAs.
-		if live.tx.HasTranslatedText() && live.tx.Collapsed {
-			glassSep(c, inks)
-			if glassChipTip(c, inks, "展开译镜", "重新展开翻译浮窗", false) {
-				live.tx.Collapsed = false
+		// here when in InPlace mode (no floating Lens) or when the Lens is collapsed.
+		if live.tx.HasTranslatedText() && (live.tx.InPlace || live.tx.Collapsed) {
+			if !live.tx.InPlace {
+				glassSep(c, inks)
+				if glassChipTip(c, inks, "展开译镜", "重新展开翻译浮窗", false) {
+					live.tx.Collapsed = false
+				}
 			}
 			if cb.OnPinTranslated != nil {
 				pinBtn := ui.Row(c.Key(cb.KeyPrefix+"-tx-pin")).
@@ -1926,13 +1988,72 @@ func (h liveOCRHost) ToggleTranslate() {
 	h.EnterTranslate(false)
 }
 
-// EnterTranslate switches into the non-destructive Magnetic Liquid Glass Translation Lens.
-// If OCR lines are already loaded, streams translation immediately (0ms OCR wait);
-// otherwise triggers local OCR and chains streaming translation as soon as OCR completes.
+func (h liveOCRHost) prepareImageForTranslate() (*image.RGBA, image.Point) {
+	var srcImg *image.RGBA
+	if h.PrepareImage != nil {
+		srcImg, _ = h.PrepareImage()
+	}
+	var off image.Point
+	if h.CoordOffset != nil {
+		off = h.CoordOffset()
+	}
+	return srcImg, off
+}
+
+// SetTranslateDisplayMode switches between WeChat-style InPlace cover and
+// Magnetic Liquid Glass Lens, persisting preference. When switching from Lens to
+// InPlace on a multi-row page whose blocks were previously coarse-grouped, re-groups
+// and re-translates cleanly so tables/sidebars keep exact row alignment.
+func (h liveOCRHost) SetTranslateDisplayMode(mode translate.DisplayMode) {
+	mode = translate.NormalizeDisplayMode(string(mode))
+	wantInPlace := mode == translate.DisplayModeInPlace
+	prevInPlace := h.State.tx.InPlace
+	h.State.tx.InPlace = wantInPlace
+	h.State.tx.Collapsed = false
+	if h.App != nil {
+		h.App.SetTranslateDisplayMode(mode)
+	}
+	if h.State.tx.Active && prevInPlace != wantInPlace && len(h.State.Lines) > 0 {
+		// Check if the layout grouping differs between InPlace (row-faithful) and Lens (paragraph-grouped).
+		ocrLines := make([]ocr.TextLine, 0, len(h.State.Lines))
+		for _, ln := range h.State.Lines {
+			if len(ln.Runes) > 0 && len(ln.RuneBoxes) > 0 {
+				ocrLines = append(ocrLines, ocr.TextLine{
+					Text: ln.Text, Runes: ln.Runes, Boxes: ln.RuneBoxes,
+					Y0: ln.Bounds.Min.Y, Y1: ln.Bounds.Max.Y,
+				})
+			}
+		}
+		var targetBlocks []ocr.TextBlock
+		if wantInPlace {
+			targetBlocks = ocr.GroupLinesForInPlace(ocrLines)
+		} else {
+			maxB := ocr.MaxTranslateBlocks
+			if h.App == nil || h.App.TranslateConfig().IsFreeWeb() {
+				maxB = 40
+			}
+			targetBlocks = ocr.GroupLinesIntoBlocksLimit(ocrLines, maxB)
+		}
+		if len(targetBlocks) != len(h.State.tx.Blocks) {
+			srcImg, off := h.prepareImageForTranslate()
+			h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, srcImg, off, h.State.DarkBg, false, h.Invalidate)
+			return
+		}
+	}
+	if h.State.tx.InPlace && len(h.State.tx.Blocks) > 0 && len(h.State.tx.InPlaceStyles) != len(h.State.tx.Blocks) {
+		srcImg, off := h.prepareImageForTranslate()
+		h.State.tx.InPlaceStyles = sampleInPlaceBlockStyles(srcImg, off, h.State.tx.Blocks, h.State.DarkBg)
+	}
+}
+
+// EnterTranslate switches into screenshot translation mode.
+// If OCR lines are already loaded, starts translation immediately (0ms OCR wait);
+// otherwise triggers local OCR and chains translation as soon as OCR completes.
 func (h liveOCRHost) EnterTranslate(force bool) {
 	if h.State.Active && !h.State.Loading && h.State.HasText() {
 		h.State.ClearSelection()
-		h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, force, h.Invalidate)
+		srcImg, off := h.prepareImageForTranslate()
+		h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, srcImg, off, h.State.DarkBg, force, h.Invalidate)
 		return
 	}
 	if h.OnBeforeEnter != nil {
@@ -1948,11 +2069,12 @@ func (h liveOCRHost) EnterTranslate(force bool) {
 	// If Start hit the OCR cache synchronously, fire translation immediately!
 	if h.State.Active && !h.State.Loading && h.State.tx.PendingAfterOCR {
 		h.State.ClearSelection()
-		h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, force, h.Invalidate)
+		srcImg, off := h.prepareImageForTranslate()
+		h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, srcImg, off, h.State.DarkBg, force, h.Invalidate)
 	}
 }
 
-// CycleTranslateTarget switches to the next target language and re-streams translation.
+// CycleTranslateTarget switches to the next target language and re-translates.
 func (h liveOCRHost) CycleTranslateTarget() {
 	cur := h.State.tx.TargetLang
 	if cur == "" && h.App != nil {
@@ -1960,7 +2082,8 @@ func (h liveOCRHost) CycleTranslateTarget() {
 	}
 	next := translate.NextTargetLang(cur)
 	h.State.tx.OverrideLang = next
-	h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, true, h.Invalidate)
+	srcImg, off := h.prepareImageForTranslate()
+	h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, srcImg, off, h.State.DarkBg, true, h.Invalidate)
 }
 
 // CopyTranslated copies the complete translated text to clipboard (optionally closing overlay).
@@ -2043,7 +2166,11 @@ func (h liveOCRHost) Drain(srcImg *image.RGBA) (closed bool) {
 	}
 	_, autoStartTx := h.State.tx.Drain()
 	if autoStartTx && !h.State.Loading && h.State.HasText() {
-		h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, true, h.Invalidate)
+		var off image.Point
+		if h.CoordOffset != nil {
+			off = h.CoordOffset()
+		}
+		h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, srcImg, off, h.State.DarkBg, true, h.Invalidate)
 	}
 
 	var onResult func(res winapi.OCRResult, region image.Rectangle, coordOffset image.Point)
@@ -2062,7 +2189,11 @@ func (h liveOCRHost) Drain(srcImg *image.RGBA) (closed bool) {
 	if h.State.tx.PendingAfterOCR {
 		h.State.tx.PendingAfterOCR = false
 		h.State.ClearSelection()
-		h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, false, h.Invalidate)
+		var off image.Point
+		if h.CoordOffset != nil {
+			off = h.CoordOffset()
+		}
+		h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, srcImg, off, h.State.DarkBg, false, h.Invalidate)
 		return false
 	}
 	return h.MaybeAutoCopy()
@@ -2254,7 +2385,8 @@ func (h liveOCRHost) RenderTranslateLens(
 		KeyPrefix:     keyPrefix,
 		OnCycleTarget: h.CycleTranslateTarget,
 		OnRetry: func() {
-			h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, true, h.Invalidate)
+			srcImg, off := h.prepareImageForTranslate()
+			h.State.tx.StartBlocks(h.App, h.State.Lines, h.State.FallbackText, h.State.cachedRect, srcImg, off, h.State.DarkBg, true, h.Invalidate)
 		},
 		OnOpenSettings: h.OnOpenTranslateSettings,
 		OnCopyAll: func() {

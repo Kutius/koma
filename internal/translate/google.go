@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
 	googleMaxChunkBlocks = 10
 	googleMaxChunkRunes  = 2200
+	googleMaxConcurrency = 3
 	googleUserAgent      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
 )
 
@@ -133,33 +135,101 @@ func translateGoogleBlocks(
 	base := googleBaseURL(cfg)
 	tl := googleTargetCode(target)
 
-	for ci, ch := range chunks {
-		if ctx.Err() != nil {
-			return buildUpdate(true), ctx.Err()
-		}
-		translated, err := requestGoogleBatch(ctx, base, tl, ch.texts)
-		if err != nil && len(ch.texts) == 1 && ctx.Err() == nil {
-			// Single-block fallback to /translate_a/single for extra resilience.
-			if single, err2 := requestGoogleSingle(ctx, base, tl, ch.texts[0]); err2 == nil {
-				translated = []string{single}
-				err = nil
+	// Run up to googleMaxConcurrency chunk requests concurrently while preserving
+	// exact 1-to-1 block alignment and emitting progressive updates as chunks finish.
+	chunkCtx, cancelChunks := context.WithCancel(ctx)
+	defer cancelChunks()
+
+	var (
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		firstErr error
+		doneCnt  int
+		sem      = make(chan struct{}, googleMaxConcurrency)
+	)
+
+	for _, ch := range chunks {
+		ch := ch
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-chunkCtx.Done():
+				return
 			}
-		}
-		if err != nil {
-			return buildUpdate(true), err
-		}
-		for k, idx := range ch.indices {
-			if k < len(translated) {
-				blocks[idx] = strings.TrimSpace(translated[k])
+
+			translated, err := requestGoogleBatchExact(chunkCtx, base, tl, ch.texts)
+			mu.Lock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+					cancelChunks()
+				}
+				mu.Unlock()
+				return
 			}
-		}
-		isLast := ci == len(chunks)-1
-		if onUpdate != nil {
-			onUpdate(buildUpdate(isLast))
-		}
+			for k, idx := range ch.indices {
+				if k < len(translated) {
+					blocks[idx] = strings.TrimSpace(translated[k])
+				}
+			}
+			doneCnt++
+			isLast := doneCnt == len(chunks)
+			snap := buildUpdate(isLast)
+			mu.Unlock()
+
+			if onUpdate != nil {
+				onUpdate(snap)
+			}
+		}()
 	}
 
+	wg.Wait()
+	if firstErr != nil {
+		return buildUpdate(true), firstErr
+	}
+	if ctx.Err() != nil {
+		return buildUpdate(true), ctx.Err()
+	}
 	return buildUpdate(true), nil
+}
+
+// requestGoogleBatchExact guarantees len(result) == len(texts) with exact 1-to-1
+// block alignment. If /translate_a/t drops/merges entries or rejects a batch, it
+// splits the batch cleanly and falls back to /translate_a/single for single items.
+func requestGoogleBatchExact(ctx context.Context, baseURL, tl string, texts []string) ([]string, error) {
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	res, err := requestGoogleBatch(ctx, baseURL, tl, texts)
+	if err == nil && len(res) == len(texts) {
+		return res, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if len(texts) == 1 {
+		if single, err2 := requestGoogleSingle(ctx, baseURL, tl, texts[0]); err2 == nil {
+			return []string{single}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return []string{texts[0]}, nil
+	}
+	// Count mismatch or partial batch error: bisect so misaligned items can never shift neighbors.
+	mid := len(texts) / 2
+	left, errL := requestGoogleBatchExact(ctx, baseURL, tl, texts[:mid])
+	if errL != nil {
+		return nil, errL
+	}
+	right, errR := requestGoogleBatchExact(ctx, baseURL, tl, texts[mid:])
+	if errR != nil {
+		return nil, errR
+	}
+	return append(left, right...), nil
 }
 
 func translateGoogleText(
@@ -307,13 +377,15 @@ func parseGoogleBatchResponse(raw []byte, expected int) ([]string, error) {
 		return nil, errors.New("Google 翻译返回结果为空")
 	}
 
-	// Shape 1: array of [translatedText, detectedSourceLang] pairs.
-	var pairs [][]string
+	// Shape 1: array of [translatedText, detectedSourceLang] pairs (or mixed elements).
+	var pairs [][]any
 	if err := json.Unmarshal(raw, &pairs); err == nil && len(pairs) > 0 {
 		out := make([]string, len(pairs))
 		for i, pair := range pairs {
 			if len(pair) > 0 {
-				out[i] = pair[0]
+				if s, ok := pair[0].(string); ok {
+					out[i] = s
+				}
 			}
 		}
 		return out, nil

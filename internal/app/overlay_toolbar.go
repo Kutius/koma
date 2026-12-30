@@ -11,6 +11,7 @@ import (
 	"koma/internal/glasswork"
 	"koma/internal/icons"
 	"koma/internal/ocr"
+	"koma/internal/translate"
 )
 
 func (p *overlayPane) renderInlineTextEditor(c *ui.Context, viewW, viewH float32) {
@@ -592,6 +593,9 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 					},
 					OnEnterTranslate: func() {
 						p.enterLiveTranslate(viewW, viewH, false)
+					},
+					OnSetDisplayMode: func(mode translate.DisplayMode) {
+						p.liveOCRHost(viewW, viewH).SetTranslateDisplayMode(mode)
 					},
 					OnCycleTarget: func() {
 						p.liveOCRHost(viewW, viewH).CycleTranslateTarget()
