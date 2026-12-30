@@ -255,7 +255,7 @@ func TestOverlayTranslateUnconfiguredShowsInlineSetupCard(t *testing.T) {
 	if !ov.pane.liveOCR.tx.NotConfigured {
 		t.Fatalf("expected NotConfigured=true when API key is blank for remote OpenAI provider")
 	}
-	if !tt.HasText("当前翻译服务尚未配置") || !tt.HasText("改用免费 Google 翻译") || !tt.HasText("前往设置") {
+	if !tt.HasText("当前翻译服务尚未配置") || !tt.HasText("使用 Google 翻译") || !tt.HasText("前往设置") {
 		t.Fatalf("expected inline setup card in unconfigured lens, got texts: %q", tt.Texts())
 	}
 }
@@ -594,7 +594,7 @@ func TestTranslateSettingsTabRendersCleanly(t *testing.T) {
 	ed := NewEditorState(a)
 	ed.OpenSettingsTab(settingsTabTranslate)
 	tt := newFastUITester(ed.View, 1180, 760)
-	if !tt.HasText("Google 翻译（免费）") || !tt.HasText("开箱即用") || !tt.HasText("中英智能翻转") || !tt.HasText("测试连接") {
+	if !tt.HasText("Google 翻译") || !tt.HasText("就绪") || !tt.HasText("中英智能翻转") || !tt.HasText("测试连接") {
 		t.Fatalf("expected free Google Translate default settings controls, got %q", tt.Texts())
 	}
 
@@ -615,7 +615,7 @@ func TestTranslateSettingsTabRendersCleanly(t *testing.T) {
 	}
 	ed.OpenSettingsTab(settingsTabTranslate)
 	tt2 := newFastUITester(ed.View, 1180, 760)
-	if !tt2.HasText("OpenAI Responses 兼容") || !tt2.HasText("模型名称") || !tt2.HasText("已配置") {
+	if !tt2.HasText("OpenAI 兼容 · Responses") || !tt2.HasText("模型名称") || !tt2.HasText("已配置") {
 		t.Fatalf("expected local OpenAI Responses settings controls, got %q", tt2.Texts())
 	}
 	if tt2.HasText("隐私与入口") || tt2.HasText("数据边界") {

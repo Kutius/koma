@@ -42,16 +42,16 @@ type ProviderMeta struct {
 var ProviderOrder = []ProviderMeta{
 	{
 		ID:             ProviderGoogleFree,
-		Label:          "Google 翻译（免费）",
+		Label:          "Google 翻译",
 		DefaultBaseURL: "https://translate.googleapis.com",
 		DefaultModel:   "",
 		NeedsAPIKey:    false,
 		FreeWeb:        true,
-		KeyPlaceholder: "免费免密钥",
+		KeyPlaceholder: "",
 	},
 	{
 		ID:             ProviderOpenAIChat,
-		Label:          "OpenAI 兼容 (Chat Completions)",
+		Label:          "OpenAI 兼容 · Chat",
 		DefaultBaseURL: "https://api.openai.com/v1",
 		DefaultModel:   "gpt-4o-mini",
 		NeedsAPIKey:    true,
@@ -59,7 +59,7 @@ var ProviderOrder = []ProviderMeta{
 	},
 	{
 		ID:             ProviderOpenAIResponses,
-		Label:          "OpenAI Responses 兼容",
+		Label:          "OpenAI 兼容 · Responses",
 		DefaultBaseURL: "https://api.openai.com/v1",
 		DefaultModel:   "gpt-4o-mini",
 		NeedsAPIKey:    true,

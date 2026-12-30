@@ -30,7 +30,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 	for _, p := range translate.ProviderOrder {
 		badge := ""
 		if p.FreeWeb {
-			badge = "免费"
+			badge = "内置"
 		}
 		providerOpts = append(providerOpts, glasswork.SelectOption[translate.Provider]{
 			Value: p.ID,
@@ -54,7 +54,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 				settingsSectionTitle(c, tk, "翻译服务")
 				settingsGroupCard(c, tk, func() {
 					settingsSelectRow(c, tk, "settings-tx-provider-row", "settings-tx-provider-select",
-						"服务商", "选择翻译服务商", "默认使用免费 Google 翻译，也可切换 OpenAI Chat Completions 或 Responses 兼容接口",
+						"服务商", "选择翻译服务商", "支持内置 Google 翻译，或接入 OpenAI Chat / Responses 兼容接口",
 						&e.translateProviderSel, 232,
 						providerOpts, func(p translate.Provider) {
 							e.translateProviderSel.synced = p
@@ -164,7 +164,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 								}
 								settingsBadge(c, short, tk.inks.DangerFill, ui.Color{}, tk.inks.Danger, testMsg)
 							case meta.FreeWeb:
-								settingsBadge(c, "开箱即用", tk.inks.AccentFill, tk.inks.AccentBorder, tk.inks.Accent, "免费使用，无需配置密钥")
+								settingsBadge(c, "就绪", tk.inks.AccentFill, tk.inks.AccentBorder, tk.inks.Accent, "内置翻译服务，无需配置密钥")
 							case txCfg.IsConfigured():
 								settingsBadge(c, "已配置", tk.hoverFill, tk.hairline, tk.textSecondary, "")
 							default:

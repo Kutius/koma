@@ -175,7 +175,7 @@ func TranslateBlocksStream(
 		return translateGoogleBlocks(ctx, r, sources, target, onUpdate)
 	}
 	if !r.IsConfigured() {
-		return StreamUpdate{}, errors.New("请先在「设置 › 翻译」配置服务，或改用免费 Google 翻译")
+		return StreamUpdate{}, errors.New("请先在「设置 › 翻译」配置服务，或切换为 Google 翻译")
 	}
 
 	// Single-block fast path: simpler prompt, higher compliance on small local models.
@@ -317,7 +317,7 @@ func TranslateTextStreamWithStatus(
 		return translateGoogleText(ctx, r, trimmed, target, onUpdate)
 	}
 	if !r.IsConfigured() {
-		return "", errors.New("请先在「设置 › 翻译」配置服务，或改用免费 Google 翻译")
+		return "", errors.New("请先在「设置 › 翻译」配置服务，或切换为 Google 翻译")
 	}
 	if rs := []rune(trimmed); len(rs) > MaxInputRunes {
 		trimmed = string(rs[:MaxInputRunes]) + "…"
