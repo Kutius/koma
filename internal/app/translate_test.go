@@ -82,9 +82,9 @@ func TestTranslateSettingsPersistenceEncryptsAPIKey(t *testing.T) {
 	a := New()
 	a.SetSettingsPath(cfgPath)
 	a.SetTranslateConfig(translate.Config{
-		Provider:    translate.ProviderDeepSeek,
-		BaseURL:     "https://api.deepseek.com/v1",
-		Model:       "deepseek-chat",
+		Provider:    translate.ProviderOpenAIResponses,
+		BaseURL:     "https://api.openai.com/v1",
+		Model:       "gpt-4o-mini",
 		APIKey:      secret,
 		TargetLang:  translate.LangJA,
 		SmartFlip:   false,
@@ -108,7 +108,7 @@ func TestTranslateSettingsPersistenceEncryptsAPIKey(t *testing.T) {
 	if got.APIKey != secret {
 		t.Fatalf("reloaded APIKey = %q, want %q", got.APIKey, secret)
 	}
-	if got.Provider != translate.ProviderDeepSeek || got.TargetLang != translate.LangJA || got.SmartFlip || got.DisplayMode != translate.DisplayModeInPlace {
+	if got.Provider != translate.ProviderOpenAIResponses || got.TargetLang != translate.LangJA || got.SmartFlip || got.DisplayMode != translate.DisplayModeInPlace {
 		t.Fatalf("reloaded translate config mismatch: %+v", got)
 	}
 }
@@ -229,10 +229,12 @@ func TestOverlayTranslateStreamingMicroIsolationAndCancelOnClose(t *testing.T) {
 func TestOverlayTranslateUnconfiguredShowsInlineSetupCard(t *testing.T) {
 	a := New()
 	a.SetOCRDataDir(t.TempDir())
-	// Explicitly pick an API-key provider with an empty key so the inline setup card triggers
+	// Explicitly pick a remote OpenAI-compatible provider with an empty key so the inline setup card triggers
 	// (default provider is zero-config free Google Translate).
 	a.SetTranslateConfig(translate.Config{
-		Provider: translate.ProviderDeepSeek,
+		Provider: translate.ProviderOpenAIChat,
+		BaseURL:  "https://api.openai.com/v1",
+		Model:    "gpt-4o-mini",
 		APIKey:   "",
 	})
 	img := GenerateSampleCanvas()
@@ -244,9 +246,9 @@ func TestOverlayTranslateUnconfiguredShowsInlineSetupCard(t *testing.T) {
 	ov.pane.enterLiveTranslate(1120, 680, false)
 	tt.Frame()
 	if !ov.pane.liveOCR.tx.NotConfigured {
-		t.Fatalf("expected NotConfigured=true when API key is blank for DeepSeek")
+		t.Fatalf("expected NotConfigured=true when API key is blank for remote OpenAI provider")
 	}
-	if !tt.HasText("当前翻译服务尚未配置") || !tt.HasText("改用免费 Google 翻译") || !tt.HasText("探测本机 Ollama") {
+	if !tt.HasText("当前翻译服务尚未配置") || !tt.HasText("改用免费 Google 翻译") || !tt.HasText("前往设置") {
 		t.Fatalf("expected inline setup card in unconfigured lens, got texts: %q", tt.Texts())
 	}
 }
@@ -518,6 +520,270 @@ func TestTranslateSettingsTabRendersCleanly(t *testing.T) {
 	if !tt.HasText("Google 翻译（免费）") || !tt.HasText("开箱即用") || !tt.HasText("中英智能翻转") || !tt.HasText("测试连接") {
 		t.Fatalf("expected free Google Translate default settings controls, got %q", tt.Texts())
 	}
+
+	// Verify switching between OpenAI Chat Completions and OpenAI Responses preserves
+	// custom local BaseURL/Model and recognizes local loopback as configured without key.
+	a.SetTranslateConfig(translate.Config{
+		Provider: translate.ProviderOpenAIChat,
+		BaseURL:  "http://127.0.0.1:3425/v1",
+		Model:    "auto/hy4.1-flash",
+		APIKey:   "",
+	})
+	sw := a.SetTranslateProvider(translate.ProviderOpenAIResponses)
+	if sw.Provider != translate.ProviderOpenAIResponses || sw.BaseURL != "http://127.0.0.1:3425/v1" || sw.Model != "auto/hy4.1-flash" {
+		t.Fatalf("switching Chat <-> Responses should preserve custom endpoint/model, got %+v", sw)
+	}
+	if !sw.IsLocal() || !sw.IsConfigured() {
+		t.Fatalf("expected local loopback Responses endpoint to be IsLocal && IsConfigured without key: %+v", sw)
+	}
+	ed.OpenSettingsTab(settingsTabTranslate)
+	tt2 := newFastUITester(ed.View, 1180, 760)
+	if !tt2.HasText("OpenAI Responses 兼容") || !tt2.HasText("本机离线 · 零上传") || !tt2.HasText("已配置") {
+		t.Fatalf("expected local OpenAI Responses settings badges, got %q", tt2.Texts())
+	}
+}
+
+func TestTranslateLoadingPhasesProgressAndStopPreservesPartial(t *testing.T) {
+	now := time.Now()
+	ts := &translateState{
+		Active:    true,
+		Loading:   true,
+		Streaming: true,
+		StartedAt: now,
+		Blocks:    make([]ocr.TextBlock, 5),
+	}
+	if got := ts.LoadingStatusLabel(now.Add(500*time.Millisecond), false); got != "正在连接模型…" {
+		t.Fatalf("initial status = %q", got)
+	}
+	if got := ts.LoadingStatusLabel(now.Add(4*time.Second), false); got != "等待模型响应 · 4s" {
+		t.Fatalf("waiting status = %q", got)
+	}
+	ts.Thinking = true
+	if got := ts.LoadingStatusLabel(now.Add(6*time.Second), false); got != "模型思考中 · 6s" {
+		t.Fatalf("thinking status = %q", got)
+	}
+	if got := ts.LoadingStatusLabel(now.Add(6*time.Second), true); got != "思考中 · 6s" {
+		t.Fatalf("compact thinking status = %q", got)
+	}
+
+	ts.Thinking = false
+	ts.MatchedMarkers = true
+	ts.Translated = []string{"第一段", "第二段", "", "", ""}
+	if got := ts.CompletedBlockCount(); got != 2 {
+		t.Fatalf("CompletedBlockCount = %d, want 2", got)
+	}
+	if got := ts.ProgressFraction(); got < 0.39 || got > 0.41 {
+		t.Fatalf("ProgressFraction = %.3f, want 0.40", got)
+	}
+	if got := ts.LoadingStatusLabel(now.Add(9*time.Second), false); got != "流式译出 2 / 5 段 · 9s" {
+		t.Fatalf("streaming status = %q", got)
+	}
+	if got := ts.LoadingStatusLabel(now.Add(9*time.Second), true); got != "译出 2/5 · 9s" {
+		t.Fatalf("compact streaming status = %q", got)
+	}
+
+	// Headless UI test: clicking "停止" mid-stream cancels HTTP context while keeping arrived partial blocks!
+	var canceled atomic.Bool
+	partialReady := make(chan struct{})
+	a := New()
+	a.SetOCRDataDir(t.TempDir())
+	a.translateBlocksHook = func(ctx context.Context, _ translate.Config, sources []string, _ translate.TargetLang, onUpdate func(translate.StreamUpdate)) (translate.StreamUpdate, error) {
+		partial := make([]string, len(sources))
+		partial[0] = "已译出的第一段"
+		if onUpdate != nil {
+			onUpdate(translate.StreamUpdate{Blocks: partial, MatchedMarkers: true})
+		}
+		close(partialReady)
+		<-ctx.Done()
+		canceled.Store(true)
+		return translate.StreamUpdate{Blocks: partial, MatchedMarkers: true}, ctx.Err()
+	}
+
+	img := GenerateSampleCanvas()
+	ov := NewTestOverlayView(a, img, canvas.ToolSelect)
+	tt := newFastUITester(ov.View, 1120, 680)
+	ov.ApplyLiveOCRResultForTest(sampleDarkLiveOCRResult())
+	tt.Frame()
+	ov.pane.enterLiveTranslate(1120, 680, false)
+	<-partialReady
+	tt.Frame()
+
+	if !ov.pane.liveOCR.tx.Streaming || !tt.HasText("停止") {
+		t.Fatalf("expected active stream with 停止 button in Lens footer, texts=%q", tt.Texts())
+	}
+	if err := tt.Click("停止"); err != nil {
+		t.Fatalf("click 停止 failed: %v", err)
+	}
+	for range 20 {
+		if canceled.Load() {
+			break
+		}
+		sleepMs(10)
+	}
+	if !canceled.Load() {
+		t.Fatalf("expected clicking 停止 to cancel in-flight translation context")
+	}
+	if ov.pane.liveOCR.tx.Streaming || ov.pane.liveOCR.tx.Loading {
+		t.Fatalf("expected Streaming and Loading cleared after 停止")
+	}
+	if !strings.Contains(ov.pane.liveOCR.tx.FullTranslatedText(), "已译出的第一段") {
+		t.Fatalf("expected partial translation preserved after 停止, got %q", ov.pane.liveOCR.tx.FullTranslatedText())
+	}
+}
+
+func TestTranslateModeAndLanguageSwitchingReusesCacheZeroReRequests(t *testing.T) {
+	a := New()
+	a.SetOCRDataDir(t.TempDir())
+	a.SetTranslateConfig(translate.Config{
+		Provider:    translate.ProviderOpenAIResponses,
+		BaseURL:     "http://127.0.0.1:3425/v1",
+		Model:       "auto/hy4.1-flash",
+		TargetLang:  translate.LangZHCN,
+		SmartFlip:   true,
+		DisplayMode: translate.DisplayModeLens,
+	})
+
+	var calls atomic.Int32
+	a.translateBlocksHook = func(_ context.Context, _ translate.Config, sources []string, target translate.TargetLang, onUpdate func(translate.StreamUpdate)) (translate.StreamUpdate, error) {
+		calls.Add(1)
+		out := make([]string, len(sources))
+		for i, src := range sources {
+			out[i] = fmt.Sprintf("[%s]%s", target, src)
+		}
+		upd := translate.StreamUpdate{Blocks: out, MatchedMarkers: true, Done: true}
+		if onUpdate != nil {
+			onUpdate(upd)
+		}
+		return upd, nil
+	}
+
+	// Build a multi-row table-like OCR fixture where Lens (paragraph-grouped) and
+	// InPlace (row-faithful) produce different block counts.
+	res := winapi.OCRResult{
+		Text: "Row one title\nRow two title\nRow three title",
+		Words: []winapi.OCRWord{
+			{Text: "Row", Rect: image.Rect(40, 40, 72, 54)},
+			{Text: "one", Rect: image.Rect(78, 40, 108, 54)},
+			{Text: "title", Rect: image.Rect(114, 40, 148, 54)},
+			{Text: "Row", Rect: image.Rect(40, 62, 72, 76)},
+			{Text: "two", Rect: image.Rect(78, 62, 108, 76)},
+			{Text: "title", Rect: image.Rect(114, 62, 148, 76)},
+			{Text: "Row", Rect: image.Rect(40, 84, 72, 98)},
+			{Text: "three", Rect: image.Rect(78, 84, 120, 98)},
+			{Text: "title", Rect: image.Rect(126, 84, 160, 98)},
+		},
+	}
+
+	img := GenerateSampleCanvas()
+	ov := NewTestOverlayView(a, img, canvas.ToolSelect)
+	tt := newFastUITester(ov.View, 1120, 680)
+	ov.ApplyLiveOCRResultForTest(res)
+	tt.Frame()
+
+	waitDone := func() {
+		for range 30 {
+			tt.Frame()
+			if !ov.pane.liveOCR.tx.Loading && !ov.pane.liveOCR.tx.Streaming && ov.pane.liveOCR.tx.HasTranslatedText() {
+				return
+			}
+			sleepMs(5)
+		}
+		t.Fatalf("translation did not settle")
+	}
+
+	// 1. Initial translate in Lens mode -> 1 request.
+	ov.pane.enterLiveTranslate(1120, 680, false)
+	waitDone()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("initial Lens translate calls = %d, want 1", got)
+	}
+
+	// 2. Toggle 译文 -> 原文 -> 译文 (even when cachedRect was empty from ApplyLiveOCRResultForTest!) -> 0 extra requests!
+	if err := tt.Click("原文"); err != nil {
+		t.Fatalf("click 原文 failed: %v", err)
+	}
+	if err := tt.Click("译文"); err != nil {
+		t.Fatalf("click 译文 failed: %v", err)
+	}
+	tt.Frame()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("译文 -> 原文 -> 译文 re-translated! calls = %d, want 1", got)
+	}
+
+	// 3. Switch 译镜 -> 原位 (finer row grouping: at most +1 request once) -> 译镜 (0ms cached!) -> 原位 (0ms cached!) -> 原文 -> 译文 (0ms cached!).
+	if err := tt.Click("原位"); err != nil {
+		t.Fatalf("click 原位 failed: %v", err)
+	}
+	waitDone()
+	afterInPlace := calls.Load()
+	if afterInPlace > 2 {
+		t.Fatalf("unexpected call count after first 译镜 -> 原位: %d", afterInPlace)
+	}
+	if err := tt.Click("译镜"); err != nil {
+		t.Fatalf("click 译镜 failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("原位"); err != nil {
+		t.Fatalf("click 原位 second time failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("原文"); err != nil {
+		t.Fatalf("click 原文 from 原位 failed: %v", err)
+	}
+	if err := tt.Click("译文"); err != nil {
+		t.Fatalf("click 译文 back to 原位 failed: %v", err)
+	}
+	tt.Frame()
+	if got := calls.Load(); got != afterInPlace {
+		t.Fatalf("subsequent 原位 <-> 译镜 / 原文 <-> 译文 toggles re-translated! calls=%d want=%d", got, afterInPlace)
+	}
+
+	// 4. Starting directly in 原位 and switching 原位 -> 译镜 must trigger 0 extra requests!
+	ov.pane.liveOCR.tx.Reset()
+	a.SetTranslateDisplayMode(translate.DisplayModeInPlace)
+	baseCalls := calls.Load()
+	ov.pane.enterLiveTranslate(1120, 680, false)
+	waitDone()
+	if got := calls.Load(); got != baseCalls+1 {
+		t.Fatalf("initial InPlace translate calls = %d, want %d", got, baseCalls+1)
+	}
+	if err := tt.Click("译镜"); err != nil {
+		t.Fatalf("click 译镜 from InPlace failed: %v", err)
+	}
+	tt.Frame()
+	if got := calls.Load(); got != baseCalls+1 {
+		t.Fatalf("原位 -> 译镜 unexpectedly re-translated! calls=%d want=%d", got, baseCalls+1)
+	}
+
+	// 5. Cycling target language to EN and back to ZH-CN reuses cached ZH-CN (0 extra request on return).
+	ov.pane.liveOCRHost(1120, 680).CycleTranslateTarget() // -> EN
+	waitDone()
+	enCalls := calls.Load()
+	// Cycle around all remaining languages back to ZH-CN: only unseen languages invoke the hook.
+	ov.pane.liveOCR.tx.OverrideLang = translate.LangZHCN
+	ov.pane.enterLiveTranslate(1120, 680, false)
+	tt.Frame()
+	if got := calls.Load(); got != enCalls {
+		t.Fatalf("returning to previously cached target language re-translated! calls=%d want=%d", got, enCalls)
+	}
+
+	// 6. Consolidating dense InPlace blocks (e.g. 40 rows) for Lens produces <= MaxTranslateBlocks
+	// scannable cards in 0ms while preserving all translated text and SegRects.
+	denseBlocks := make([]ocr.TextBlock, 40)
+	denseTx := make([]string, 40)
+	for i := range 40 {
+		rc := image.Rect(40, 20+i*24, 240, 36+i*24)
+		denseBlocks[i] = ocr.TextBlock{ID: i + 1, Text: fmt.Sprintf("Row %d", i+1), Rect: rc, SegRects: []image.Rectangle{rc}}
+		denseTx[i] = fmt.Sprintf("第 %d 行", i+1)
+	}
+	cBlocks, cTx := consolidateTranslatedBlocksForLens(denseBlocks, denseTx, ocr.MaxTranslateBlocks)
+	if len(cBlocks) != ocr.MaxTranslateBlocks || len(cTx) != ocr.MaxTranslateBlocks {
+		t.Fatalf("expected consolidated count=%d, got blocks=%d tx=%d", ocr.MaxTranslateBlocks, len(cBlocks), len(cTx))
+	}
+	joinedTx := strings.Join(cTx, "\n")
+	if !strings.Contains(joinedTx, "第 1 行") || !strings.Contains(joinedTx, "第 40 行") {
+		t.Fatalf("consolidation dropped translated text: %q", joinedTx)
+	}
 }
 
 func TestTranslateVisualPreviews(t *testing.T) {
@@ -701,12 +967,23 @@ func TestTranslateVisualPreviews(t *testing.T) {
 	}
 	savePNG("translate_micro_pill.png", tt3m.Image())
 
-	// 4. Settings -> AI 翻译 tab
+	// 4. Settings -> AI 翻译 tab (both Google Free default & local OpenAI Responses)
 	a3 := New()
 	ed3 := NewEditorState(a3)
 	ed3.OpenSettingsTab(settingsTabTranslate)
 	tt3 := newGlassPreviewTester(ed3.View, 1120, 720)
 	savePNG("translate_settings_tab.png", tt3.Image())
+
+	a3r := New()
+	a3r.SetTranslateConfig(translate.Config{
+		Provider: translate.ProviderOpenAIResponses,
+		BaseURL:  "http://127.0.0.1:3425/v1",
+		Model:    "auto/hy4.1-flash",
+	})
+	ed3r := NewEditorState(a3r)
+	ed3r.OpenSettingsTab(settingsTabTranslate)
+	tt3r := newGlassPreviewTester(ed3r.View, 1120, 720)
+	savePNG("translate_settings_responses_tab.png", tt3r.Image())
 
 	// 5. Desktop Bilingual Pin card
 	a4 := New()
@@ -714,6 +991,48 @@ func TestTranslateVisualPreviews(t *testing.T) {
 	pw := a4.OpenTranslatePin(sample, nil, "P99 延迟：14.2 毫秒（较上周降低 18.4%）\n\n系统吞吐量：48.9k 次/秒，99.99% 可用性\n\n帧渲染耗时（Direct3D 11 原生 GPU 加速）", fullImgWords[0].Text+"\n"+ocrForSel(image.Point{}).Text, "自动 → 简中", 1.0)
 	tt4 := newGlassPreviewTester(pw.view, 420, 290)
 	savePNG("translate_bilingual_pin.png", tt4.Image())
+
+	// 6. Loading / Thinking Lens state preview (slow LLM reasoning phase)
+	aLoadLens := New()
+	ovLL := NewTestOverlayView(aLoadLens, sample, canvas.ToolSelect)
+	ovLL.pane.annotations = nil
+	ovLL.pane.selX0, ovLL.pane.selY0, ovLL.pane.selX1, ovLL.pane.selY1 = 290, 92, 790, 480
+	ovLL.pane.lastViewW, ovLL.pane.lastViewH = 1180, 680
+	selPxLL := ovLL.pane.selectionPxRect(1180, 680)
+	ovLL.ApplyLiveOCRResultForTest(ocrForSel(selPxLL.Min))
+	ovLL.pane.liveOCR.tx.Active = true
+	ovLL.pane.liveOCR.tx.Loading = true
+	ovLL.pane.liveOCR.tx.Streaming = true
+	ovLL.pane.liveOCR.tx.Thinking = true
+	ovLL.pane.liveOCR.tx.TargetLang = translate.LangZHCN
+	ovLL.pane.liveOCR.tx.StartedAt = time.Now().Add(-5 * time.Second)
+	ovLL.pane.liveOCR.tx.Blocks = make([]ocr.TextBlock, 5)
+	ttLL := newGlassPreviewTester(ovLL.View, 1180, 680)
+	ttLL.Advance(200 * time.Millisecond)
+	savePNG("translate_loading_lens_thinking.png", ttLL.Image())
+
+	// 7. InPlace Streaming state preview (partial blocks arrived + top progress bar + sub-bar Stop)
+	aLoadIn := New()
+	aLoadIn.SetTranslateDisplayMode(translate.DisplayModeInPlace)
+	doneIn2 := make(chan struct{})
+	aLoadIn.translateBlocksHook = makeBlocksHook(doneIn2)
+	ovLI := NewTestOverlayView(aLoadIn, sample, canvas.ToolSelect)
+	ovLI.pane.annotations = nil
+	ovLI.pane.selX0, ovLI.pane.selY0, ovLI.pane.selX1, ovLI.pane.selY1 = 0, 0, 1180, 680
+	ovLI.pane.lastViewW, ovLI.pane.lastViewH = 1180, 680
+	ovLI.ApplyLiveOCRResultForTest(ocrForSel(image.Point{}))
+	ovLI.pane.enterLiveTranslate(1180, 680, false)
+	<-doneIn2
+	ovLI.pane.liveOCR.tx.Drain()
+	// Simulate mid-stream state: first 2 blocks arrived, remaining blocks still streaming
+	ovLI.pane.liveOCR.tx.Streaming = true
+	ovLI.pane.liveOCR.tx.StartedAt = time.Now().Add(-4 * time.Second)
+	for i := 2; i < len(ovLI.pane.liveOCR.tx.Translated); i++ {
+		ovLI.pane.liveOCR.tx.Translated[i] = ""
+	}
+	ttLI := newGlassPreviewTester(ovLI.View, 1180, 680)
+	ttLI.Advance(200 * time.Millisecond)
+	savePNG("translate_loading_inplace_streaming.png", ttLI.Image())
 }
 
 // TestTranslateRealWebpageQA runs Koma's real local OCR (PP-OCRv6 / system native),
@@ -768,6 +1087,17 @@ func TestTranslateRealWebpageQA(t *testing.T) {
 			if ocrDir != "" {
 				a.SetOCRDataDir(ocrDir)
 			}
+			if qaBase := strings.TrimSpace(os.Getenv("KOMA_WEB_QA_BASE_URL")); qaBase != "" {
+				a.SetTranslateConfig(translate.Config{
+					Provider:    translate.NormalizeProvider(os.Getenv("KOMA_WEB_QA_PROVIDER")),
+					BaseURL:     qaBase,
+					Model:       strings.TrimSpace(os.Getenv("KOMA_WEB_QA_MODEL")),
+					APIKey:      strings.TrimSpace(os.Getenv("KOMA_WEB_QA_API_KEY")),
+					TargetLang:  translate.LangZHCN,
+					SmartFlip:   true,
+					DisplayMode: translate.DisplayModeInPlace,
+				})
+			}
 			eng := ocr.EngineSystem
 			if a.PPOCRInstalled() {
 				eng = ocr.EnginePPOCRv6
@@ -795,7 +1125,11 @@ func TestTranslateRealWebpageQA(t *testing.T) {
 
 			tTx := time.Now()
 			ov.pane.enterLiveTranslate(float32(viewW), float32(viewH), true)
-			deadline := time.Now().Add(20 * time.Second)
+			txTimeout := 20 * time.Second
+			if !a.TranslateConfig().IsFreeWeb() {
+				txTimeout = 90 * time.Second
+			}
+			deadline := time.Now().Add(txTimeout)
 			for time.Now().Before(deadline) {
 				ov.pane.liveOCR.tx.Drain()
 				if !ov.pane.liveOCR.tx.Loading && !ov.pane.liveOCR.tx.Streaming {

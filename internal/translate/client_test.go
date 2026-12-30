@@ -21,6 +21,12 @@ func TestTranslateBlocksStreamSplitsMarkersAcrossChunks(t *testing.T) {
 		if got := r.Header.Get("Authorization"); got != "Bearer sk-test-123" {
 			t.Errorf("Authorization = %q, want Bearer sk-test-123", got)
 		}
+		if ua := r.Header.Get("User-Agent"); !strings.HasPrefix(ua, "Koma") {
+			t.Errorf("User-Agent = %q, want Koma prefix", ua)
+		}
+		if title := r.Header.Get("X-Title"); title != "Koma" {
+			t.Errorf("X-Title = %q, want Koma", title)
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
 
@@ -42,7 +48,7 @@ func TestTranslateBlocksStreamSplitsMarkersAcrossChunks(t *testing.T) {
 	defer srv.Close()
 
 	cfg := Config{
-		Provider:   ProviderOpenAI,
+		Provider:   ProviderOpenAIChat,
 		BaseURL:    srv.URL + "/v1",
 		Model:      "gpt-4o-mini",
 		APIKey:     "sk-test-123",
@@ -84,7 +90,7 @@ func TestTranslateBlocksStreamFallbackWithoutMarkers(t *testing.T) {
 	defer srv.Close()
 
 	cfg := Config{
-		Provider: ProviderOllama,
+		Provider: ProviderOpenAIChat,
 		BaseURL:  srv.URL + "/v1",
 		Model:    "qwen2.5:7b",
 	}
@@ -108,7 +114,7 @@ func TestTranslateFriendlyErrorsAndCancellation(t *testing.T) {
 	defer srv.Close()
 
 	cfg := Config{
-		Provider: ProviderDeepSeek,
+		Provider: ProviderOpenAIChat,
 		BaseURL:  srv.URL + "/v1",
 		Model:    "deepseek-chat",
 		APIKey:   "bad-key",
@@ -126,22 +132,175 @@ func TestTranslateFriendlyErrorsAndCancellation(t *testing.T) {
 	}
 }
 
-func TestDetectLocalOllamaPrioritizesQwen(t *testing.T) {
+func TestOpenAIResponsesStreamingAndFallback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/tags" {
-			http.NotFound(w, r)
+		if r.URL.Path != "/v1/responses" {
+			t.Errorf("unexpected path %q, want /v1/responses", r.URL.Path)
+		}
+		if ua := r.Header.Get("User-Agent"); !strings.HasPrefix(ua, "Koma") {
+			t.Errorf("User-Agent = %q, want Koma prefix", ua)
+		}
+		if title := r.Header.Get("X-Title"); title != "Koma" {
+			t.Errorf("X-Title = %q, want Koma", title)
+		}
+		var reqBody responsesReq
+		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+			t.Errorf("decode responses req: %v", err)
+		}
+		if reqBody.Model != "auto/hy4.1-flash" || reqBody.Instructions == "" || reqBody.Input == "" {
+			t.Errorf("unexpected responses payload: %+v", reqBody)
+		}
+		if r.Header.Get("X-Test-Mode") == "json" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"[[1]]\n非流式响应"}]}]}`)
 			return
 		}
-		fmt.Fprint(w, `{"models":[{"name":"nomic-embed-text:latest"},{"name":"llama3.2:3b"},{"name":"qwen2.5:7b"}]}`)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		events := []string{
+			"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n",
+			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"[[1]]\\n硬件\"}\n\n",
+			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"加速\\n[[\"}\n\n",
+			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"2]]\\n低延迟渲染\"}\n\n",
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
+		}
+		for _, ev := range events {
+			fmt.Fprint(w, ev)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
 	}))
 	defer srv.Close()
 
-	models, err := DetectLocalOllama(context.Background(), srv.URL+"/v1")
-	if err != nil {
-		t.Fatalf("DetectLocalOllama failed: %v", err)
+	// Local loopback endpoint must work cleanly without requiring an API key.
+	cfg := Config{
+		Provider: ProviderOpenAIResponses,
+		BaseURL:  srv.URL + "/v1",
+		Model:    "auto/hy4.1-flash",
+		APIKey:   "",
 	}
-	if len(models) != 3 || models[0] != "qwen2.5:7b" {
-		t.Fatalf("expected qwen2.5:7b prioritized first, got %v", models)
+	if !cfg.IsLocal() || !cfg.IsConfigured() {
+		t.Fatalf("expected local loopback Responses config to be IsLocal && IsConfigured without key: %+v", cfg)
+	}
+
+	final, err := TranslateBlocksStream(context.Background(), cfg, []string{"Hardware Acceleration", "Low-Latency Rendering"}, LangZHCN, nil)
+	if err != nil {
+		t.Fatalf("TranslateBlocksStream(responses) failed: %v", err)
+	}
+	if !final.MatchedMarkers || len(final.Blocks) != 2 || final.Blocks[0] != "硬件加速" || final.Blocks[1] != "低延迟渲染" {
+		t.Fatalf("unexpected Responses stream blocks: %+v", final)
+	}
+
+	// Verify TestConnection works on Responses endpoint as well.
+	if _, err := TestConnection(context.Background(), cfg); err != nil {
+		t.Fatalf("TestConnection(responses) failed: %v", err)
+	}
+
+	// Verify provider URL cross-normalization & legacy provider migration.
+	if got := responsesURL("http://127.0.0.1:3425/v1/chat/completions"); got != "http://127.0.0.1:3425/v1/responses" {
+		t.Errorf("responsesURL(chat url) = %q", got)
+	}
+	if got := chatCompletionsURL("http://127.0.0.1:3425/v1/responses"); got != "http://127.0.0.1:3425/v1/chat/completions" {
+		t.Errorf("chatCompletionsURL(responses url) = %q", got)
+	}
+	if len(ProviderOrder) != 3 {
+		t.Fatalf("expected exactly 3 providers in ProviderOrder, got %d", len(ProviderOrder))
+	}
+	for _, legacy := range []string{"openai", "deepseek", "gemini", "openrouter", "ollama", "custom"} {
+		if got := NormalizeProvider(legacy); got != ProviderOpenAIChat {
+			t.Errorf("NormalizeProvider(%q) = %q, want %q", legacy, got, ProviderOpenAIChat)
+		}
+	}
+	if got := NormalizeProvider("openai_responses"); got != ProviderOpenAIResponses {
+		t.Errorf("NormalizeProvider(openai_responses) = %q, want %q", got, ProviderOpenAIResponses)
+	}
+}
+
+func TestOpenAIResponsesNonStreamingAndErrorEvent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/json/responses":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"本地测试成功"}]}]}`)
+		case "/err/responses":
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"model overloaded\"}}}\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	got, err := TranslateTextStream(context.Background(), Config{
+		Provider: ProviderOpenAIResponses,
+		BaseURL:  srv.URL + "/json",
+		Model:    "auto/hy4.1-flash",
+	}, "local test ok", LangZHCN, nil)
+	if err != nil || got != "本地测试成功" {
+		t.Fatalf("non-streaming Responses fallback: got=%q err=%v", got, err)
+	}
+
+	_, err = TranslateTextStream(context.Background(), Config{
+		Provider: ProviderOpenAIResponses,
+		BaseURL:  srv.URL + "/err",
+		Model:    "auto/hy4.1-flash",
+	}, "trigger error", LangZHCN, nil)
+	if err == nil || !strings.Contains(err.Error(), "model overloaded") {
+		t.Fatalf("expected response.failed error, got %v", err)
+	}
+}
+
+func TestReasoningModelThinkingPhaseNotification(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking about translation...\"}}]}\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"[[1]]\\n测试一\\n[[2]]\\n测试二\"}}]}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		case "/v1/responses":
+			fmt.Fprint(w, "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"thinking...\"}\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"[[1]]\\n测试一\\n[[2]]\\n测试二\"}\n\n")
+			fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	for _, prov := range []Provider{ProviderOpenAIChat, ProviderOpenAIResponses} {
+		t.Run(string(prov), func(t *testing.T) {
+			var sawThinking, sawClearedAfterOutput bool
+			final, err := TranslateBlocksStream(context.Background(), Config{
+				Provider: prov,
+				BaseURL:  srv.URL + "/v1",
+				Model:    "auto/hy4.1-flash",
+			}, []string{"Test one", "Test two"}, LangZHCN, func(u StreamUpdate) {
+				if u.Thinking {
+					sawThinking = true
+				}
+				if u.MatchedMarkers && !u.Thinking {
+					sawClearedAfterOutput = true
+				}
+			})
+			if err != nil {
+				t.Fatalf("%s failed: %v", prov, err)
+			}
+			if !sawThinking || !sawClearedAfterOutput {
+				t.Fatalf("%s expected Thinking=true then cleared on output: sawThinking=%v sawCleared=%v", prov, sawThinking, sawClearedAfterOutput)
+			}
+			if len(final.Blocks) != 2 || final.Blocks[0] != "测试一" || final.Blocks[1] != "测试二" {
+				t.Fatalf("%s unexpected final blocks: %+v", prov, final.Blocks)
+			}
+		})
 	}
 }
 
@@ -307,4 +466,60 @@ func TestGoogleFreeLiveSmoke(t *testing.T) {
 		t.Fatalf("unexpected live blocks: %+v", upd.Blocks)
 	}
 	t.Logf("Google Free blocks: %q", upd.Blocks)
+}
+
+func TestOpenAICompatibleLiveSmoke(t *testing.T) {
+	baseURL := strings.TrimSpace(os.Getenv("KOMA_LIVE_LLM_BASE_URL"))
+	model := strings.TrimSpace(os.Getenv("KOMA_LIVE_LLM_MODEL"))
+	if baseURL == "" || model == "" {
+		t.Skip("set KOMA_LIVE_LLM_BASE_URL and KOMA_LIVE_LLM_MODEL to run live OpenAI Chat & Responses smoke checks")
+	}
+	apiKey := os.Getenv("KOMA_LIVE_LLM_API_KEY")
+
+	for _, prov := range []Provider{ProviderOpenAIChat, ProviderOpenAIResponses} {
+		t.Run(string(prov), func(t *testing.T) {
+			cfg := Config{
+				Provider:   prov,
+				BaseURL:    baseURL,
+				Model:      model,
+				APIKey:     apiKey,
+				TargetLang: LangZHCN,
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+
+			dur, err := TestConnection(ctx, cfg)
+			if err != nil {
+				t.Fatalf("%s TestConnection failed (%s): %v", prov, dur, err)
+			}
+			t.Logf("%s TestConnection OK in %s", prov, dur.Round(time.Millisecond))
+
+			t0 := time.Now()
+			var microUpdates int
+			micro, err := TranslateTextStream(ctx, cfg, "The Go programming language", LangZHCN, func(_ string) {
+				microUpdates++
+			})
+			if err != nil {
+				t.Fatalf("%s TranslateTextStream failed: %v", prov, err)
+			}
+			t.Logf("%s Micro (%s, %d updates): %q", prov, time.Since(t0).Round(time.Millisecond), microUpdates, micro)
+
+			t1 := time.Now()
+			var blkUpdates int
+			upd, err := TranslateBlocksStream(ctx, cfg, []string{
+				"Hardware Acceleration & Pipeline",
+				"Adaptive Optical Contrast",
+				"Frame Render Time (D3D11 Native GPU)",
+			}, LangZHCN, func(_ StreamUpdate) {
+				blkUpdates++
+			})
+			if err != nil {
+				t.Fatalf("%s TranslateBlocksStream failed: %v", prov, err)
+			}
+			t.Logf("%s Blocks (%s, %d updates, matched=%v): %q", prov, time.Since(t1).Round(time.Millisecond), blkUpdates, upd.MatchedMarkers, upd.Blocks)
+			if !upd.MatchedMarkers || len(upd.Blocks) != 3 || upd.Blocks[0] == "" || upd.Blocks[1] == "" || upd.Blocks[2] == "" {
+				t.Fatalf("%s unexpected block translation output: %+v", prov, upd)
+			}
+		})
+	}
 }

@@ -1094,8 +1094,9 @@ func (a *App) SetTranslateConfig(cfg translate.Config) {
 	_ = a.SaveSettings()
 }
 
-// SetTranslateProvider switches provider preset and updates BaseURL/Model to the
-// new preset's defaults (preserving API key only when staying on custom or non-empty).
+// SetTranslateProvider switches translation provider preset. Switching between
+// OpenAI Chat Completions and OpenAI Responses preserves the user's existing
+// custom BaseURL, Model, and APIKey; switching to/from Google Free resets BaseURL/Model.
 func (a *App) SetTranslateProvider(p translate.Provider) translate.Config {
 	if a == nil {
 		return translate.DefaultConfig()
@@ -1106,12 +1107,11 @@ func (a *App) SetTranslateProvider(p translate.Provider) translate.Config {
 	cur := a.translateCfg.Resolved()
 	next := cur
 	next.Provider = p
-	if p != translate.ProviderCustom {
+	curIsLLM := cur.Provider != translate.ProviderGoogleFree
+	nextIsLLM := p != translate.ProviderGoogleFree
+	if !(curIsLLM && nextIsLLM) {
 		next.BaseURL = meta.DefaultBaseURL
 		next.Model = meta.DefaultModel
-	}
-	if p == translate.ProviderOllama {
-		next.APIKey = ""
 	}
 	next = next.Resolved()
 	a.translateCfg = next
@@ -1183,6 +1183,18 @@ func (a *App) TranslateTextStream(
 	target translate.TargetLang,
 	onUpdate func(string),
 ) (string, error) {
+	return a.TranslateTextStreamWithStatus(ctx, text, target, nil, onUpdate)
+}
+
+// TranslateTextStreamWithStatus behaves like TranslateTextStream and reports when
+// a reasoning model enters or exits its thinking phase before emitting text.
+func (a *App) TranslateTextStreamWithStatus(
+	ctx context.Context,
+	text string,
+	target translate.TargetLang,
+	onThinking func(thinking bool),
+	onUpdate func(string),
+) (string, error) {
 	cfg := a.TranslateConfig()
 	a.mu.Lock()
 	hook := a.translateTextHook
@@ -1190,5 +1202,5 @@ func (a *App) TranslateTextStream(
 	if hook != nil {
 		return hook(ctx, cfg, text, target, onUpdate)
 	}
-	return translate.TranslateTextStream(ctx, cfg, text, target, onUpdate)
+	return translate.TranslateTextStreamWithStatus(ctx, cfg, text, target, onThinking, onUpdate)
 }

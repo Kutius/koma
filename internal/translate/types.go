@@ -6,18 +6,14 @@ import (
 	"koma/internal/ocr"
 )
 
-// Provider identifies a text translation backend preset (free web translator,
-// cloud OpenAI-compatible LLM, or local offline Ollama).
+// Provider identifies a text translation backend preset:
+// free Google Translate, OpenAI Chat Completions compatible, or OpenAI Responses compatible.
 type Provider string
 
 const (
-	ProviderGoogleFree Provider = "google_free"
-	ProviderDeepSeek   Provider = "deepseek"
-	ProviderOpenAI     Provider = "openai"
-	ProviderGemini     Provider = "gemini"
-	ProviderOpenRouter Provider = "openrouter"
-	ProviderOllama     Provider = "ollama"
-	ProviderCustom     Provider = "custom"
+	ProviderGoogleFree      Provider = "google_free"
+	ProviderOpenAIChat      Provider = "openai_chat"
+	ProviderOpenAIResponses Provider = "openai_responses"
 )
 
 // TargetLang identifies a supported target translation language.
@@ -39,11 +35,10 @@ type ProviderMeta struct {
 	DefaultModel   string
 	NeedsAPIKey    bool
 	FreeWeb        bool
-	LocalOnly      bool
 	KeyPlaceholder string
 }
 
-// ProviderOrder defines the canonical UI display order of provider presets.
+// ProviderOrder defines the canonical UI display order of translation providers.
 var ProviderOrder = []ProviderMeta{
 	{
 		ID:             ProviderGoogleFree,
@@ -55,53 +50,20 @@ var ProviderOrder = []ProviderMeta{
 		KeyPlaceholder: "免费免密钥",
 	},
 	{
-		ID:             ProviderDeepSeek,
-		Label:          "DeepSeek",
-		DefaultBaseURL: "https://api.deepseek.com/v1",
-		DefaultModel:   "deepseek-chat",
-		NeedsAPIKey:    true,
-		KeyPlaceholder: "sk-...",
-	},
-	{
-		ID:             ProviderOpenAI,
-		Label:          "OpenAI",
+		ID:             ProviderOpenAIChat,
+		Label:          "OpenAI 兼容 (Chat Completions)",
 		DefaultBaseURL: "https://api.openai.com/v1",
 		DefaultModel:   "gpt-4o-mini",
 		NeedsAPIKey:    true,
-		KeyPlaceholder: "sk-...",
+		KeyPlaceholder: "sk-...（本地服务可留空或任意填写）",
 	},
 	{
-		ID:             ProviderGemini,
-		Label:          "Google Gemini",
-		DefaultBaseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
-		DefaultModel:   "gemini-2.5-flash",
+		ID:             ProviderOpenAIResponses,
+		Label:          "OpenAI Responses 兼容",
+		DefaultBaseURL: "https://api.openai.com/v1",
+		DefaultModel:   "gpt-4o-mini",
 		NeedsAPIKey:    true,
-		KeyPlaceholder: "AIza...",
-	},
-	{
-		ID:             ProviderOpenRouter,
-		Label:          "OpenRouter",
-		DefaultBaseURL: "https://openrouter.ai/api/v1",
-		DefaultModel:   "google/gemini-2.5-flash",
-		NeedsAPIKey:    true,
-		KeyPlaceholder: "sk-or-...",
-	},
-	{
-		ID:             ProviderOllama,
-		Label:          "Ollama（本地离线）",
-		DefaultBaseURL: "http://localhost:11434/v1",
-		DefaultModel:   "qwen2.5:7b",
-		NeedsAPIKey:    false,
-		LocalOnly:      true,
-		KeyPlaceholder: "本地模型无需密钥",
-	},
-	{
-		ID:             ProviderCustom,
-		Label:          "自定义兼容接口",
-		DefaultBaseURL: "",
-		DefaultModel:   "",
-		NeedsAPIKey:    false,
-		KeyPlaceholder: "可选，按接口要求填写",
+		KeyPlaceholder: "sk-...（本地服务可留空或任意填写）",
 	},
 }
 
@@ -122,23 +84,17 @@ var TargetLangOrder = []TargetLangMeta{
 	{Code: LangZHTW, Label: "繁體中文", ShortLabel: "繁中", PromptName: "Traditional Chinese (繁體中文)"},
 }
 
-// NormalizeProvider maps persisted/raw provider strings to a known Provider value.
+// NormalizeProvider maps persisted/raw provider strings to a known Provider value,
+// smoothly migrating legacy OpenAI-compatible provider IDs to ProviderOpenAIChat.
 func NormalizeProvider(raw string) Provider {
-	switch Provider(strings.ToLower(strings.TrimSpace(raw))) {
-	case ProviderGoogleFree, "google":
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(ProviderGoogleFree), "google":
 		return ProviderGoogleFree
-	case ProviderDeepSeek:
-		return ProviderDeepSeek
-	case ProviderOpenAI:
-		return ProviderOpenAI
-	case ProviderGemini:
-		return ProviderGemini
-	case ProviderOpenRouter:
-		return ProviderOpenRouter
-	case ProviderOllama:
-		return ProviderOllama
-	case ProviderCustom:
-		return ProviderCustom
+	case string(ProviderOpenAIResponses), "responses", "openai-responses", "openai_response":
+		return ProviderOpenAIResponses
+	case string(ProviderOpenAIChat), "openai", "openai-chat", "chat", "chat_completions",
+		"deepseek", "gemini", "openrouter", "ollama", "custom":
+		return ProviderOpenAIChat
 	default:
 		return ProviderGoogleFree
 	}
@@ -256,6 +212,7 @@ func (c Config) Resolved() Config {
 }
 
 // IsConfigured reports whether c has the minimum fields required to send a translation request.
+// Local loopback endpoints (127.0.0.1 / localhost / ::1) do not require an API key.
 func (c Config) IsConfigured() bool {
 	r := c.Resolved()
 	if r.BaseURL == "" {
@@ -268,7 +225,7 @@ func (c Config) IsConfigured() bool {
 	if r.Model == "" {
 		return false
 	}
-	if meta.NeedsAPIKey && r.APIKey == "" {
+	if meta.NeedsAPIKey && !r.IsLocal() && r.APIKey == "" {
 		return false
 	}
 	return true
@@ -282,13 +239,13 @@ func (c Config) IsFreeWeb() bool {
 // IsLocal reports whether c points at a local loopback endpoint (zero cloud upload).
 func (c Config) IsLocal() bool {
 	r := c.Resolved()
-	if r.Provider == ProviderOllama {
-		return true
-	}
 	lower := strings.ToLower(r.BaseURL)
 	return strings.HasPrefix(lower, "http://localhost") ||
 		strings.HasPrefix(lower, "http://127.0.0.1") ||
-		strings.HasPrefix(lower, "http://[::1]")
+		strings.HasPrefix(lower, "http://[::1]") ||
+		strings.HasPrefix(lower, "https://localhost") ||
+		strings.HasPrefix(lower, "https://127.0.0.1") ||
+		strings.HasPrefix(lower, "https://[::1]")
 }
 
 // SmartResolveTarget determines the effective target language for sourceText.

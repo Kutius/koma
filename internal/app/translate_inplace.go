@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf16"
 
@@ -479,15 +480,68 @@ func computeInPlaceLayouts(
 }
 
 // drawInPlaceTranslations paints WeChat-style simple background-covered translated text
-// blocks directly in place over the screenshot region.
-func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rect, ox, oy, sx, sy float32) {
+// blocks directly in place over the screenshot region. While waiting for a slow/thinking
+// LLM's first token, it preserves full legibility of the original screenshot underneath
+// a calm optical shimmer aura and top progress hairline, then reveals each block smoothly
+// as streamed translations arrive.
+func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rect, ox, oy, sx, sy float32, reduceMotion bool) {
 	ts := &s.tx
 	if !ts.Active || ts.Peeking || len(ts.Blocks) == 0 {
 		return
 	}
 
-	// If translation hasn't started or failed with no text, show subtle block outlines only.
+	// If translation hasn't started or failed with no text, leave original image untouched.
 	if ts.NotConfigured || (ts.ErrMsg != "" && !ts.HasTranslatedText()) {
+		return
+	}
+
+	isBusy := ts.Loading || ts.Streaming
+
+	// Phase 1 (waiting / thinking before first token): keep the original screenshot 100%
+	// readable instead of covering the screen with opaque gray boxes for 5-15 seconds.
+	if isBusy && !ts.HasTranslatedText() {
+		drawTranslateWaitingAura(pt, regionDip, s.DarkBg, ts.Thinking, reduceMotion, ts.StartedAt)
+
+		// Soft translucent accent whisper over recognized text blocks so the user sees
+		// which regions are queued while still able to read the original page cleanly.
+		tint := ui.Hex("#2667F5")
+		if ts.Thinking {
+			tint = ui.Hex("#6366F1")
+		} else if s.DarkBg {
+			tint = ui.Hex("#93C5FD")
+		}
+		cycle := float64(0)
+		if !reduceMotion {
+			started := ts.StartedAt
+			if started.IsZero() {
+				started = time.Now()
+			}
+			cycle = math.Mod(float64(time.Since(started))/float64(translateShimmerPeriod), 1.0)
+		}
+		for _, blk := range ts.Blocks {
+			if shouldSkipInPlaceTranslation(blk.Text) {
+				continue
+			}
+			r := clampRectInside(ui.Rect{
+				X: ox + float32(blk.Rect.Min.X)*sx - 2,
+				Y: oy + float32(blk.Rect.Min.Y)*sy - 1,
+				W: float32(blk.Rect.Dx())*sx + 4,
+				H: float32(blk.Rect.Dy())*sy + 2,
+			}, regionDip)
+			if r.W < 6 || r.H < 6 {
+				continue
+			}
+			rad := clamp32(min(r.W, r.H)*0.20, 2.5, 5.5)
+			alpha := float32(0.09)
+			if !reduceMotion && regionDip.H > 1 {
+				relY := float64(clamp32((r.Y-regionDip.Y)/regionDip.H, 0, 1))
+				wave := float32(0.5 + 0.5*math.Sin((cycle-relY*0.65)*2.0*math.Pi))
+				alpha = 0.055 + 0.085*wave
+			}
+			pt.Fill(r, tint.Alpha(alpha), rad)
+		}
+
+		drawInPlaceProgressHairline(pt, regionDip, 0, s.DarkBg, ts.Thinking, reduceMotion, ts.StartedAt)
 		return
 	}
 
@@ -503,21 +557,26 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 
 	// Pass 1: Paint ALL background cover patches first so adjacent overlapping OCR
 	// boxes (common on dense lists like Hacker News) never erase each other's text.
+	// Unloaded trailing blocks during streaming stay softly translucent so original text
+	// remains faintly visible until each translated block lands.
 	for _, lay := range layouts {
 		r := lay.rect
 		rad := clamp32(min(r.W, r.H)*0.18, 2.0, 6.0)
-		patchCol := lay.style.Bg
-		if !lay.loaded {
-			patchCol = lay.style.Bg.Alpha(0.84)
-		}
-		pt.Fill(r, patchCol, rad)
-		if !lay.loaded {
+		if lay.loaded {
+			pt.Fill(r, lay.style.Bg, rad)
+		} else {
+			pt.Fill(r, lay.style.Bg.Alpha(0.52), rad)
 			pt.Stroke(r, lay.style.Border, rad, 1.0)
 		}
 	}
 
-	// Pass 2: Paint ALL translated text (and hover outline) cleanly on top.
-	for _, lay := range layouts {
+	// Pass 2: Paint ALL translated text (and live shimmer on remaining blocks) on top.
+	hasUnloaded := false
+	shimmerCycle := float64(0)
+	if !reduceMotion && isBusy {
+		shimmerCycle = math.Mod(float64(time.Now().UnixMilli())/float64(translateShimmerPeriod.Milliseconds()), 1.0)
+	}
+	for i, lay := range layouts {
 		r := lay.rect
 		rad := clamp32(min(r.W, r.H)*0.18, 2.0, 6.0)
 		if lay.loaded {
@@ -543,16 +602,38 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 			if lay.idx == hovIdx {
 				pt.Stroke(r, accentRim, rad, 1.5)
 			}
-		} else {
-			barH := clamp32(r.H*0.36, 6, 12)
-			barW := max(float32(18), (r.W-lay.padX*2)*0.72)
-			barCol := lay.style.Fg.Alpha(0.16)
-			pt.Fill(ui.Rect{
-				X: r.X + lay.padX,
-				Y: r.Y + (r.H-barH)*0.5,
-				W: barW,
-				H: barH,
-			}, barCol, barH*0.5)
+		} else if isBusy {
+			hasUnloaded = true
+			// Glide a gentle full-box diagonal shimmer across the translucent frost
+			// (avoiding a narrow mid-height bar that looks like a strikethrough over original text).
+			if !reduceMotion && r.W > 14 {
+				phase := math.Mod(shimmerCycle-float64(i%6)*0.12, 1.0)
+				if phase < 0 {
+					phase += 1.0
+				}
+				sw := float32(phase * phase * (3 - 2*phase))
+				center := -0.25 + sw*1.50
+				const hw float32 = 0.28
+				p0, p4 := clamp32(center-hw, 0, 1), clamp32(center+hw, 0, 1)
+				if p4 > p0+0.01 {
+					pt.FillGradient(r, ui.LinearGradient{
+						Angle: 105,
+						Oklab: true,
+						Stops: []ui.GradientStop{
+							{Color: ui.Transparent, At: p0},
+							{Color: accentRim.Alpha(0.18), At: clamp32(center, 0, 1)},
+							{Color: ui.Transparent, At: p4},
+						},
+					}, rad)
+				}
+			}
+		}
+	}
+
+	if isBusy {
+		drawInPlaceProgressHairline(pt, regionDip, ts.ProgressFraction(), s.DarkBg, ts.Thinking, reduceMotion, ts.StartedAt)
+		if hasUnloaded && !reduceMotion {
+			pt.After(33 * time.Millisecond)
 		}
 	}
 }

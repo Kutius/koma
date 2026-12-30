@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +25,8 @@ type translateState struct {
 	PendingAfterOCR bool
 	Loading         bool
 	Streaming       bool
+	Thinking        bool // True while a reasoning model is thinking prior to output tokens
+	StartedAt       time.Time
 	NotConfigured   bool
 	ErrMsg          string
 
@@ -59,41 +63,53 @@ type translateState struct {
 	LastLensRect     ui.Rect
 
 	// Inline micro-selection translation inside Live Text floating quick pill
-	MicroActive  bool
-	MicroLoading bool
-	MicroSource  string
-	MicroResult  string
-	MicroErr     string
-	MicroTarget  translate.TargetLang
-	MicroFlipped bool
+	MicroActive    bool
+	MicroLoading   bool
+	MicroThinking  bool
+	MicroStartedAt time.Time
+	MicroSource    string
+	MicroResult    string
+	MicroErr       string
+	MicroTarget    translate.TargetLang
+	MicroFlipped   bool
 
 	// Async SSE worker coordination
-	mu             sync.Mutex
-	gen            int
-	cancel         context.CancelFunc
-	pendingUpdate  *translate.StreamUpdate
-	pendingErr     string
-	pendingDone    bool
-	probingOllama  bool
-	ollamaProbeErr string
-	ollamaReady    bool
+	mu            sync.Mutex
+	gen           int
+	cancel        context.CancelFunc
+	pendingUpdate *translate.StreamUpdate
+	pendingErr    string
+	pendingDone   bool
 
-	microMu     sync.Mutex
-	microGen    int
-	microCancel context.CancelFunc
-	microPend   *string
-	microErrP   string
-	microDoneP  bool
+	microMu       sync.Mutex
+	microGen      int
+	microCancel   context.CancelFunc
+	microPend     *string
+	microThinking *bool
+	microErrP     string
+	microDoneP    bool
 
-	// Per-selection/language translation cache so toggling [原文 | 译文] is instant (0ms)
-	cacheRegion     image.Rectangle
-	cacheTarget     translate.TargetLang
-	cacheFlipped    bool
-	cacheBlocks     []ocr.TextBlock
-	cacheTranslated []string
-	cacheRaw        string
-	cacheMatched    bool
-	cacheSource     string
+	// Per-(region, source, target, mode, endpoint) translation cache so toggling
+	// [原文 | 译文], [原位 | 译镜], or cycling languages back is instant (0ms).
+	caches map[translateCacheKey]translateCacheEntry
+}
+
+type translateCacheKey struct {
+	region   image.Rectangle
+	source   string
+	target   translate.TargetLang
+	inPlace  bool
+	provider translate.Provider
+	baseURL  string
+	model    string
+}
+
+type translateCacheEntry struct {
+	blocks     []ocr.TextBlock
+	translated []string
+	raw        string
+	matched    bool
+	flipped    bool
 }
 
 func (ts *translateState) initDefaults() {
@@ -157,6 +173,7 @@ func (ts *translateState) cancelMicroStream() {
 	cancel := ts.microCancel
 	ts.microCancel = nil
 	ts.microPend = nil
+	ts.microThinking = nil
 	ts.microErrP = ""
 	ts.microDoneP = false
 	ts.microMu.Unlock()
@@ -172,6 +189,8 @@ func (ts *translateState) Reset() {
 	ts.PendingAfterOCR = false
 	ts.Loading = false
 	ts.Streaming = false
+	ts.Thinking = false
+	ts.StartedAt = time.Time{}
 	ts.NotConfigured = false
 	ts.ErrMsg = ""
 	ts.TargetLang = ""
@@ -194,14 +213,9 @@ func (ts *translateState) Reset() {
 	ts.LastLensRect = ui.Rect{}
 	ts.ResetMicro()
 
-	ts.cacheRegion = image.Rectangle{}
-	ts.cacheTarget = ""
-	ts.cacheFlipped = false
-	ts.cacheBlocks = nil
-	ts.cacheTranslated = nil
-	ts.cacheRaw = ""
-	ts.cacheMatched = false
-	ts.cacheSource = ""
+	ts.mu.Lock()
+	ts.caches = nil
+	ts.mu.Unlock()
 }
 
 // Exit leaves translation mode while retaining cached translations for instant re-entry.
@@ -211,6 +225,8 @@ func (ts *translateState) Exit() {
 	ts.PendingAfterOCR = false
 	ts.Loading = false
 	ts.Streaming = false
+	ts.Thinking = false
+	ts.StartedAt = time.Time{}
 	ts.Peeking = false
 	ts.dragging = false
 	ts.HoveredBlock = -1
@@ -224,11 +240,130 @@ func (ts *translateState) ResetMicro() {
 	ts.cancelMicroStream()
 	ts.MicroActive = false
 	ts.MicroLoading = false
+	ts.MicroThinking = false
+	ts.MicroStartedAt = time.Time{}
 	ts.MicroSource = ""
 	ts.MicroResult = ""
 	ts.MicroErr = ""
 	ts.MicroTarget = ""
 	ts.MicroFlipped = false
+}
+
+// CompletedBlockCount returns how many clustered blocks have received non-empty translations.
+func (ts *translateState) CompletedBlockCount() int {
+	if !ts.MatchedMarkers || len(ts.Translated) == 0 {
+		return 0
+	}
+	n := 0
+	limit := min(len(ts.Translated), len(ts.Blocks))
+	for i := range limit {
+		if strings.TrimSpace(ts.Translated[i]) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// ProgressFraction returns a determinate [0, 1] streaming progress fraction once
+// multi-block markers start arriving, or 0 when in the indeterminate waiting/thinking phase.
+func (ts *translateState) ProgressFraction() float32 {
+	if len(ts.Blocks) <= 1 || !ts.MatchedMarkers {
+		return 0
+	}
+	done := ts.CompletedBlockCount()
+	if done <= 0 {
+		return 0
+	}
+	return clamp32(float32(done)/float32(len(ts.Blocks)), 0, 1)
+}
+
+// LoadingStatusLabel formats a calm, phase-aware status string with elapsed seconds
+// (hidden below 2s to avoid jitter on fast Google Translate, reassuring on slow LLMs).
+func (ts *translateState) LoadingStatusLabel(now time.Time, compact bool) string {
+	secs := 0
+	if !ts.StartedAt.IsZero() && now.After(ts.StartedAt) {
+		secs = int(now.Sub(ts.StartedAt).Seconds())
+	}
+	secSuffix := ""
+	if secs >= 2 {
+		secSuffix = fmt.Sprintf(" · %ds", secs)
+	}
+
+	if ts.HasTranslatedText() {
+		if len(ts.Blocks) > 1 && ts.MatchedMarkers {
+			done := ts.CompletedBlockCount()
+			if compact {
+				return fmt.Sprintf("译出 %d/%d%s", done, len(ts.Blocks), secSuffix)
+			}
+			return fmt.Sprintf("流式译出 %d / %d 段%s", done, len(ts.Blocks), secSuffix)
+		}
+		runes := len([]rune(ts.FullTranslatedText()))
+		if compact {
+			return fmt.Sprintf("译出 %d 字%s", runes, secSuffix)
+		}
+		return fmt.Sprintf("流式译出 %d 字%s", runes, secSuffix)
+	}
+
+	if ts.Thinking {
+		if secSuffix == "" {
+			if compact {
+				return "思考中…"
+			}
+			return "模型思考中…"
+		}
+		if compact {
+			return "思考中" + secSuffix
+		}
+		return "模型思考中" + secSuffix
+	}
+
+	if secs >= 3 {
+		if compact {
+			return "等待响应" + secSuffix
+		}
+		return "等待模型响应" + secSuffix
+	}
+	if compact {
+		return "翻译中…"
+	}
+	return "正在连接模型…"
+}
+
+// MicroStatusLabel formats a compact waiting/thinking label for inline micro-translation.
+func (ts *translateState) MicroStatusLabel(now time.Time) string {
+	secs := 0
+	if !ts.MicroStartedAt.IsZero() && now.After(ts.MicroStartedAt) {
+		secs = int(now.Sub(ts.MicroStartedAt).Seconds())
+	}
+	secSuffix := ""
+	if secs >= 2 {
+		secSuffix = fmt.Sprintf(" · %ds", secs)
+	}
+	if ts.MicroThinking {
+		if secSuffix == "" {
+			return "思考中…"
+		}
+		return "思考中" + secSuffix
+	}
+	if secs >= 3 {
+		return "等待响应" + secSuffix
+	}
+	return "翻译中…"
+}
+
+// StopStreaming cancels the active network request while preserving any partial
+// translated blocks that have already arrived so the user can still read or copy them.
+func (ts *translateState) StopStreaming() {
+	if !ts.Loading && !ts.Streaming {
+		return
+	}
+	ts.CancelStreams()
+	ts.Loading = false
+	ts.Streaming = false
+	ts.Thinking = false
+	if !ts.HasTranslatedText() {
+		ts.ErrMsg = "已停止翻译"
+	}
 }
 
 // FullTranslatedText returns the complete translated copy ready for clipboard or Pin.
@@ -250,6 +385,192 @@ func (ts *translateState) FullTranslatedText() string {
 // HasTranslatedText reports whether any translated text has arrived.
 func (ts *translateState) HasTranslatedText() bool {
 	return ts.FullTranslatedText() != ""
+}
+
+// buildTranslateBlocks clusters OCR lines for the requested display mode and strips
+// residual UI-icon artifacts so StartBlocks and SetTranslateDisplayMode share identical blocks.
+func buildTranslateBlocks(lines []liveTextLine, fallbackText string, region image.Rectangle, inPlace, freeWeb bool) []ocr.TextBlock {
+	ocrLines := make([]ocr.TextLine, 0, len(lines))
+	for _, ln := range lines {
+		if len(ln.Runes) == 0 || len(ln.RuneBoxes) == 0 {
+			continue
+		}
+		ocrLines = append(ocrLines, ocr.TextLine{
+			Text:  ln.Text,
+			Runes: ln.Runes,
+			Boxes: ln.RuneBoxes,
+			Y0:    ln.Bounds.Min.Y,
+			Y1:    ln.Bounds.Max.Y,
+		})
+	}
+	var blocks []ocr.TextBlock
+	if inPlace {
+		blocks = ocr.GroupLinesForInPlace(ocrLines)
+	} else {
+		maxBlocks := ocr.MaxTranslateBlocks
+		if freeWeb {
+			maxBlocks = 40
+		}
+		blocks = ocr.GroupLinesIntoBlocksLimit(ocrLines, maxBlocks)
+	}
+	if len(blocks) == 0 && strings.TrimSpace(fallbackText) != "" {
+		blocks = []ocr.TextBlock{{ID: 1, Text: strings.TrimSpace(fallbackText), Rect: region}}
+	}
+
+	cleanedBlocks := make([]ocr.TextBlock, 0, len(blocks))
+	for _, b := range blocks {
+		cleanTxt := ocr.CleanTranslateBlockText(b.Text)
+		if cleanTxt == "" {
+			continue
+		}
+		b.Text = cleanTxt
+		b.ID = len(cleanedBlocks) + 1
+		cleanedBlocks = append(cleanedBlocks, b)
+	}
+	return cleanedBlocks
+}
+
+func joinTranslateSources(blocks []ocr.TextBlock) ([]string, string) {
+	sources := make([]string, len(blocks))
+	var allSrc strings.Builder
+	for i, b := range blocks {
+		sources[i] = b.Text
+		if i > 0 {
+			allSrc.WriteString("\n\n")
+		}
+		allSrc.WriteString(b.Text)
+	}
+	return sources, allSrc.String()
+}
+
+func makeTranslateCacheKey(region image.Rectangle, source string, target translate.TargetLang, inPlace bool, cfg translate.Config) translateCacheKey {
+	r := cfg.Resolved()
+	return translateCacheKey{
+		region:   region,
+		source:   source,
+		target:   target,
+		inPlace:  inPlace,
+		provider: r.Provider,
+		baseURL:  r.BaseURL,
+		model:    r.Model,
+	}
+}
+
+func (ts *translateState) lookupCache(key translateCacheKey) (translateCacheEntry, bool) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if len(ts.caches) == 0 {
+		return translateCacheEntry{}, false
+	}
+	ent, ok := ts.caches[key]
+	if !ok || (len(ent.translated) == 0 && ent.raw == "") {
+		return translateCacheEntry{}, false
+	}
+	return ent, true
+}
+
+// consolidateTranslatedBlocksForLens locally merges dense fine-grained InPlace blocks
+// (e.g. 50-100 webpage rows/nav items) down to maxCards scannable Lens cards in 0ms
+// without re-calling the translator, preserving all constituent SegRects for hover spotlighting.
+func consolidateTranslatedBlocksForLens(blocks []ocr.TextBlock, translated []string, maxCards int) ([]ocr.TextBlock, []string) {
+	if len(blocks) <= maxCards || maxCards < 1 || len(translated) < len(blocks) {
+		return append([]ocr.TextBlock(nil), blocks...), append([]string(nil), translated...)
+	}
+	bOut := make([]ocr.TextBlock, len(blocks))
+	copy(bOut, blocks)
+	tOut := make([]string, len(blocks))
+	copy(tOut, translated[:len(blocks)])
+
+	for len(bOut) > maxCards {
+		bestIdx := -1
+		bestCost := math.MaxFloat64
+		for i := 0; i < len(bOut)-1; i++ {
+			a, b := bOut[i], bOut[i+1]
+			ovX := min(a.Rect.Max.X, b.Rect.Max.X) - max(a.Rect.Min.X, b.Rect.Min.X)
+			ovY := min(a.Rect.Max.Y, b.Rect.Max.Y) - max(a.Rect.Min.Y, b.Rect.Min.Y)
+			minW := max(1, min(a.Rect.Dx(), b.Rect.Dx()))
+			minH := max(1, min(a.Rect.Dy(), b.Rect.Dy()))
+
+			sameRow := float64(ovY)/float64(minH) >= 0.45 && b.Rect.Min.X >= a.Rect.Max.X-8
+			gapY := float64(b.Rect.Min.Y - a.Rect.Max.Y)
+			var cost float64
+			if sameRow {
+				// Prefer grouping tiny horizontal nav tabs/badges ("HTML", "CSS", "JS") cleanly on one card.
+				gapX := float64(max(0, b.Rect.Min.X-a.Rect.Max.X))
+				cost = gapX*0.8 + float64(len(a.Text)+len(b.Text))*0.25
+			} else {
+				if gapY < 0 {
+					gapY = math.Abs(gapY) + 120
+				}
+				colPenalty := 0.0
+				if float64(ovX)/float64(minW) < 0.2 {
+					colPenalty = 500.0
+				}
+				cost = gapY + colPenalty + float64(len(a.Text)+len(b.Text))*0.15
+			}
+			if cost < bestCost {
+				bestCost = cost
+				bestIdx = i
+			}
+		}
+		if bestIdx < 0 {
+			break
+		}
+		a, b := bOut[bestIdx], bOut[bestIdx+1]
+		ovY := min(a.Rect.Max.Y, b.Rect.Max.Y) - max(a.Rect.Min.Y, b.Rect.Min.Y)
+		minH := max(1, min(a.Rect.Dy(), b.Rect.Dy()))
+		sep := "\n"
+		if float64(ovY)/float64(minH) >= 0.45 && b.Rect.Min.X >= a.Rect.Max.X-8 {
+			sep = " · "
+		}
+
+		mergedLines := append(slices.Clone(a.LineIndices), b.LineIndices...)
+		slices.Sort(mergedLines)
+		mergedLines = slices.Compact(mergedLines)
+		segsA := a.SegRects
+		if len(segsA) == 0 {
+			segsA = []image.Rectangle{a.Rect}
+		}
+		segsB := b.SegRects
+		if len(segsB) == 0 {
+			segsB = []image.Rectangle{b.Rect}
+		}
+		bOut[bestIdx] = ocr.TextBlock{
+			Text:        a.Text + sep + b.Text,
+			Rect:        a.Rect.Union(b.Rect),
+			SegRects:    append(slices.Clone(segsA), segsB...),
+			LineIndices: mergedLines,
+			MedianLineH: min(max(1, a.MedianLineH), max(1, b.MedianLineH)),
+		}
+		ta, tb := strings.TrimSpace(tOut[bestIdx]), strings.TrimSpace(tOut[bestIdx+1])
+		switch {
+		case ta == "":
+			tOut[bestIdx] = tb
+		case tb == "":
+			tOut[bestIdx] = ta
+		default:
+			tOut[bestIdx] = ta + sep + tb
+		}
+		bOut = append(bOut[:bestIdx+1], bOut[bestIdx+2:]...)
+		tOut = append(tOut[:bestIdx+1], tOut[bestIdx+2:]...)
+	}
+	for i := range bOut {
+		bOut[i].ID = i + 1
+	}
+	return bOut, tOut
+}
+
+func (ts *translateState) applyCacheEntry(ent translateCacheEntry, srcImg *image.RGBA, coordOffset image.Point, fallbackDark bool) {
+	ts.Blocks = append([]ocr.TextBlock(nil), ent.blocks...)
+	ts.InPlaceStyles = sampleInPlaceBlockStyles(srcImg, coordOffset, ts.Blocks, fallbackDark)
+	ts.Translated = append([]string(nil), ent.translated...)
+	ts.RawFallback = ent.raw
+	ts.MatchedMarkers = ent.matched
+	ts.Flipped = ent.flipped
+	ts.Loading = false
+	ts.Streaming = false
+	ts.Thinking = false
+	ts.StartedAt = time.Time{}
 }
 
 // StartBlocks launches (or serves from cache) per-block streaming translation
@@ -284,50 +605,7 @@ func (ts *translateState) StartBlocks(
 	}
 	ts.InPlace = cfg.DisplayMode == translate.DisplayModeInPlace
 
-	// Cluster Live Text lines into column-aware Gestalt reading blocks.
-	// Free web batch translation & InPlace cover allow finer per-row granularity
-	// (up to MaxInPlaceBlocks) so dense lists/tables never collapse into giant blobs.
-	ocrLines := make([]ocr.TextLine, 0, len(lines))
-	for _, ln := range lines {
-		if len(ln.Runes) == 0 || len(ln.RuneBoxes) == 0 {
-			continue
-		}
-		ocrLines = append(ocrLines, ocr.TextLine{
-			Text:  ln.Text,
-			Runes: ln.Runes,
-			Boxes: ln.RuneBoxes,
-			Y0:    ln.Bounds.Min.Y,
-			Y1:    ln.Bounds.Max.Y,
-		})
-	}
-	var blocks []ocr.TextBlock
-	if ts.InPlace {
-		blocks = ocr.GroupLinesForInPlace(ocrLines)
-	} else {
-		maxBlocks := ocr.MaxTranslateBlocks
-		if cfg.IsFreeWeb() {
-			maxBlocks = 40
-		}
-		blocks = ocr.GroupLinesIntoBlocksLimit(ocrLines, maxBlocks)
-	}
-	if len(blocks) == 0 && strings.TrimSpace(fallbackText) != "" {
-		blocks = []ocr.TextBlock{{ID: 1, Text: strings.TrimSpace(fallbackText), Rect: region}}
-	}
-
-	// Clean residual UI-icon OCR noise (for both PP-OCRv6 & native OCR) and drop
-	// blocks that reduce to empty pure-icon artifacts so we never cover standalone icons.
-	cleanedBlocks := make([]ocr.TextBlock, 0, len(blocks))
-	for _, b := range blocks {
-		cleanTxt := ocr.CleanTranslateBlockText(b.Text)
-		if cleanTxt == "" {
-			continue
-		}
-		b.Text = cleanTxt
-		b.ID = len(cleanedBlocks) + 1
-		cleanedBlocks = append(cleanedBlocks, b)
-	}
-	blocks = cleanedBlocks
-
+	blocks := buildTranslateBlocks(lines, fallbackText, region, ts.InPlace, cfg.IsFreeWeb())
 	ts.Blocks = blocks
 	ts.InPlaceStyles = sampleInPlaceBlockStyles(srcImg, coordOffset, blocks, fallbackDark)
 
@@ -338,16 +616,8 @@ func (ts *translateState) StartBlocks(
 		return
 	}
 
-	sources := make([]string, len(blocks))
-	var allSrc strings.Builder
-	for i, b := range blocks {
-		sources[i] = b.Text
-		if i > 0 {
-			allSrc.WriteString("\n\n")
-		}
-		allSrc.WriteString(b.Text)
-	}
-	ts.SourceAllText = allSrc.String()
+	sources, allSourceText := joinTranslateSources(blocks)
+	ts.SourceAllText = allSourceText
 
 	target, flipped := cfg.SmartResolveTarget(ts.SourceAllText)
 	if ts.OverrideLang != "" {
@@ -357,18 +627,31 @@ func (ts *translateState) StartBlocks(
 	ts.TargetLang = target
 	ts.Flipped = flipped
 
-	// Serve instantaneously from cache if selection, display grouping, & target language match.
-	if !force && region != (image.Rectangle{}) && ts.cacheRegion == region && ts.cacheTarget == target &&
-		len(ts.cacheBlocks) == len(blocks) && (len(ts.cacheTranslated) > 0 || ts.cacheRaw != "") {
-		ts.Blocks = append([]ocr.TextBlock(nil), ts.cacheBlocks...)
-		ts.InPlaceStyles = sampleInPlaceBlockStyles(srcImg, coordOffset, ts.Blocks, fallbackDark)
-		ts.Translated = append([]string(nil), ts.cacheTranslated...)
-		ts.RawFallback = ts.cacheRaw
-		ts.MatchedMarkers = ts.cacheMatched
-		ts.Flipped = ts.cacheFlipped
-		ts.Loading = false
-		ts.Streaming = false
-		return
+	cacheKey := makeTranslateCacheKey(region, ts.SourceAllText, target, ts.InPlace, cfg)
+
+	// Serve instantaneously from cache if selection, source text, mode, target, and model match.
+	// When entering Lens mode (!ts.InPlace), also reuse an existing InPlace cache for the same
+	// region/target so switching 原位 -> 原文 -> 译文(译镜) never triggers a redundant LLM call.
+	if !force {
+		if ent, ok := ts.lookupCache(cacheKey); ok && len(ent.blocks) == len(blocks) {
+			ts.applyCacheEntry(ent, srcImg, coordOffset, fallbackDark)
+			return
+		}
+		if !ts.InPlace {
+			inPlaceBlocks := buildTranslateBlocks(lines, fallbackText, region, true, cfg.IsFreeWeb())
+			_, inPlaceSrc := joinTranslateSources(inPlaceBlocks)
+			altKey := makeTranslateCacheKey(region, inPlaceSrc, target, true, cfg)
+			if ent, ok := ts.lookupCache(altKey); ok && len(ent.blocks) == len(inPlaceBlocks) {
+				if ent.matched && len(ent.blocks) > ocr.MaxTranslateBlocks {
+					cBlocks, cTx := consolidateTranslatedBlocksForLens(ent.blocks, ent.translated, ocr.MaxTranslateBlocks)
+					ent.blocks = cBlocks
+					ent.translated = cTx
+				}
+				_, ts.SourceAllText = joinTranslateSources(ent.blocks)
+				ts.applyCacheEntry(ent, srcImg, coordOffset, fallbackDark)
+				return
+			}
+		}
 	}
 
 	// Check configuration before firing network request (test hooks bypass config check).
@@ -387,6 +670,8 @@ func (ts *translateState) StartBlocks(
 
 	ts.Loading = true
 	ts.Streaming = true
+	ts.Thinking = false
+	ts.StartedAt = time.Now()
 	ts.Translated = make([]string, len(blocks))
 	ts.RawFallback = ""
 	ts.MatchedMarkers = false
@@ -427,14 +712,16 @@ func (ts *translateState) StartBlocks(
 				cp.Blocks = append([]string(nil), final.Blocks...)
 				cp.Done = true
 				ts.pendingUpdate = &cp
-				ts.cacheRegion = region
-				ts.cacheTarget = target
-				ts.cacheFlipped = flipped
-				ts.cacheBlocks = blocksCopy
-				ts.cacheTranslated = append([]string(nil), cp.Blocks...)
-				ts.cacheRaw = cp.RawText
-				ts.cacheMatched = cp.MatchedMarkers
-				ts.cacheSource = ts.SourceAllText
+				if ts.caches == nil {
+					ts.caches = make(map[translateCacheKey]translateCacheEntry, 4)
+				}
+				ts.caches[cacheKey] = translateCacheEntry{
+					blocks:     blocksCopy,
+					translated: append([]string(nil), cp.Blocks...),
+					raw:        cp.RawText,
+					matched:    cp.MatchedMarkers,
+					flipped:    flipped,
+				}
 			}
 			ts.pendingDone = true
 			ts.cancel = nil
@@ -480,18 +767,32 @@ func (ts *translateState) StartMicro(appRef *App, selectedText string, notify fu
 	}
 
 	ts.MicroLoading = true
+	ts.MicroThinking = false
+	ts.MicroStartedAt = time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	ts.microMu.Lock()
 	ts.microGen++
 	gen := ts.microGen
 	ts.microCancel = cancel
 	ts.microPend = nil
+	ts.microThinking = nil
 	ts.microErrP = ""
 	ts.microDoneP = false
 	ts.microMu.Unlock()
 
 	go func() {
 		defer cancel()
+		onThinking := func(thinking bool) {
+			th := thinking
+			ts.microMu.Lock()
+			if ts.microGen == gen {
+				ts.microThinking = &th
+			}
+			ts.microMu.Unlock()
+			if notify != nil {
+				notify()
+			}
+		}
 		onUpd := func(partial string) {
 			p := partial
 			ts.microMu.Lock()
@@ -503,7 +804,7 @@ func (ts *translateState) StartMicro(appRef *App, selectedText string, notify fu
 				notify()
 			}
 		}
-		final, err := appRef.TranslateTextStream(ctx, src, target, onUpd)
+		final, err := appRef.TranslateTextStreamWithStatus(ctx, src, target, onThinking, onUpd)
 		ts.microMu.Lock()
 		if ts.microGen == gen {
 			if err != nil && ctx.Err() == nil {
@@ -522,68 +823,16 @@ func (ts *translateState) StartMicro(appRef *App, selectedText string, notify fu
 	}()
 }
 
-// StartInlineOllamaProbe tries detecting a running local Ollama daemon directly
-// from the unconfigured Lens setup card and immediately runs translation on success.
-func (ts *translateState) StartInlineOllamaProbe(appRef *App, notify func()) {
-	ts.mu.Lock()
-	if ts.probingOllama {
-		ts.mu.Unlock()
-		return
-	}
-	ts.probingOllama = true
-	ts.ollamaProbeErr = ""
-	ts.ollamaReady = false
-	ts.mu.Unlock()
-	if notify != nil {
-		notify()
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 1800*time.Millisecond)
-		defer cancel()
-		models, err := translate.DetectLocalOllama(ctx, "")
-		if err == nil && len(models) > 0 && appRef != nil {
-			cfg := appRef.TranslateConfig()
-			cfg.Provider = translate.ProviderOllama
-			cfg.BaseURL = translate.MetaForProvider(translate.ProviderOllama).DefaultBaseURL
-			cfg.Model = models[0]
-			cfg.APIKey = ""
-			appRef.SetTranslateConfig(cfg)
-		}
-		ts.mu.Lock()
-		ts.probingOllama = false
-		if err != nil {
-			ts.ollamaProbeErr = err.Error()
-		} else {
-			ts.ollamaReady = true
-		}
-		ts.mu.Unlock()
-		if notify != nil {
-			notify()
-		}
-	}()
-}
-
 // Drain applies pending SSE chunks and micro-translation updates on the UI thread.
-// Reports autoStartNeeded=true when inline Ollama detection succeeded and the caller
-// should immediately launch StartBlocks.
 func (ts *translateState) Drain() (changed bool, autoStartNeeded bool) {
 	ts.mu.Lock()
 	upd := ts.pendingUpdate
 	errMsg := ts.pendingErr
 	done := ts.pendingDone
-	ready := ts.ollamaReady
 	ts.pendingUpdate = nil
 	ts.pendingErr = ""
 	ts.pendingDone = false
-	ts.ollamaReady = false
 	ts.mu.Unlock()
-
-	if ready {
-		ts.NotConfigured = false
-		autoStartNeeded = true
-		changed = true
-	}
 
 	if upd != nil {
 		if len(upd.Blocks) > 0 {
@@ -594,42 +843,56 @@ func (ts *translateState) Drain() (changed bool, autoStartNeeded bool) {
 		}
 		ts.RawFallback = upd.RawText
 		ts.MatchedMarkers = upd.MatchedMarkers
-		ts.Loading = false
+		ts.Thinking = upd.Thinking && !ts.HasTranslatedText()
+		if upd.Done || ts.HasTranslatedText() {
+			ts.Loading = false
+		}
 		changed = true
 	}
 	if errMsg != "" {
 		ts.ErrMsg = errMsg
 		ts.Loading = false
 		ts.Streaming = false
+		ts.Thinking = false
 		changed = true
 	}
 	if done {
 		ts.Loading = false
 		ts.Streaming = false
+		ts.Thinking = false
 		changed = true
 	}
 
 	ts.microMu.Lock()
 	mUpd := ts.microPend
+	mThink := ts.microThinking
 	mErr := ts.microErrP
 	mDone := ts.microDoneP
 	ts.microPend = nil
+	ts.microThinking = nil
 	ts.microErrP = ""
 	ts.microDoneP = false
 	ts.microMu.Unlock()
 
+	if mThink != nil {
+		ts.MicroThinking = *mThink
+		changed = true
+	}
 	if mUpd != nil {
 		ts.MicroResult = *mUpd
 		ts.MicroLoading = false
+		ts.MicroThinking = false
 		changed = true
 	}
 	if mErr != "" {
 		ts.MicroErr = mErr
 		ts.MicroLoading = false
+		ts.MicroThinking = false
 		changed = true
 	}
 	if mDone {
 		ts.MicroLoading = false
+		ts.MicroThinking = false
 		changed = true
 	}
 	return changed, autoStartNeeded
@@ -861,12 +1124,20 @@ func renderTranslateLens(
 		pill.Clicked()
 		pill.RightClicked()
 		glasswork.WithTooltipGroup(c, pill, cb.KeyPrefix+"-lens-collapsed", func() {
-			ui.Icon(c, icons.Translate.Active).Size(15, 15).TextColor(inks.Accent).Shrink(0)
+			if ts.Loading || ts.Streaming {
+				renderTranslateBreathingDot(c, cb.KeyPrefix+"-lens-collapsed-dot", inks, ts.Thinking)
+				if !c.Preferences().ReduceMotion {
+					c.After(500 * time.Millisecond)
+				}
+			} else {
+				ui.Icon(c, icons.Translate.Active).Size(15, 15).TextColor(inks.Accent).Shrink(0)
+			}
 			title := translate.DirectionBadge(ts.TargetLang, ts.Flipped)
 			if ts.Loading || ts.Streaming {
-				title = "正在翻译…"
+				title = ts.LoadingStatusLabel(c.Now(), true)
 			}
-			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(inks.Primary).Grow(1).SingleLine()
+			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(inks.Primary).Grow(1).SingleLine().
+				ContentTransition(glasswork.ContentNumeric)
 			if glassMiniBtn(c, inks, icons.ChevronDown, "展开译镜", false, false) {
 				ts.Collapsed = false
 			}
@@ -964,10 +1235,22 @@ func renderTranslateLens(
 			}
 		})
 
-		ui.Box(c).Height(1).Background(inks.Hairline).Shrink(0)
+		isBusy := ts.Loading || ts.Streaming
+		if isBusy {
+			renderTranslateProgressBar(c, cb.KeyPrefix+"-lens-prog", inks, ts.ProgressFraction(), ts.Thinking)
+			if !c.Preferences().ReduceMotion {
+				c.After(500 * time.Millisecond)
+			}
+		} else {
+			ui.Box(c).Height(1).Background(inks.Hairline).Shrink(0)
+		}
 
 		// 2. Scrollable Body (Not Configured / Loading / Error / Streaming Per-Block Cards)
-		bodyH := max(float32(90), rect.H-42-1-1-42)
+		topSepH := float32(1)
+		if isBusy {
+			topSepH = 2.5
+		}
+		bodyH := max(float32(90), rect.H-42-topSepH-1-42)
 		ui.Scroll(c.Key(cb.KeyPrefix+"-lens-scroll")).Height(bodyH).Padding(10, 10, 10, 10).Gap(7).Children(func() {
 			switch {
 			case ts.NotConfigured:
@@ -996,7 +1279,7 @@ func renderTranslateLens(
 				}
 
 			case ts.Loading && !ts.HasTranslatedText():
-				// Calm skeleton blocks matching the exact clustered OCR count (zero layout jump!)
+				// Staggered optical shimmer skeletons matching clustered OCR count (zero layout jump!)
 				skelCount := min(max(1, len(ts.Blocks)), 6)
 				for i := range skelCount {
 					w1 := float32(0.86)
@@ -1004,11 +1287,12 @@ func renderTranslateLens(
 					if i%2 == 1 {
 						w1, w2 = 0.74, 0.46
 					}
+					phase := float64(i) * 0.14
 					ui.Column(c.Key(fmt.Sprintf("%s-skel-%d", cb.KeyPrefix, i))).
 						Padding(10, 12, 10, 12).Gap(7).Radius(12).
 						Background(cardBg).Border(1, inks.Hairline).Children(func() {
-						ui.Box(c).Height(11).Width(max(80, (rect.W-52)*w1)).Radius(5.5).Background(inks.Active)
-						ui.Box(c).Height(10).Width(max(60, (rect.W-52)*w2)).Radius(5).Background(inks.Hover)
+						renderTranslateShimmerBar(c, fmt.Sprintf("%s-skel-%d-a", cb.KeyPrefix, i), max(80, (rect.W-52)*w1), 11, inks, phase)
+						renderTranslateShimmerBar(c, fmt.Sprintf("%s-skel-%d-b", cb.KeyPrefix, i), max(60, (rect.W-52)*w2), 10, inks, phase+0.06)
 					})
 				}
 
@@ -1074,7 +1358,7 @@ func renderTranslateLens(
 						if txText != "" {
 							ui.Text(c, txText).FontSize(13).FontWeight(500).TextColor(inks.Primary).Wrap()
 						} else if ts.Streaming {
-							ui.Box(c).Height(11).Width(max(72, (rect.W-60)*0.72)).Radius(5.5).Background(inks.Active)
+							renderTranslateShimmerBar(c, fmt.Sprintf("%s-blk-sh-%d", cb.KeyPrefix, i), max(72, (rect.W-60)*0.72), 11, inks, float64(i%5)*0.14)
 						}
 
 						if ts.ShowSource && strings.TrimSpace(blk.Text) != "" {
@@ -1111,16 +1395,26 @@ func renderTranslateLens(
 			switch {
 			case ts.NotConfigured:
 				statusText = "需先配置模型"
-			case ts.Loading || ts.Streaming:
-				statusText = fmt.Sprintf("流式翻译中 · %d 段", max(1, len(ts.Blocks)))
+			case isBusy:
+				statusText = ts.LoadingStatusLabel(c.Now(), false)
 			case ts.HasTranslatedText():
 				statusText = fmt.Sprintf("%d 段 · %d 字", max(1, len(ts.Blocks)), len([]rune(ts.FullTranslatedText())))
 			case ts.ErrMsg != "":
 				statusText = "翻译中断"
 			}
-			ui.Text(c, statusText).FontSize(11.5).FontWeight(600).TextColor(inks.Secondary).SingleLine().Grow(1).
-				ContentTransition(glasswork.ContentNumeric)
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Children(func() {
+				if isBusy {
+					renderTranslateBreathingDot(c, cb.KeyPrefix+"-lens-ftr-dot", inks, ts.Thinking)
+				}
+				ui.Text(c, statusText).FontSize(11.5).FontWeight(600).TextColor(inks.Secondary).SingleLine().Grow(1).
+					ContentTransition(glasswork.ContentNumeric)
+			})
 
+			if isBusy {
+				if glassChipTip(c, inks, "停止", "停止当前翻译，保留已译出内容", false) {
+					ts.StopStreaming()
+				}
+			}
 			if ts.HasTranslatedText() && cb.OnCopyAll != nil {
 				if glassCTABtn(c, cb.KeyPrefix+"-lens-copy-all", "复制译文", "复制全部译文", primaryShortcutTip("复制全部译文", "C"), icons.Copy.Idle, 28, 13.5, 11.5, 11, 9, 5, 0, inks, true) {
 					cb.OnCopyAll()
@@ -1140,11 +1434,6 @@ func renderTranslateUnconfiguredBody(
 	cardBg ui.Color,
 	cb translateLensCallbacks,
 ) {
-	ts.mu.Lock()
-	probing := ts.probingOllama
-	probeErr := ts.ollamaProbeErr
-	ts.mu.Unlock()
-
 	ui.Column(c.Key(cb.KeyPrefix+"-setup-card")).
 		Padding(14).Gap(10).Radius(13).
 		Background(cardBg).Border(1, inks.Hairline).Children(func() {
@@ -1152,12 +1441,8 @@ func renderTranslateUnconfiguredBody(
 			ui.Icon(c, icons.Translate.Active).Size(18, 18).TextColor(inks.Accent).Shrink(0)
 			ui.Text(c, "当前翻译服务尚未配置").FontSize(13.5).FontWeight(700).TextColor(inks.Primary).SingleLine()
 		})
-		ui.Text(c, "可一键改用免费 Google 翻译（免密钥），或前往设置填写模型 API Key / 探测本机 Ollama。").
+		ui.Text(c, "可一键改用免费 Google 翻译（免密钥），或前往设置配置 OpenAI 兼容接口地址与密钥。").
 			FontSize(12).TextColor(inks.Secondary).Wrap()
-
-		if probeErr != "" {
-			ui.Text(c, probeErr).FontSize(11.5).FontWeight(600).TextColor(inks.Danger).Wrap()
-		}
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if glassCTABtn(c, cb.KeyPrefix+"-use-google-free", "改用免费 Google 翻译", "改用免费 Google 翻译", "切换为免费免密钥的 Google 翻译并立即翻译", icons.Translate.Active, 26, 13, 11.5, 11, 9, 4, 0, inks, true) {
@@ -1168,16 +1453,6 @@ func renderTranslateUnconfiguredBody(
 				if cb.OnRetry != nil {
 					cb.OnRetry()
 				}
-			}
-		})
-
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ollamaLabel := "探测本机 Ollama"
-			if probing {
-				ollamaLabel = "探测中…"
-			}
-			if glassChipTip(c, inks, ollamaLabel, "自动探测本机运行中的 Ollama 离线模型", false) && !probing {
-				ts.StartInlineOllamaProbe(appRef, cb.Invalidate)
 			}
 			if cb.OnOpenSettings != nil && glassChipTip(c, inks, "前往设置", "打开设置 › 翻译", false) {
 				cb.OnOpenSettings()

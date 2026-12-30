@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -21,7 +20,6 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 	testing := e.translateTesting
 	testOK := e.translateTestOK
 	testMsg := e.translateTestMsg
-	probingOllama := e.translateProbingOllama
 	e.translateProbeMu.Unlock()
 
 	inpBg, inpBorder := ui.RGBA(255, 255, 255, 0.88), ui.RGBA(0, 0, 0, 0.085)
@@ -34,8 +32,6 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 		badge := ""
 		if p.FreeWeb {
 			badge = "免费"
-		} else if p.LocalOnly {
-			badge = "离线"
 		}
 		providerOpts = append(providerOpts, glasswork.SelectOption[translate.Provider]{
 			Value: p.ID,
@@ -54,17 +50,19 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 
 	ui.Row(c.Key("settings-translate-columns")).Gap(20).AlignItems(ui.Start).Children(func() {
 		// Left column: Provider & Endpoint configuration
-		ui.Column(c).Width(382).Gap(14).Children(func() {
+		ui.Column(c).Width(404).Gap(14).Children(func() {
 			ui.Column(c).Gap(7).Children(func() {
-				engineHeading := "模型服务（OpenAI 兼容纯文本接口）"
+				engineHeading := "模型服务（OpenAI Chat Completions 兼容）"
 				if meta.FreeWeb {
 					engineHeading = "翻译引擎（免费免密钥 · 开箱即用）"
+				} else if txCfg.Provider == translate.ProviderOpenAIResponses {
+					engineHeading = "模型服务（OpenAI Responses API 兼容）"
 				}
 				settingsSectionTitle(c, tk, engineHeading)
 				settingsGroupCard(c, tk, func() {
 					settingsSelectRow(c, tk, "settings-tx-provider-row", "settings-tx-provider-select",
-						"服务商", "选择翻译服务商", "默认使用免费 Google 翻译，也可随时切换 DeepSeek / OpenAI / Gemini 或本机 Ollama",
-						&e.translateProviderSel, 184,
+						"服务商", "选择翻译服务商", "默认使用免费 Google 翻译，也可切换 OpenAI Chat Completions 或 Responses 兼容接口",
+						&e.translateProviderSel, 232,
 						providerOpts, func(p translate.Provider) {
 							e.translateProviderSel.synced = p
 							next := e.app.SetTranslateProvider(p)
@@ -79,17 +77,19 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 						})
 					settingsInsetDivider(c, tk)
 
-					// Base URL row (optional mirror override for Google Free, or OpenAI-compatible base URL)
+					// Base URL row
 					ui.Row(c.Key("settings-tx-url-row")).
 						Height(42).Padding(0, 12, 0, 14).Gap(10).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, "接口地址").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Width(60).SingleLine().Shrink(0)
 						urlPh := meta.DefaultBaseURL
 						if urlPh == "" {
-							urlPh = "https://your-endpoint/v1"
+							urlPh = "https://api.openai.com/v1"
 						}
 						urlTip := "OpenAI 兼容接口 Base URL（自动追加 /chat/completions）"
 						if meta.FreeWeb {
 							urlTip = "默认使用 Google 翻译官方接口（支持自动读取系统代理，也可填写自建镜像地址）"
+						} else if txCfg.Provider == translate.ProviderOpenAIResponses {
+							urlTip = "OpenAI Responses 兼容接口 Base URL（自动追加 /responses）"
 						}
 						urlInp := ui.TextInput(c.Key("settings-tx-baseurl"), &e.translateBaseURLInput).
 							Grow(1).Height(28).Radius(10).Padding(0, 10, 0, 10).
@@ -105,13 +105,13 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 					if !meta.FreeWeb {
 						settingsInsetDivider(c, tk)
 
-						// Model row (+ one-click local Ollama detection)
+						// Model row
 						ui.Row(c.Key("settings-tx-model-row")).
 							Height(42).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, "模型名称").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Width(60).SingleLine().Shrink(0)
 							modPh := meta.DefaultModel
 							if modPh == "" {
-								modPh = "deepseek-chat / qwen2.5:7b"
+								modPh = "gpt-4o-mini"
 							}
 							modInp := ui.TextInput(c.Key("settings-tx-model"), &e.translateModelInput).
 								Grow(1).Height(28).Radius(10).Padding(0, 10, 0, 10).
@@ -122,44 +122,34 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 							if modInp.Changed() {
 								e.commitTranslateInputs()
 							}
-							if txCfg.Provider == translate.ProviderOllama {
-								probeLabel := "探测"
-								if probingOllama {
-									probeLabel = "探测中…"
-								}
-								if settingsSurfaceBtn(c, tk, "settings-tx-ollama-probe", probeLabel, "自动探测本机 Ollama 模型", "自动检测本机已安装的 Ollama 模型并选用推荐项") && !probingOllama {
-									e.startOllamaAutoDetect()
-								}
-							}
 						})
 
-						if txCfg.Provider != translate.ProviderOllama {
-							settingsInsetDivider(c, tk)
-							// Encrypted API Key row
-							ui.Row(c.Key("settings-tx-key-row")).
-								Height(42).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, "API Key").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Width(60).SingleLine().Shrink(0)
-								keyInp := ui.TextInput(c.Key("settings-tx-apikey"), &e.translateAPIKeyInput).
-									Grow(1).Height(28).Radius(10).Padding(0, 10, 0, 10).
-									FontSize(12).TextColor(tk.textPrimary).
-									Background(inpBg).Border(1, inpBorder).
-									Placeholder(meta.KeyPlaceholder).
-									Label("翻译 API Key").Tooltip("仅保存在本机并加密存储，不会写入诊断日志")
-								if !e.translateShowKey {
-									keyInp.Password()
-								}
-								if keyInp.Changed() {
-									e.commitTranslateInputs()
-								}
-								visLabel := "显示"
-								if e.translateShowKey {
-									visLabel = "隐藏"
-								}
-								if settingsSurfaceBtn(c, tk, "settings-tx-key-vis", visLabel, "切换密钥明文显示", "显示或隐藏 API Key") {
-									e.translateShowKey = !e.translateShowKey
-								}
-							})
-						}
+						settingsInsetDivider(c, tk)
+
+						// Encrypted API Key row (optional for local loopback services)
+						ui.Row(c.Key("settings-tx-key-row")).
+							Height(42).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, "API Key").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Width(60).SingleLine().Shrink(0)
+							keyInp := ui.TextInput(c.Key("settings-tx-apikey"), &e.translateAPIKeyInput).
+								Grow(1).Height(28).Radius(10).Padding(0, 10, 0, 10).
+								FontSize(12).TextColor(tk.textPrimary).
+								Background(inpBg).Border(1, inpBorder).
+								Placeholder(meta.KeyPlaceholder).
+								Label("翻译 API Key").Tooltip("仅保存在本机并加密存储，本地服务（127.0.0.1 / localhost）可留空或任意填写")
+							if !e.translateShowKey {
+								keyInp.Password()
+							}
+							if keyInp.Changed() {
+								e.commitTranslateInputs()
+							}
+							visLabel := "显示"
+							if e.translateShowKey {
+								visLabel = "隐藏"
+							}
+							if settingsSurfaceBtn(c, tk, "settings-tx-key-vis", visLabel, "切换密钥明文显示", "显示或隐藏 API Key") {
+								e.translateShowKey = !e.translateShowKey
+							}
+						})
 					}
 
 					settingsInsetDivider(c, tk)
@@ -292,23 +282,13 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 						Height(40).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, "选区 / 贴图内翻译").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Grow(1)
 						lk := FormatHotkeyDisplay(e.app.LocalShortcut(LocalActionTranslate))
-						settingsBadge(c, lk, tk.hoverFill, tk.hairline, tk.textSecondary, "框选后、工作台或桌面贴图内一键唤起液态译镜")
-						if !txCfg.IsLocal() {
-							probeLbl := "连 Ollama"
-							if probingOllama {
-								probeLbl = "探测中…"
-							}
-							if settingsSurfaceBtn(c, tk, "settings-tx-quick-ollama", probeLbl, "一键探测本机 Ollama", "若本机已启动 Ollama，一键切换为纯离线本地翻译") && !probingOllama {
-								e.startOllamaAutoDetect()
-							}
-						}
+						settingsBadge(c, lk, tk.hoverFill, tk.hairline, tk.textSecondary, "框选后、工作台或桌面贴图内一键唤起译镜或原位翻译")
 					})
 				})
 			})
 		})
 	})
 
-	// Keep unused icon import clean if refined later
 	_ = icons.Translate
 }
 
@@ -341,68 +321,5 @@ func (e *EditorState) startTranslateConnectionTest() {
 		}
 		e.translateProbeMu.Unlock()
 		e.app.invalidateEditor()
-	}()
-}
-
-func (e *EditorState) startOllamaAutoDetect() {
-	baseURL := strings.TrimSpace(e.translateBaseURLInput)
-	if e.app.TranslateConfig().Provider != translate.ProviderOllama {
-		baseURL = translate.MetaForProvider(translate.ProviderOllama).DefaultBaseURL
-	}
-	e.translateProbeMu.Lock()
-	if e.translateProbingOllama {
-		e.translateProbeMu.Unlock()
-		return
-	}
-	e.translateProbingOllama = true
-	e.translateProbeMu.Unlock()
-	e.app.invalidateEditor()
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		models, err := translate.DetectLocalOllama(ctx, baseURL)
-
-		var picked string
-		if err == nil && len(models) > 0 {
-			picked = models[0]
-			cfg := e.app.TranslateConfig()
-			cfg.Provider = translate.ProviderOllama
-			cfg.BaseURL = translate.MetaForProvider(translate.ProviderOllama).DefaultBaseURL
-			cfg.Model = picked
-			cfg.APIKey = ""
-			e.app.SetTranslateConfig(cfg)
-		}
-
-		e.translateProbeMu.Lock()
-		e.translateProbingOllama = false
-		if err != nil {
-			e.translateTestOK = false
-			e.translateTestMsg = err.Error()
-		} else {
-			e.translateTestOK = true
-			e.translateTestMsg = fmt.Sprintf("已发现 %s", picked)
-		}
-		e.translateProbeMu.Unlock()
-
-		// Update bound UI fields cleanly on the UI thread via Editor window update.
-		applyUI := func() {
-			if picked != "" {
-				cfg := e.app.TranslateConfig()
-				e.translateProviderSel.set(cfg.Provider)
-				e.translateBaseURLInput = cfg.BaseURL
-				e.translateModelInput = cfg.Model
-				e.translateAPIKeyInput = ""
-				e.SetToast("已自动接入本机 Ollama：" + picked)
-			}
-		}
-		e.app.mu.Lock()
-		w := e.app.editorWin
-		e.app.mu.Unlock()
-		if w != nil {
-			w.Update(applyUI)
-		} else {
-			applyUI()
-		}
 	}()
 }

@@ -82,11 +82,10 @@ type settingsSheetState struct {
 	translateSmartFlip     bool
 	translateShowKey       bool
 	translateProbeMu       sync.Mutex
-	translateTesting       bool
-	translateTestOK        bool
-	translateTestMsg       string
-	translateProbingOllama bool
-	recordingHotkey        HotkeyAction
+	translateTesting     bool
+	translateTestOK      bool
+	translateTestMsg     string
+	recordingHotkey      HotkeyAction
 	recordingLocalAction   LocalAction
 	settingsErr            string
 	hotkeyRecHandles       []ui.Handle

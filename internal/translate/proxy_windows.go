@@ -32,12 +32,12 @@ func systemProxyFunc(req *http.Request) (*url.URL, error) {
 	if req == nil || req.URL == nil {
 		return nil, nil
 	}
-	if u, err := http.ProxyFromEnvironment(req); u != nil || err != nil {
-		return u, err
-	}
 	host := req.URL.Hostname()
 	if isLoopbackHost(host) {
 		return nil, nil
+	}
+	if u, err := http.ProxyFromEnvironment(req); u != nil || err != nil {
+		return u, err
 	}
 
 	snap := readWindowsProxySnapshot()

@@ -9,10 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,6 +26,7 @@ type StreamUpdate struct {
 	Blocks         []string // Per-block translated text (length == len(sources))
 	RawText        string   // Full accumulated output from the model
 	MatchedMarkers bool     // True once at least one [[N]] block marker was parsed
+	Thinking       bool     // True while a reasoning model is actively thinking before output tokens
 	Done           bool     // True on final emission after stream EOF
 }
 
@@ -57,6 +57,37 @@ var sharedHTTPClient = &http.Client{
 	},
 }
 
+var clientUserAgent atomic.Pointer[string]
+
+// SetClientVersion configures the User-Agent sent to OpenAI-compatible LLM gateways
+// (e.g. "Koma/0.12.1") so routing dashboards identify Koma instead of Go-http-client.
+func SetClientVersion(ver string) {
+	v := strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	ua := "Koma"
+	if v != "" {
+		ua = "Koma/" + v
+	}
+	clientUserAgent.Store(&ua)
+}
+
+// ClientUserAgent returns the active User-Agent sent to OpenAI-compatible LLM endpoints.
+func ClientUserAgent() string {
+	if p := clientUserAgent.Load(); p != nil && *p != "" {
+		return *p
+	}
+	return "Koma"
+}
+
+func applyLLMClientHeaders(req *http.Request, apiKey string) {
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream, application/json")
+	req.Header.Set("User-Agent", ClientUserAgent())
+	req.Header.Set("X-Title", "Koma")
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+}
+
 type chatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
@@ -73,7 +104,9 @@ type chatCompletionReq struct {
 type chatStreamChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
 		} `json:"delta"`
 		Message struct {
 			Content string `json:"content"`
@@ -85,13 +118,44 @@ type chatStreamChunk struct {
 	} `json:"error,omitempty"`
 }
 
-// chatCompletionsURL resolves the OpenAI-compatible chat/completions endpoint.
+// chatCompletionsURL resolves the OpenAI-compatible /chat/completions endpoint.
 func chatCompletionsURL(baseURL string) string {
 	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if strings.HasSuffix(strings.ToLower(b), "/chat/completions") {
+	low := strings.ToLower(b)
+	if strings.HasSuffix(low, "/chat/completions") {
 		return b
 	}
+	if strings.HasSuffix(low, "/responses") {
+		b = b[:len(b)-len("/responses")]
+	}
 	return b + "/chat/completions"
+}
+
+// responsesURL resolves the OpenAI Responses API /responses endpoint.
+func responsesURL(baseURL string) string {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	low := strings.ToLower(b)
+	if strings.HasSuffix(low, "/responses") {
+		return b
+	}
+	if strings.HasSuffix(low, "/chat/completions") {
+		b = b[:len(b)-len("/chat/completions")]
+	}
+	return b + "/responses"
+}
+
+func streamLLMCompletion(
+	ctx context.Context,
+	cfg Config,
+	systemPrompt, userPrompt string,
+	maxTokens int,
+	onReasoning func(),
+	onDelta func(string),
+) error {
+	if cfg.Provider == ProviderOpenAIResponses {
+		return streamResponsesCompletion(ctx, cfg, systemPrompt, userPrompt, maxTokens, onReasoning, onDelta)
+	}
+	return streamChatCompletion(ctx, cfg, systemPrompt, userPrompt, maxTokens, onReasoning, onDelta)
 }
 
 // TranslateBlocksStream streams translations for numbered OCR reading blocks
@@ -117,7 +181,14 @@ func TranslateBlocksStream(
 	// Single-block fast path: simpler prompt, higher compliance on small local models.
 	if len(sources) == 1 {
 		out := StreamUpdate{Blocks: make([]string, 1)}
-		full, err := TranslateTextStream(ctx, r, sources[0], target, func(partial string) {
+		full, err := TranslateTextStreamWithStatus(ctx, r, sources[0], target, func(thinking bool) {
+			if thinking && onUpdate != nil {
+				onUpdate(StreamUpdate{
+					Blocks:   make([]string, 1),
+					Thinking: true,
+				})
+			}
+		}, func(partial string) {
 			out.Blocks[0] = partial
 			out.RawText = partial
 			out.MatchedMarkers = true
@@ -173,6 +244,8 @@ func TranslateBlocksStream(
 
 	parser := newBlockStreamParser(len(sources))
 	var lastEmit time.Time
+	thinkingSent := false
+	gotOutput := false
 
 	emit := func(done bool) StreamUpdate {
 		snap := parser.Snapshot(done)
@@ -182,10 +255,23 @@ func TranslateBlocksStream(
 		return snap
 	}
 
-	err := streamChatCompletion(ctx, r, sysPrompt, userPrompt.String(), 0, func(delta string) {
+	onReasoning := func() {
+		if gotOutput || thinkingSent {
+			return
+		}
+		thinkingSent = true
+		if onUpdate != nil {
+			snap := parser.Snapshot(false)
+			snap.Thinking = true
+			onUpdate(snap)
+		}
+	}
+
+	err := streamLLMCompletion(ctx, r, sysPrompt, userPrompt.String(), 0, onReasoning, func(delta string) {
 		if delta == "" {
 			return
 		}
+		gotOutput = true
 		parser.Write(delta)
 		now := time.Now()
 		if now.Sub(lastEmit) >= 32*time.Millisecond {
@@ -207,6 +293,19 @@ func TranslateTextStream(
 	cfg Config,
 	text string,
 	target TargetLang,
+	onUpdate func(partial string),
+) (string, error) {
+	return TranslateTextStreamWithStatus(ctx, cfg, text, target, nil, onUpdate)
+}
+
+// TranslateTextStreamWithStatus behaves like TranslateTextStream and also notifies
+// onThinking(true) when a reasoning model streams thinking tokens prior to output text.
+func TranslateTextStreamWithStatus(
+	ctx context.Context,
+	cfg Config,
+	text string,
+	target TargetLang,
+	onThinking func(thinking bool),
 	onUpdate func(partial string),
 ) (string, error) {
 	trimmed := strings.TrimSpace(text)
@@ -233,9 +332,26 @@ func TranslateTextStream(
 
 	var sb strings.Builder
 	var lastEmit time.Time
-	err := streamChatCompletion(ctx, r, sysPrompt, trimmed, 0, func(delta string) {
+	thinkingSent := false
+	gotOutput := false
+	onReasoning := func() {
+		if gotOutput || thinkingSent {
+			return
+		}
+		thinkingSent = true
+		if onThinking != nil {
+			onThinking(true)
+		}
+	}
+	err := streamLLMCompletion(ctx, r, sysPrompt, trimmed, 0, onReasoning, func(delta string) {
 		if delta == "" {
 			return
+		}
+		if !gotOutput {
+			gotOutput = true
+			if thinkingSent && onThinking != nil {
+				onThinking(false)
+			}
 		}
 		sb.WriteString(delta)
 		now := time.Now()
@@ -262,7 +378,9 @@ func TestConnection(ctx context.Context, cfg Config) (time.Duration, error) {
 	}
 	t0 := time.Now()
 	var got strings.Builder
-	err := streamChatCompletion(ctx, r, "Reply with OK.", "ping", 16, func(delta string) {
+	// Omit max_tokens (0) so reasoning/thinking models (e.g. hy4.1-flash, o4-mini,
+	// gemini-2.5-flash, qwen3) are not truncated during reasoning before emitting "OK".
+	err := streamLLMCompletion(ctx, r, "Reply with OK.", "ping", 0, nil, func(delta string) {
 		got.WriteString(delta)
 	})
 	elapsed := time.Since(t0)
@@ -275,85 +393,243 @@ func TestConnection(ctx context.Context, cfg Config) (time.Duration, error) {
 	return elapsed, nil
 }
 
-// DetectLocalOllama probes a local Ollama daemon's /api/tags endpoint and returns
-// installed model names sorted with strong general/translation models first.
-func DetectLocalOllama(ctx context.Context, baseURL string) ([]string, error) {
-	root := ollamaRootURL(baseURL)
-	probeCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
-	defer cancel()
+type responsesReq struct {
+	Model           string  `json:"model"`
+	Instructions    string  `json:"instructions,omitempty"`
+	Input           string  `json:"input"`
+	Stream          bool    `json:"stream"`
+	Temperature     float64 `json:"temperature"`
+	MaxOutputTokens int     `json:"max_output_tokens,omitempty"`
+}
 
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, root+"/api/tags", nil)
-	if err != nil {
-		return nil, err
+type responsesPayload struct {
+	Status     string `json:"status"`
+	OutputText string `json:"output_text"`
+	Error      *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+	Output []struct {
+		Type    string `json:"type"`
+		Role    string `json:"role"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	} `json:"output"`
+}
+
+type responsesStreamEvent struct {
+	Type    string          `json:"type"`
+	Delta   json.RawMessage `json:"delta"`
+	Text    string          `json:"text"`
+	Message string          `json:"message"`
+	Item    *struct {
+		Type string `json:"type"`
+	} `json:"item,omitempty"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+	Response *responsesPayload `json:"response,omitempty"`
+}
+
+func extractResponsesDelta(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
 	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	var obj struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		return obj.Text
+	}
+	return ""
+}
+
+func extractResponsesPayloadText(p *responsesPayload) string {
+	if p == nil {
+		return ""
+	}
+	if p.OutputText != "" {
+		return p.OutputText
+	}
+	var sb strings.Builder
+	for _, item := range p.Output {
+		for _, c := range item.Content {
+			if c.Text != "" && (c.Type == "" || c.Type == "output_text" || c.Type == "text") {
+				sb.WriteString(c.Text)
+			}
+		}
+	}
+	return sb.String()
+}
+
+func streamResponsesCompletion(
+	ctx context.Context,
+	cfg Config,
+	systemPrompt, userPrompt string,
+	maxTokens int,
+	onReasoning func(),
+	onDelta func(string),
+) error {
+	endpoint := responsesURL(cfg.BaseURL)
+	payload := responsesReq{
+		Model:           cfg.Model,
+		Instructions:    systemPrompt,
+		Input:           userPrompt,
+		Stream:          true,
+		Temperature:     0.2,
+		MaxOutputTokens: maxTokens,
+	}
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return fmt.Errorf("无效的接口地址：%w", err)
+	}
+	applyLLMClientHeaders(req, cfg.APIKey)
+
 	resp, err := sharedHTTPClient.Do(req)
 	if err != nil {
-		return nil, errors.New("未检测到正在运行的本地 Ollama（请确认 Ollama 已启动）")
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if cfg.IsLocal() {
+			return errors.New("无法连接本地模型服务，请检查服务地址与端口是否已启动")
+		}
+		return fmt.Errorf("网络请求失败：%s", summarizeNetErr(err))
 	}
 	defer resp.Body.Close()
+
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("本地 Ollama 返回状态 %d", resp.StatusCode)
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+		return friendlyHTTPError(resp.StatusCode, errBody)
 	}
-	var payload struct {
-		Models []struct {
-			Name string `json:"name"`
-		} `json:"models"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
-		return nil, fmt.Errorf("解析 Ollama 模型列表失败：%w", err)
-	}
-	models := make([]string, 0, len(payload.Models))
-	for _, m := range payload.Models {
-		if name := strings.TrimSpace(m.Name); name != "" {
-			models = append(models, name)
+
+	// Non-streaming JSON fallback for gateways that ignore stream:true.
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "application/json") && !strings.Contains(ct, "event-stream") {
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		if readErr != nil {
+			return readErr
 		}
+		var single responsesPayload
+		if err := json.Unmarshal(raw, &single); err != nil {
+			return fmt.Errorf("解析翻译响应失败：%w", err)
+		}
+		if single.Error != nil && single.Error.Message != "" {
+			return errors.New(single.Error.Message)
+		}
+		if txt := extractResponsesPayloadText(&single); txt != "" && onDelta != nil {
+			onDelta(txt)
+		}
+		return nil
 	}
-	if len(models) == 0 {
-		return nil, errors.New("已连接本机 Ollama，但尚未拉取任何模型（可运行 ollama pull qwen2.5:7b）")
-	}
-	slices.SortFunc(models, func(a, b string) int {
-		pa, pb := ollamaModelPriority(a), ollamaModelPriority(b)
-		if pa != pb {
-			if pa > pb {
-				return -1
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 16<<10), 1<<20)
+	currentEvent := ""
+	emittedAny := false
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			currentEvent = ""
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" {
+			continue
+		}
+		if data == "[DONE]" {
+			break
+		}
+		var ev responsesStreamEvent
+		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			continue
+		}
+		evType := ev.Type
+		if evType == "" {
+			evType = currentEvent
+		}
+		switch evType {
+		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_part.added":
+			if onReasoning != nil {
+				onReasoning()
 			}
-			return 1
+		case "response.output_item.added":
+			if ev.Item != nil && ev.Item.Type == "reasoning" && onReasoning != nil {
+				onReasoning()
+			}
+		case "response.output_text.delta":
+			if d := extractResponsesDelta(ev.Delta); d != "" {
+				emittedAny = true
+				if onDelta != nil {
+					onDelta(d)
+				}
+			}
+		case "response.output_text.done":
+			if !emittedAny && ev.Text != "" {
+				emittedAny = true
+				if onDelta != nil {
+					onDelta(ev.Text)
+				}
+			}
+		case "response.completed", "response.incomplete":
+			if ev.Response != nil && ev.Response.Error != nil && ev.Response.Error.Message != "" {
+				return errors.New(ev.Response.Error.Message)
+			}
+			if !emittedAny && ev.Response != nil {
+				if txt := extractResponsesPayloadText(ev.Response); txt != "" {
+					emittedAny = true
+					if onDelta != nil {
+						onDelta(txt)
+					}
+				}
+			}
+			return nil
+		case "response.failed", "error":
+			if ev.Error != nil && ev.Error.Message != "" {
+				return errors.New(ev.Error.Message)
+			}
+			if ev.Response != nil && ev.Response.Error != nil && ev.Response.Error.Message != "" {
+				return errors.New(ev.Response.Error.Message)
+			}
+			if ev.Message != "" {
+				return errors.New(ev.Message)
+			}
+			return errors.New("Responses 流式接口返回错误")
+		default:
+			if ev.Error != nil && ev.Error.Message != "" {
+				return errors.New(ev.Error.Message)
+			}
 		}
-		return strings.Compare(a, b)
-	})
-	return models, nil
-}
-
-func ollamaRootURL(baseURL string) string {
-	raw := strings.TrimSpace(baseURL)
-	if raw == "" {
-		return "http://localhost:11434"
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "http://localhost:11434"
+	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("读取流式翻译中断：%w", err)
 	}
-	return u.Scheme + "://" + u.Host
-}
-
-func ollamaModelPriority(name string) int {
-	l := strings.ToLower(name)
-	switch {
-	case strings.Contains(l, "embed") || strings.Contains(l, "bge") || strings.Contains(l, "nomic"):
-		return -10 // never pick embedding models as translator
-	case strings.Contains(l, "qwen3") || strings.Contains(l, "qwen2.5"):
-		return 100
-	case strings.Contains(l, "qwen"):
-		return 90
-	case strings.Contains(l, "deepseek"):
-		return 85
-	case strings.Contains(l, "gemma"):
-		return 75
-	case strings.Contains(l, "llama"):
-		return 70
-	default:
-		return 50
-	}
+	return nil
 }
 
 func streamChatCompletion(
@@ -361,6 +637,7 @@ func streamChatCompletion(
 	cfg Config,
 	systemPrompt, userPrompt string,
 	maxTokens int,
+	onReasoning func(),
 	onDelta func(string),
 ) error {
 	endpoint := chatCompletionsURL(cfg.BaseURL)
@@ -383,14 +660,7 @@ func streamChatCompletion(
 	if err != nil {
 		return fmt.Errorf("无效的接口地址：%w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream, application/json")
-	if cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-	}
-	if cfg.Provider == ProviderOpenRouter {
-		req.Header.Set("X-Title", "Koma")
-	}
+	applyLLMClientHeaders(req, cfg.APIKey)
 
 	resp, err := sharedHTTPClient.Do(req)
 	if err != nil {
@@ -398,7 +668,7 @@ func streamChatCompletion(
 			return ctx.Err()
 		}
 		if cfg.IsLocal() {
-			return errors.New("无法连接本地模型服务，请检查 Ollama 是否已启动")
+			return errors.New("无法连接本地模型服务，请检查服务地址与端口是否已启动")
 		}
 		return fmt.Errorf("网络请求失败：%s", summarizeNetErr(err))
 	}
@@ -468,6 +738,12 @@ func streamChatCompletion(
 		delta := chunk.Choices[0].Delta.Content
 		if delta == "" {
 			delta = chunk.Choices[0].Message.Content
+		}
+		if delta == "" && (chunk.Choices[0].Delta.ReasoningContent != "" || chunk.Choices[0].Delta.Reasoning != "") {
+			if onReasoning != nil {
+				onReasoning()
+			}
+			continue
 		}
 		if delta != "" && onDelta != nil {
 			onDelta(delta)

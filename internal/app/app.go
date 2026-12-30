@@ -209,6 +209,7 @@ func New() *App {
 		classifier:         RuleClassifier{},
 	}
 	a.ppocr = ocr.NewPPOCREngine("")
+	translate.SetClientVersion(a.AppVersion())
 	a.toastHUD = newGlobalToastHUD(a)
 	a.delayHUD = newDelayCountdownHUD(a)
 	a.editor = NewEditorState(a)
