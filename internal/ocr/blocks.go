@@ -94,16 +94,7 @@ func GroupLinesForInPlace(lines []TextLine) []TextBlock {
 			}
 			minH := float64(min(b.lastLineH, seg.lineH))
 			maxH := float64(max(b.lastLineH, seg.lineH))
-			if minH <= 0 || maxH/minH > 1.25 {
-				continue
-			}
-
-			// Tight prose line-spacing check (GitHub table rows have ~24px gaps between
-			// ~14px text, whereas wrapped prose paragraphs have ~4-10px gaps).
-			gapY := float64(seg.rect.Min.Y - b.lastRect.Max.Y)
-			if gapY < -minH*0.25 || gapY > max(7.0, avgH*0.70) {
-				continue
-			}
+			leftDelta := math.Abs(float64(seg.rect.Min.X - b.rect.Min.X))
 
 			// CRITICAL for preserving tables, sidebars, and menus:
 			// Only merge vertically when the previous line is a genuinely WIDE wrapped
@@ -115,8 +106,27 @@ func GroupLinesForInPlace(lines []TextLine) []TextBlock {
 			if len(b.segRects) >= 1 && float64(b.lastRect.Dx()) < float64(b.rect.Dx())*0.72 {
 				continue
 			}
-			leftDelta := math.Abs(float64(seg.rect.Min.X - b.rect.Min.X))
-			if leftDelta > max(16.0, avgH*1.2) {
+			if leftDelta > max(12.0, avgH*0.75) {
+				continue
+			}
+
+			// TightenRectToInk trims descender-free English lines ~25-35% shorter than
+			// sibling lines of the exact same font, and CSS line-height 1.5-1.8 leaves
+			// ~0.8-1.05*avgH whitespace between tightened ink boxes.
+			if minH <= 0 || maxH/minH > 1.52 {
+				continue
+			}
+			gapY := float64(seg.rect.Min.Y - b.lastRect.Max.Y)
+			if gapY < -minH*0.25 || gapY > max(12.0, avgH*1.05) {
+				continue
+			}
+			// Reject merging a tiny standalone badge (e.g. "JS") beneath a wide paragraph
+			// across a noticeable gap, and enforce intra-paragraph line-pitch consistency
+			// so full-width paragraph endings never fuse with the next paragraph.
+			if float64(seg.rect.Dx()) < float64(b.rect.Dx())*0.15 && gapY > avgH*0.55 {
+				continue
+			}
+			if exceedsParagraphPitch(b.segRects, b.lastRect, seg.rect) {
 				continue
 			}
 
@@ -255,20 +265,41 @@ func GroupLinesIntoBlocksLimit(lines []TextLine, maxBlocks int) []TextBlock {
 			}
 			minH := float64(min(b.lastLineH, seg.lineH))
 			maxH := float64(max(b.lastLineH, seg.lineH))
-			// Wrapped lines inside the same paragraph share the same font size;
-			// reject merging headings/titles with smaller metadata or subtext.
-			if minH <= 0 || maxH/minH > 1.30 {
+			leftDelta := math.Abs(float64(seg.rect.Min.X - b.rect.Min.X))
+			wideAlignedProse := b.lastRect.Dx() >= max(200, int(avgH*11)) &&
+				leftDelta <= max(12.0, avgH*0.75)
+
+			// Wrapped lines inside the same paragraph share the same font size; however,
+			// TightenRectToInk trims descender-free English lines ~25-35% shorter and
+			// leaves ~0.8-1.15*avgH vertical gap on typical CSS line-height 1.5-1.8.
+			// Keep strict 1.30 / 0.72 on short/indented lines (headings, HN titles vs meta)
+			// while allowing wide left-aligned prose lines to stay cleanly grouped.
+			maxHRatio := 1.30
+			maxGapFactor := 0.72
+			minGapFloor := 8.0
+			if wideAlignedProse {
+				maxHRatio = 1.55
+				maxGapFactor = 1.05
+				minGapFloor = 12.0
+			}
+			if minH <= 0 || maxH/minH > maxHRatio {
 				continue
 			}
 
 			gapY := float64(seg.rect.Min.Y - b.lastRect.Max.Y)
-			if gapY < -minH*0.25 || gapY > max(8.0, avgH*0.72) {
+			if gapY < -minH*0.25 || gapY > max(minGapFloor, avgH*maxGapFactor) {
+				continue
+			}
+			if wideAlignedProse && float64(seg.rect.Dx()) < float64(b.rect.Dx())*0.15 && gapY > avgH*0.55 {
+				continue
+			}
+			if exceedsParagraphPitch(b.segRects, b.lastRect, seg.rect) {
 				continue
 			}
 
 			// If the previous line was noticeably shorter than the block's full width,
 			// it likely terminated a paragraph or list item — start a fresh block.
-			if len(b.segRects) >= 1 && b.rect.Dx() > int(avgH*10) && float64(b.lastRect.Dx()) < float64(b.rect.Dx())*0.62 {
+			if len(b.segRects) >= 1 && b.rect.Dx() > int(avgH*10) && float64(b.lastRect.Dx()) < float64(b.rect.Dx())*0.68 {
 				continue
 			}
 
@@ -393,6 +424,30 @@ func medianInt(vals []int) int {
 	cp := slices.Clone(vals)
 	slices.Sort(cp)
 	return cp[len(cp)/2]
+}
+
+// exceedsParagraphPitch detects real paragraph breaks even when the previous
+// paragraph's final line happens to be nearly full width: once a block has >= 2
+// lines, its center-to-center line pitch is invariant to box tightening/unclipping,
+// so a jump > 1.28x of the paragraph's own pitch signals a new paragraph.
+func exceedsParagraphPitch(segRects []image.Rectangle, lastRect, nextRect image.Rectangle) bool {
+	if len(segRects) < 2 {
+		return false
+	}
+	var pitches []int
+	for i := 0; i+1 < len(segRects); i++ {
+		midA := (segRects[i].Min.Y + segRects[i].Max.Y) / 2
+		midB := (segRects[i+1].Min.Y + segRects[i+1].Max.Y) / 2
+		if d := midB - midA; d > 4 {
+			pitches = append(pitches, d)
+		}
+	}
+	if len(pitches) == 0 {
+		return false
+	}
+	prevPitch := float64(medianInt(pitches))
+	curPitch := float64((nextRect.Min.Y+nextRect.Max.Y)/2 - (lastRect.Min.Y+lastRect.Max.Y)/2)
+	return curPitch > prevPitch*1.28
 }
 
 func splitLinesIntoColumnSegments(lines []TextLine) []lineSegment {

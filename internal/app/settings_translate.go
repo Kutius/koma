@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/glasswork"
-	"koma/internal/icons"
 	"koma/internal/translate"
 )
 
@@ -52,13 +51,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 		// Left column: Provider & Endpoint configuration
 		ui.Column(c).Width(404).Gap(14).Children(func() {
 			ui.Column(c).Gap(7).Children(func() {
-				engineHeading := "模型服务（OpenAI Chat Completions 兼容）"
-				if meta.FreeWeb {
-					engineHeading = "翻译引擎（免费免密钥 · 开箱即用）"
-				} else if txCfg.Provider == translate.ProviderOpenAIResponses {
-					engineHeading = "模型服务（OpenAI Responses API 兼容）"
-				}
-				settingsSectionTitle(c, tk, engineHeading)
+				settingsSectionTitle(c, tk, "翻译服务")
 				settingsGroupCard(c, tk, func() {
 					settingsSelectRow(c, tk, "settings-tx-provider-row", "settings-tx-provider-select",
 						"服务商", "选择翻译服务商", "默认使用免费 Google 翻译，也可切换 OpenAI Chat Completions 或 Responses 兼容接口",
@@ -85,11 +78,11 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 						if urlPh == "" {
 							urlPh = "https://api.openai.com/v1"
 						}
-						urlTip := "OpenAI 兼容接口 Base URL（自动追加 /chat/completions）"
+						urlTip := "接口基础地址（自动拼接 /chat/completions）"
 						if meta.FreeWeb {
 							urlTip = "默认使用 Google 翻译官方接口（支持自动读取系统代理，也可填写自建镜像地址）"
 						} else if txCfg.Provider == translate.ProviderOpenAIResponses {
-							urlTip = "OpenAI Responses 兼容接口 Base URL（自动追加 /responses）"
+							urlTip = "接口基础地址（自动拼接 /responses）"
 						}
 						urlInp := ui.TextInput(c.Key("settings-tx-baseurl"), &e.translateBaseURLInput).
 							Grow(1).Height(28).Radius(10).Padding(0, 10, 0, 10).
@@ -118,7 +111,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 								FontSize(12).TextColor(tk.textPrimary).
 								Background(inpBg).Border(1, inpBorder).
 								Placeholder(modPh).
-								Label("翻译模型名称").Tooltip("用于纯文本翻译的模型标识")
+								Label("翻译模型名称").Tooltip("填写要使用的模型名称")
 							if modInp.Changed() {
 								e.commitTranslateInputs()
 							}
@@ -171,7 +164,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 								}
 								settingsBadge(c, short, tk.inks.DangerFill, ui.Color{}, tk.inks.Danger, testMsg)
 							case meta.FreeWeb:
-								settingsBadge(c, "开箱即用", tk.inks.AccentFill, tk.inks.AccentBorder, tk.inks.Accent, "免费免密钥，截图后直接翻译")
+								settingsBadge(c, "开箱即用", tk.inks.AccentFill, tk.inks.AccentBorder, tk.inks.Accent, "免费使用，无需配置密钥")
 							case txCfg.IsConfigured():
 								settingsBadge(c, "已配置", tk.hoverFill, tk.hairline, tk.textSecondary, "")
 							default:
@@ -183,7 +176,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 						if testing {
 							testBtnLabel = "连接中…"
 						}
-						if settingsSurfaceBtn(c, tk, "settings-tx-test", testBtnLabel, "测试翻译连接", "发送轻量探测验证当前翻译接口连通性与延迟") && !testing {
+						if settingsSurfaceBtn(c, tk, "settings-tx-test", testBtnLabel, "测试翻译连接", "测试当前翻译接口是否可用") && !testing {
 							e.commitTranslateInputs()
 							e.startTranslateConnectionTest()
 						}
@@ -192,13 +185,13 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 			})
 		})
 
-		// Right column: Language preferences + Privacy & Shortcuts summary
+		// Right column: Language & display preferences
 		ui.Column(c).Grow(1).Gap(14).Children(func() {
 			ui.Column(c).Gap(7).Children(func() {
 				settingsSectionTitle(c, tk, "翻译偏好")
 				settingsGroupCard(c, tk, func() {
 					settingsSelectRow(c, tk, "settings-tx-target-row", "settings-tx-target-select",
-						"默认目标语言", "选择默认目标语言", "框选翻译与划词微译的默认目标语种",
+						"默认目标语言", "选择默认目标语言", "截图翻译与选字翻译的默认目标语言",
 						&e.translateTargetSel, 136,
 						targetOpts, func(lang translate.TargetLang) {
 							e.translateTargetSel.synced = lang
@@ -208,24 +201,24 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 					settingsInsetDivider(c, tk)
 
 					settingsSelectRow(c, tk, "settings-tx-mode-row", "settings-tx-mode-select",
-						"默认展示方式", "选择翻译展示方式", "可在翻译工具栏中随时一键切换「原位」与「译镜」",
+						"默认展示方式", "选择翻译展示方式", "可在翻译工具栏中随时切换「浮窗」与「覆盖」",
 						&e.translateModeSel, 136,
 						[]glasswork.SelectOption[translate.DisplayMode]{
-							{Value: translate.DisplayModeLens, Label: "对照译镜"},
-							{Value: translate.DisplayModeInPlace, Label: "原位覆盖"},
+							{Value: translate.DisplayModeLens, Label: "侧边浮窗"},
+							{Value: translate.DisplayModeInPlace, Label: "覆盖原图"},
 						}, func(mode translate.DisplayMode) {
 							e.translateModeSel.synced = mode
 							e.app.SetTranslateDisplayMode(mode)
 							if mode == translate.DisplayModeInPlace {
-								e.SetToast("默认展示已设为「原位覆盖」（按住 Space 透视原图）")
+								e.SetToast("默认展示已设为「覆盖原图」")
 							} else {
-								e.SetToast("默认展示已设为「对照译镜」")
+								e.SetToast("默认展示已设为「侧边浮窗」")
 							}
 						})
 					settingsInsetDivider(c, tk)
 
 					e.renderLiquidSwitchRowTip(c, tk, "settings-tx-smartflip", "中英智能翻转",
-						"当默认目标为中文且识别到的原文主要是中文时，自动翻为英文，无需手动切语种",
+						"默认目标为中文且原文主要是中文时自动译为英文",
 						&e.translateSmartFlip, func(on bool) {
 							e.commitTranslateInputs()
 							if on {
@@ -236,60 +229,8 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 						})
 				})
 			})
-
-			ui.Column(c).Gap(7).Children(func() {
-				settingsSectionTitle(c, tk, "隐私与入口")
-				settingsGroupCard(c, tk, func() {
-					ui.Row(c.Key("settings-tx-privacy-row")).
-						Height(40).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "数据边界").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Grow(1)
-						if txCfg.IsLocal() {
-							settingsBadge(c, "本机离线 · 零上传", tk.inks.AccentFill, tk.inks.AccentBorder, tk.inks.Accent, "请求仅发往本机回环地址，不经过任何外部服务器")
-						} else {
-							settingsBadge(c, "仅传 OCR 文本", tk.hoverFill, tk.hairline, tk.textSecondary, "先在本地完成 OCR，仅将识别出的纯文本发往你配置的接口，不上传截图")
-						}
-					})
-					settingsInsetDivider(c, tk)
-
-					ui.Row(c.Key("settings-tx-secret-row")).
-						Height(40).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-						if meta.FreeWeb {
-							ui.Text(c, "网络与鉴权").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Grow(1)
-							settingsBadge(c, "免密钥 · 跟随系统代理", tk.hoverFill, tk.hairline, tk.textSecondary, "无需注册账号或密钥；自动遵循环境变量与系统代理设置")
-						} else {
-							ui.Text(c, "密钥保护").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Grow(1)
-							secLabel := "本机加密存储"
-							if !isMacOS {
-								secLabel = "DPAPI 加密"
-							}
-							settingsBadge(c, secLabel, tk.hoverFill, tk.hairline, tk.textSecondary, "API Key 加密后写入本地配置，绝不输出到崩溃或诊断日志")
-						}
-					})
-					settingsInsetDivider(c, tk)
-
-					ui.Row(c.Key("settings-tx-shortcut-row")).
-						Height(40).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "截图翻译").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Grow(1)
-						hk := FormatHotkeyDisplay(e.app.Hotkey(HotkeyTranslate))
-						settingsBadge(c, hk, tk.hoverFill, tk.hairline, tk.textSecondary, "全局截图翻译快捷键")
-						if settingsSurfaceBtn(c, tk, "settings-tx-goto-hk", "修改", "前往修改快捷键", "跳转到快捷键页自定义截图翻译热键") {
-							e.setSettingsTab(settingsTabShortcuts)
-						}
-					})
-					settingsInsetDivider(c, tk)
-
-					ui.Row(c.Key("settings-tx-local-row")).
-						Height(40).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "选区 / 贴图内翻译").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Grow(1)
-						lk := FormatHotkeyDisplay(e.app.LocalShortcut(LocalActionTranslate))
-						settingsBadge(c, lk, tk.hoverFill, tk.hairline, tk.textSecondary, "框选后、工作台或桌面贴图内一键唤起译镜或原位翻译")
-					})
-				})
-			})
 		})
 	})
-
-	_ = icons.Translate
 }
 
 func (e *EditorState) startTranslateConnectionTest() {

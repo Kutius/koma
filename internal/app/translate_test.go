@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/draw"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
+	"koma/internal/glasswork"
 	"koma/internal/ocr"
 	"koma/internal/translate"
 	"koma/internal/winapi"
@@ -34,6 +36,8 @@ func TestTranslateLensLayoutBoundsAndLargeWebpageAvoidance(t *testing.T) {
 		checkNoOverlap bool
 	}{
 		{"small_mid_exterior_right", ui.Rect{X: 100, Y: 90, W: 440, H: 300}, 1280, 760, 0, 0, false, false, true},
+		{"small_center_straddling_midline", ui.Rect{X: 120, Y: 320, W: 520, H: 180}, 1920, 1080, 0, 0, false, false, true},
+		{"small_upper_middle_1080p", ui.Rect{X: 200, Y: 180, W: 460, H: 160}, 1920, 1080, 0, 0, false, false, true},
 		{"right_edge_flips_left", ui.Rect{X: 720, Y: 90, W: 520, H: 320}, 1280, 760, 0, 0, false, false, true},
 		{"wide_short_strip", ui.Rect{X: 60, Y: 80, W: 1140, H: 150}, 1280, 760, 0, 0, false, false, true},
 		{"large_webpage_85pct", ui.Rect{X: 40, Y: 36, W: 1200, H: 660}, 1280, 760, 0, 0, false, true, true},
@@ -61,6 +65,9 @@ func TestTranslateLensLayoutBoundsAndLargeWebpageAvoidance(t *testing.T) {
 		}
 		if got.Y < 15.5 || got.Y+got.H > tc.viewH-15.5 {
 			t.Errorf("%s: lens Y=[%.1f, %.1f] outside viewport [16, %.1f]", tc.name, got.Y, got.Y+got.H, tc.viewH-16)
+		}
+		if !tc.collapsed && tc.viewH >= 760 && !strings.Contains(tc.name, "wide_short") && got.H < 320 {
+			t.Errorf("%s: expected comfortable reading height >= 320 DIP on %.0fp viewport, got %.1f (rect=%+v)", tc.name, tc.viewH, got.H, got)
 		}
 		if tc.checkNoOverlap {
 			for idx, a := range avoid {
@@ -147,8 +154,8 @@ func TestOverlayTranslateStreamingMicroIsolationAndCancelOnClose(t *testing.T) {
 	// 1. Live Text [原文] micro-selection translate inside floating quick pill
 	ov.pane.liveOCR.SelectAll()
 	tt.Frame()
-	if err := tt.Click("微译选中文字"); err != nil {
-		t.Fatalf("expected 微译选中文字 button in Live Text selection pill: %v", err)
+	if err := tt.Click("翻译选中文字"); err != nil {
+		t.Fatalf("expected 翻译选中文字 button in Live Text selection pill: %v", err)
 	}
 	// Drain micro-translation goroutine result across a couple of frames
 	for range 12 {
@@ -288,11 +295,11 @@ func TestOverlayTranslateInPlaceCoverModeToggleAndClickCopy(t *testing.T) {
 	}
 
 	// Switch to WeChat-style InPlace mode via sub-bar pill (0ms, no re-request!)
-	if err := tt.Click("原位"); err != nil {
-		t.Fatalf("click 原位 mode pill failed: %v", err)
+	if err := tt.Click("覆盖"); err != nil {
+		t.Fatalf("click 覆盖 mode pill failed: %v", err)
 	}
 	if !ov.pane.liveOCR.tx.InPlace || ov.pane.liveOCR.tx.ShowsFloatingLens() {
-		t.Fatalf("expected InPlace=true and floating Lens hidden after clicking 原位")
+		t.Fatalf("expected InPlace=true and floating Lens hidden after clicking 覆盖")
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("switching display mode must reuse translation without re-requesting, got %d calls", calls.Load())
@@ -318,11 +325,11 @@ func TestOverlayTranslateInPlaceCoverModeToggleAndClickCopy(t *testing.T) {
 	}
 
 	// Switch back to Lens mode cleanly
-	if err := tt.Click("译镜"); err != nil {
-		t.Fatalf("click 译镜 mode pill failed: %v", err)
+	if err := tt.Click("浮窗"); err != nil {
+		t.Fatalf("click 浮窗 mode pill failed: %v", err)
 	}
 	if ov.pane.liveOCR.tx.InPlace || !ov.pane.liveOCR.tx.ShowsFloatingLens() {
-		t.Fatalf("expected Lens mode restored after clicking 译镜")
+		t.Fatalf("expected Lens mode restored after clicking 浮窗")
 	}
 }
 
@@ -369,6 +376,76 @@ func TestBakeInPlaceTranslationsAndColumnSmoothing(t *testing.T) {
 	outlierSz := layouts[2].span.Size
 	if outlierSz > peerSz*1.15 {
 		t.Fatalf("expected column smoothing to pull outlier font size near peer %.2f, got %.2f", peerSz, outlierSz)
+	}
+
+	// 1b. Verify EN -> ZH optical sizing compensates for Latin TightenRectToInk height
+	// and DirectWrite CJK line-box leading:
+	// - 32px English H1 above multiple 15px body paragraphs keeps bold >=24px size (not flattened by smoother)
+	// - 16px English body (15px ink height) renders >=13.5px Chinese
+	// - Short DBNet-bloated sidebar labels ("Large", "Filter") clamp to realistic size instead of blowing up to 24px bold!
+	tsCJK := &translateState{
+		Active:  true,
+		InPlace: true,
+		Blocks: []ocr.TextBlock{
+			{
+				ID: 1, Text: "Using the Fetch API",
+				Rect: image.Rect(100, 40, 420, 68), SegRects: []image.Rectangle{image.Rect(100, 40, 420, 68)},
+				MedianLineH: 28,
+			},
+			{
+				ID: 2, Text: "The Fetch API provides a JavaScript interface for making HTTP requests.",
+				Rect: image.Rect(100, 96, 620, 111), SegRects: []image.Rectangle{image.Rect(100, 96, 620, 111)},
+				MedianLineH: 15,
+			},
+			{
+				ID: 3, Text: "Fetch is the modern replacement for XMLHttpRequest across browsers.",
+				Rect: image.Rect(100, 136, 620, 151), SegRects: []image.Rectangle{image.Rect(100, 136, 620, 151)},
+				MedianLineH: 15,
+			},
+			{
+				ID: 4, Text: "You can pass a Request object or URL string to configure the call.",
+				Rect: image.Rect(100, 176, 620, 191), SegRects: []image.Rectangle{image.Rect(100, 176, 620, 191)},
+				MedianLineH: 15,
+			},
+			{
+				ID: 5, Text: "Filter",
+				Rect: image.Rect(16, 40, 74, 77), SegRects: []image.Rectangle{image.Rect(16, 40, 74, 77)},
+				MedianLineH: 37,
+			},
+		},
+		InPlaceStyles: []inPlacePatchStyle{
+			{Bg: ui.RGB(24, 24, 27), Fg: ui.Hex("#F5F5F7"), LineHPx: 28},
+			{Bg: ui.RGB(24, 24, 27), Fg: ui.Hex("#F5F5F7"), LineHPx: 15},
+			{Bg: ui.RGB(24, 24, 27), Fg: ui.Hex("#F5F5F7"), LineHPx: 15},
+			{Bg: ui.RGB(24, 24, 27), Fg: ui.Hex("#F5F5F7"), LineHPx: 15},
+			sampleOneInPlaceBlockStyle(nil, image.Point{}, ocr.TextBlock{
+				Text: "Filter", Rect: image.Rect(16, 40, 74, 77),
+				SegRects: []image.Rectangle{image.Rect(16, 40, 74, 77)}, MedianLineH: 37,
+			}, true),
+		},
+		Translated: []string{
+			"使用 Fetch API",
+			"Fetch API 提供了一个 JavaScript 接口，用于发起 HTTP 请求。",
+			"Fetch 是跨浏览器替代 XMLHttpRequest 的现代方案。",
+			"您可以传入 Request 对象或 URL 字符串来配置请求。",
+			"筛选",
+		},
+		MatchedMarkers: true,
+	}
+	cjkLayouts := computeInPlaceLayouts(tsCJK, true, ui.Rect{W: 900, H: 300}, 0, 0, 1, 1, func(maxW float32, text string, size float32, weight int) (float32, float32) {
+		return ui.ShapeText(text, ui.Font{Size: size, Weight: weight}, maxW).Size()
+	})
+	if len(cjkLayouts) != 5 {
+		t.Fatalf("expected 5 CJK layouts, got %d", len(cjkLayouts))
+	}
+	if cjkLayouts[0].span.Size < 24.0 || cjkLayouts[0].span.Weight < 600 {
+		t.Fatalf("expected 32px English H1 above body peers -> >=24px bold Chinese, got size=%.1f weight=%d", cjkLayouts[0].span.Size, cjkLayouts[0].span.Weight)
+	}
+	if cjkLayouts[1].span.Size < 13.5 {
+		t.Fatalf("expected 16px English body (15px ink height) -> >=13.5px Chinese, got size=%.1f", cjkLayouts[1].span.Size)
+	}
+	if cjkLayouts[4].span.Size > 19.0 || cjkLayouts[4].span.Weight >= 600 {
+		t.Fatalf("expected DBNet-bloated short label 'Filter' (58x37) clamped below 19px normal weight, got size=%.1f weight=%d", cjkLayouts[4].span.Size, cjkLayouts[4].span.Weight)
 	}
 
 	// 2. Verify Overlay renderFinalSelection and Studio ExportComposite bake in-place
@@ -538,8 +615,120 @@ func TestTranslateSettingsTabRendersCleanly(t *testing.T) {
 	}
 	ed.OpenSettingsTab(settingsTabTranslate)
 	tt2 := newFastUITester(ed.View, 1180, 760)
-	if !tt2.HasText("OpenAI Responses 兼容") || !tt2.HasText("本机离线 · 零上传") || !tt2.HasText("已配置") {
-		t.Fatalf("expected local OpenAI Responses settings badges, got %q", tt2.Texts())
+	if !tt2.HasText("OpenAI Responses 兼容") || !tt2.HasText("模型名称") || !tt2.HasText("已配置") {
+		t.Fatalf("expected local OpenAI Responses settings controls, got %q", tt2.Texts())
+	}
+	if tt2.HasText("隐私与入口") || tt2.HasText("数据边界") {
+		t.Fatalf("expected explanatory privacy/manual section omitted from settings, got %q", tt2.Texts())
+	}
+}
+
+func TestTranslateLensCardHoverZeroHeightShiftAndTransitions(t *testing.T) {
+	// Verify hovering a translated paragraph card NEVER changes card height (zero flicker!)
+	// in both compact (<=3 blocks, no index badge) and multi-block (>3 blocks, with index
+	// badges) modes, and that copy confirmation + 对照 collapse transitions stay crash-free.
+	for _, tc := range []struct {
+		name       string
+		blockCount int
+		reduce     bool
+	}{
+		{"compact_2_blocks_no_index", 2, true},
+		{"multi_5_blocks_with_index", 5, true},
+		{"animated_transitions_enabled", 4, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := New()
+			ts := &translateState{
+				Active:         true,
+				TargetLang:     translate.LangZHCN,
+				MatchedMarkers: true,
+				HoveredBlock:   -1,
+				JumpToBlock:    -1,
+				CopiedBlock:    -1,
+			}
+			for i := range tc.blockCount {
+				rc := image.Rect(40, 40+i*48, 360, 72+i*48)
+				ts.Blocks = append(ts.Blocks, ocr.TextBlock{
+					ID:          i + 1,
+					Text:        fmt.Sprintf("Original English sentence %d for layout verification.", i+1),
+					Rect:        rc,
+					SegRects:    []image.Rectangle{rc},
+					MedianLineH: 16,
+				})
+				ts.Translated = append(ts.Translated, fmt.Sprintf("第 %d 段译文内容，用于验证悬停复制按钮不会引起卡片高度抖动。", i+1))
+			}
+
+			var copied string
+			view := func(c *ui.Context) {
+				ui.Box(c).Fill().Children(func() {
+					renderTranslateLens(c, a, ts, ui.Rect{X: 40, Y: 60, W: 360, H: 280}, 1120, 680, nil, glasswork.KindDark, translateLensCallbacks{
+						KeyPrefix:   "hover-test",
+						OnCopyBlock: func(s string) { copied = s },
+					})
+				})
+			}
+
+			tt := ui.NewTesterWith(view, 1120, 680, ui.TesterOptions{
+				Preferences: ui.Preferences{ReduceMotion: tc.reduce, ReduceTransparency: true},
+			})
+			tt.Advance(350 * time.Millisecond)
+
+			idleCard, ok := tt.Access("译文段落 1")
+			if !ok || idleCard.Bounds.H <= 0 {
+				t.Fatalf("expected 译文段落 1 in accessibility tree, ok=%v bounds=%+v", ok, idleCard.Bounds)
+			}
+
+			// Move pointer onto card 1 and verify height stays strictly invariant (zero jump/flicker).
+			cx := idleCard.Bounds.X + idleCard.Bounds.W*0.5
+			cy := idleCard.Bounds.Y + idleCard.Bounds.H*0.5
+			tt.Move(cx, cy)
+			tt.Advance(220 * time.Millisecond)
+
+			hovCard, ok := tt.Access("译文段落 1")
+			if !ok {
+				t.Fatalf("missing 译文段落 1 while hovered")
+			}
+			if diff := math.Abs(float64(hovCard.Bounds.H - idleCard.Bounds.H)); diff > 0.01 {
+				t.Fatalf("card height shifted on hover! idle=%.2f hovered=%.2f (diff=%.2f)", idleCard.Bounds.H, hovCard.Bounds.H, diff)
+			}
+			if ts.HoveredBlock != 0 {
+				t.Fatalf("expected ts.HoveredBlock=0 while hovering card 1, got %d", ts.HoveredBlock)
+			}
+
+			// Click the floating copy micro-button on card 1 and verify checkmark confirmation + height invariance.
+			copyBtn, ok := tt.Access("复制第 1 段译文")
+			if !ok || copyBtn.Bounds.W <= 0 {
+				t.Fatalf("expected floating copy button accessible while hovered, ok=%v bounds=%+v", ok, copyBtn.Bounds)
+			}
+			tt.ClickAt(copyBtn.Bounds.X+copyBtn.Bounds.W*0.5, copyBtn.Bounds.Y+copyBtn.Bounds.H*0.5)
+			tt.Advance(120 * time.Millisecond)
+			if copied != ts.Translated[0] {
+				t.Fatalf("copied = %q, want %q", copied, ts.Translated[0])
+			}
+			if ts.CopiedBlock != 0 {
+				t.Fatalf("expected ts.CopiedBlock=0 after clicking copy, got %d", ts.CopiedBlock)
+			}
+			afterCopyCard, _ := tt.Access("译文段落 1")
+			if diff := math.Abs(float64(afterCopyCard.Bounds.H - idleCard.Bounds.H)); diff > 0.01 {
+				t.Fatalf("card height shifted after copy click! idle=%.2f after=%.2f", idleCard.Bounds.H, afterCopyCard.Bounds.H)
+			}
+
+			// Toggle 对照 (ShowSource) on & off smoothly without panics.
+			if err := tt.Click("对照"); err != nil {
+				t.Fatalf("click 对照 failed: %v", err)
+			}
+			tt.Advance(260 * time.Millisecond)
+			if !ts.ShowSource || !tt.HasText("Original English sentence 1") {
+				t.Fatalf("expected source comparison visible after clicking 对照")
+			}
+			if err := tt.Click("对照"); err != nil {
+				t.Fatalf("second click 对照 failed: %v", err)
+			}
+			tt.Advance(260 * time.Millisecond)
+			if ts.ShowSource {
+				t.Fatalf("expected ShowSource false after second click")
+			}
+		})
 	}
 }
 
@@ -552,14 +741,14 @@ func TestTranslateLoadingPhasesProgressAndStopPreservesPartial(t *testing.T) {
 		StartedAt: now,
 		Blocks:    make([]ocr.TextBlock, 5),
 	}
-	if got := ts.LoadingStatusLabel(now.Add(500*time.Millisecond), false); got != "正在连接模型…" {
+	if got := ts.LoadingStatusLabel(now.Add(500*time.Millisecond), false); got != "正在翻译…" {
 		t.Fatalf("initial status = %q", got)
 	}
-	if got := ts.LoadingStatusLabel(now.Add(4*time.Second), false); got != "等待模型响应 · 4s" {
+	if got := ts.LoadingStatusLabel(now.Add(4*time.Second), false); got != "等待响应 · 4s" {
 		t.Fatalf("waiting status = %q", got)
 	}
 	ts.Thinking = true
-	if got := ts.LoadingStatusLabel(now.Add(6*time.Second), false); got != "模型思考中 · 6s" {
+	if got := ts.LoadingStatusLabel(now.Add(6*time.Second), false); got != "思考中 · 6s" {
 		t.Fatalf("thinking status = %q", got)
 	}
 	if got := ts.LoadingStatusLabel(now.Add(6*time.Second), true); got != "思考中 · 6s" {
@@ -575,7 +764,7 @@ func TestTranslateLoadingPhasesProgressAndStopPreservesPartial(t *testing.T) {
 	if got := ts.ProgressFraction(); got < 0.39 || got > 0.41 {
 		t.Fatalf("ProgressFraction = %.3f, want 0.40", got)
 	}
-	if got := ts.LoadingStatusLabel(now.Add(9*time.Second), false); got != "流式译出 2 / 5 段 · 9s" {
+	if got := ts.LoadingStatusLabel(now.Add(9*time.Second), false); got != "已译出 2 / 5 段 · 9s" {
 		t.Fatalf("streaming status = %q", got)
 	}
 	if got := ts.LoadingStatusLabel(now.Add(9*time.Second), true); got != "译出 2/5 · 9s" {
@@ -710,35 +899,35 @@ func TestTranslateModeAndLanguageSwitchingReusesCacheZeroReRequests(t *testing.T
 		t.Fatalf("译文 -> 原文 -> 译文 re-translated! calls = %d, want 1", got)
 	}
 
-	// 3. Switch 译镜 -> 原位 (finer row grouping: at most +1 request once) -> 译镜 (0ms cached!) -> 原位 (0ms cached!) -> 原文 -> 译文 (0ms cached!).
-	if err := tt.Click("原位"); err != nil {
-		t.Fatalf("click 原位 failed: %v", err)
+	// 3. Switch 浮窗 -> 覆盖 (finer row grouping: at most +1 request once) -> 浮窗 (0ms cached!) -> 覆盖 (0ms cached!) -> 原文 -> 译文 (0ms cached!).
+	if err := tt.Click("覆盖"); err != nil {
+		t.Fatalf("click 覆盖 failed: %v", err)
 	}
 	waitDone()
 	afterInPlace := calls.Load()
 	if afterInPlace > 2 {
-		t.Fatalf("unexpected call count after first 译镜 -> 原位: %d", afterInPlace)
+		t.Fatalf("unexpected call count after first 浮窗 -> 覆盖: %d", afterInPlace)
 	}
-	if err := tt.Click("译镜"); err != nil {
-		t.Fatalf("click 译镜 failed: %v", err)
+	if err := tt.Click("浮窗"); err != nil {
+		t.Fatalf("click 浮窗 failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("原位"); err != nil {
-		t.Fatalf("click 原位 second time failed: %v", err)
+	if err := tt.Click("覆盖"); err != nil {
+		t.Fatalf("click 覆盖 second time failed: %v", err)
 	}
 	tt.Frame()
 	if err := tt.Click("原文"); err != nil {
-		t.Fatalf("click 原文 from 原位 failed: %v", err)
+		t.Fatalf("click 原文 from 覆盖 failed: %v", err)
 	}
 	if err := tt.Click("译文"); err != nil {
-		t.Fatalf("click 译文 back to 原位 failed: %v", err)
+		t.Fatalf("click 译文 back to 覆盖 failed: %v", err)
 	}
 	tt.Frame()
 	if got := calls.Load(); got != afterInPlace {
-		t.Fatalf("subsequent 原位 <-> 译镜 / 原文 <-> 译文 toggles re-translated! calls=%d want=%d", got, afterInPlace)
+		t.Fatalf("subsequent 覆盖 <-> 浮窗 / 原文 <-> 译文 toggles re-translated! calls=%d want=%d", got, afterInPlace)
 	}
 
-	// 4. Starting directly in 原位 and switching 原位 -> 译镜 must trigger 0 extra requests!
+	// 4. Starting directly in 覆盖 and switching 覆盖 -> 浮窗 must trigger 0 extra requests!
 	ov.pane.liveOCR.tx.Reset()
 	a.SetTranslateDisplayMode(translate.DisplayModeInPlace)
 	baseCalls := calls.Load()
@@ -747,12 +936,12 @@ func TestTranslateModeAndLanguageSwitchingReusesCacheZeroReRequests(t *testing.T
 	if got := calls.Load(); got != baseCalls+1 {
 		t.Fatalf("initial InPlace translate calls = %d, want %d", got, baseCalls+1)
 	}
-	if err := tt.Click("译镜"); err != nil {
-		t.Fatalf("click 译镜 from InPlace failed: %v", err)
+	if err := tt.Click("浮窗"); err != nil {
+		t.Fatalf("click 浮窗 from InPlace failed: %v", err)
 	}
 	tt.Frame()
 	if got := calls.Load(); got != baseCalls+1 {
-		t.Fatalf("原位 -> 译镜 unexpectedly re-translated! calls=%d want=%d", got, baseCalls+1)
+		t.Fatalf("覆盖 -> 浮窗 unexpectedly re-translated! calls=%d want=%d", got, baseCalls+1)
 	}
 
 	// 5. Cycling target language to EN and back to ZH-CN reuses cached ZH-CN (0 extra request on return).
@@ -932,7 +1121,7 @@ func TestTranslateVisualPreviews(t *testing.T) {
 	if !ovIn.pane.liveOCR.tx.InPlace || ovIn.pane.liveOCR.tx.ShowsFloatingLens() {
 		t.Fatalf("expected InPlace preview without floating lens")
 	}
-	if !ttIn.HasText("原位") || !ttIn.HasText("复制译文") {
+	if !ttIn.HasText("覆盖") || !ttIn.HasText("复制译文") {
 		t.Fatalf("translate_inplace_fullscreen missing subbar controls, got: %q", ttIn.Texts())
 	}
 	savePNG("translate_inplace_fullscreen.png", ttIn.Image())

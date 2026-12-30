@@ -145,6 +145,81 @@ func TestGroupLinesSeparatesInterleavedListAndPreventsSnowball(t *testing.T) {
 	}
 }
 
+func TestGroupLinesIntoBlocksKeepsWrappedProseTogetherWithTightInkJitter(t *testing.T) {
+	// Simulate a localized 3-paragraph article capture (16px CSS font, line-height 1.7 -> 27px pitch)
+	// where TightenRectToInk produces 16px on lines with descenders and 12px on descender-free lines
+	// (ratio 1.33, gapY 12-14px). Each paragraph must stay intact rather than breaking line-by-line,
+	// while real paragraph breaks (28px gap + short trailing line) stay separate.
+	words := []winapi.OCRWord{
+		// Paragraph 1 (3 lines: 16px, 12px, 15px; pitch 27px)
+		{Text: "Fetch", Rect: image.Rect(100, 40, 150, 56)},
+		{Text: "is", Rect: image.Rect(156, 40, 174, 56)},
+		{Text: "the", Rect: image.Rect(180, 40, 210, 56)},
+		{Text: "modern", Rect: image.Rect(216, 40, 286, 56)},
+		{Text: "replacement", Rect: image.Rect(292, 40, 410, 56)},
+		{Text: "for", Rect: image.Rect(416, 40, 444, 56)},
+		{Text: "XMLHttpRequest", Rect: image.Rect(450, 40, 610, 56)},
+		// Line 2 (descender-free tightened to 12px -> gapY = 69-56 = 13px, ratio = 16/12 = 1.33)
+		{Text: "callbacks", Rect: image.Rect(101, 69, 185, 81)},
+		{Text: "and", Rect: image.Rect(191, 69, 224, 81)},
+		{Text: "it", Rect: image.Rect(230, 69, 244, 81)},
+		{Text: "is", Rect: image.Rect(250, 69, 266, 81)},
+		{Text: "integrated", Rect: image.Rect(272, 69, 370, 81)},
+		{Text: "with", Rect: image.Rect(376, 69, 416, 81)},
+		{Text: "modern", Rect: image.Rect(422, 69, 494, 81)},
+		{Text: "features", Rect: image.Rect(500, 69, 595, 81)},
+		// Line 3 (short final line ending paragraph 1)
+		{Text: "such", Rect: image.Rect(100, 95, 144, 110)},
+		{Text: "as", Rect: image.Rect(150, 95, 172, 110)},
+		{Text: "CORS.", Rect: image.Rect(178, 95, 234, 110)},
+
+		// Paragraph 2 (separated by 28px paragraph break)
+		{Text: "With", Rect: image.Rect(100, 138, 142, 154)},
+		{Text: "the", Rect: image.Rect(148, 138, 178, 154)},
+		{Text: "Fetch", Rect: image.Rect(184, 138, 236, 154)},
+		{Text: "API", Rect: image.Rect(242, 138, 278, 154)},
+		{Text: "you", Rect: image.Rect(284, 138, 320, 154)},
+		{Text: "make", Rect: image.Rect(326, 138, 378, 154)},
+		{Text: "requests", Rect: image.Rect(384, 138, 466, 154)},
+		{Text: "easily", Rect: image.Rect(472, 138, 530, 154)},
+		{Text: "today", Rect: image.Rect(536, 138, 602, 154)},
+		{Text: "across", Rect: image.Rect(100, 166, 160, 178)},
+		{Text: "window", Rect: image.Rect(166, 166, 236, 178)},
+		{Text: "contexts.", Rect: image.Rect(242, 166, 324, 178)},
+	}
+
+	lines := GroupWordsIntoLines(words)
+	lensBlocks := GroupLinesIntoBlocks(lines)
+	if len(lensBlocks) != 2 {
+		t.Fatalf("expected 2 merged prose paragraphs in Lens mode, got %d: %+v", len(lensBlocks), lensBlocks)
+	}
+	if !strings.Contains(lensBlocks[0].Text, "CORS.") || !strings.Contains(lensBlocks[1].Text, "contexts.") {
+		t.Fatalf("paragraphs lost trailing lines: %+v", lensBlocks)
+	}
+	inPlaceBlocks := GroupLinesForInPlace(lines)
+	if len(inPlaceBlocks) != 2 {
+		t.Fatalf("expected 2 merged prose paragraphs in InPlace mode, got %d: %+v", len(inPlaceBlocks), inPlaceBlocks)
+	}
+
+	// Verify that a full-width paragraph ending (e.g. MDN paragraph 4) does NOT fuse across
+	// a real paragraph margin into the next paragraph, even on raw unclipped PP-OCRv6 boxes
+	// (24px box height, 28px internal pitch, 44px paragraph break pitch).
+	unclipped := []winapi.OCRWord{
+		{Text: "The fetch() function returns a Promise representing the", Rect: image.Rect(24, 343, 787, 368)},
+		{Text: "server response and lets you extract the body in", Rect: image.Rect(24, 372, 759, 395)},
+		{Text: "various formats including text and JSON on the response.", Rect: image.Rect(24, 399, 729, 424)},
+		// Real paragraph break (pitch 44px vs internal 28px -> 1.57x > 1.28x!)
+		{Text: "Here is a minimal function that uses fetch() on a server:", Rect: image.Rect(24, 444, 688, 467)},
+	}
+	uLines := GroupWordsIntoLines(unclipped)
+	if got := GroupLinesIntoBlocks(uLines); len(got) != 2 {
+		t.Fatalf("expected full-width paragraph ending to break across paragraph margin in Lens, got %d: %+v", len(got), got)
+	}
+	if got := GroupLinesForInPlace(uLines); len(got) != 2 {
+		t.Fatalf("expected full-width paragraph ending to break across paragraph margin in InPlace, got %d: %+v", len(got), got)
+	}
+}
+
 func TestGroupLinesIntoBlocksConsolidatesHugeWebpage(t *testing.T) {
 	// Generate 40 separated blocks across a tall full-page capture; consolidation must cap at MaxTranslateBlocks.
 	var words []winapi.OCRWord

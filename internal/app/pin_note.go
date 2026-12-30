@@ -249,7 +249,7 @@ func (a *App) OpenTranslatePin(img *image.RGBA, pngBytes []byte, translated, sou
 		}
 	}
 	if dirLabel == "" {
-		dirLabel = "AI 译文"
+		dirLabel = "译文"
 	}
 	cardW, cardH := computeTranslatePinSize(trimmed)
 	x, y := centeredWindowPosition(displayWorkArea(activeDisplay()), cardW, cardH)
@@ -721,13 +721,13 @@ func (p *PinWindow) renderTranslatePinView(c *ui.Context, hovered bool) {
 		case p.liveOCR.Loading:
 			statusBody = "正在识别贴图文字…"
 		case p.liveOCR.tx.NotConfigured:
-			statusBody = "尚未配置当前翻译服务，请前往「设置 › 翻译」配置或切换免费 Google 翻译。"
+			statusBody = "当前翻译服务尚未配置，请前往「设置 › 翻译」配置或改用免费 Google 翻译。"
 		case p.liveOCR.tx.ErrMsg != "":
 			statusBody = p.liveOCR.tx.ErrMsg
 		case p.liveOCR.ErrMsg != "":
 			statusBody = p.liveOCR.ErrMsg
 		default:
-			statusBody = "流式翻译中…"
+			statusBody = "正在翻译…"
 		}
 	}
 

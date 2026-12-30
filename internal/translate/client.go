@@ -175,7 +175,7 @@ func TranslateBlocksStream(
 		return translateGoogleBlocks(ctx, r, sources, target, onUpdate)
 	}
 	if !r.IsConfigured() {
-		return StreamUpdate{}, errors.New("请先在「设置 › 翻译」配置模型，或改用免费 Google 翻译")
+		return StreamUpdate{}, errors.New("请先在「设置 › 翻译」配置服务，或改用免费 Google 翻译")
 	}
 
 	// Single-block fast path: simpler prompt, higher compliance on small local models.
@@ -317,7 +317,7 @@ func TranslateTextStreamWithStatus(
 		return translateGoogleText(ctx, r, trimmed, target, onUpdate)
 	}
 	if !r.IsConfigured() {
-		return "", errors.New("请先在「设置 › 翻译」配置模型，或改用免费 Google 翻译")
+		return "", errors.New("请先在「设置 › 翻译」配置服务，或改用免费 Google 翻译")
 	}
 	if rs := []rune(trimmed); len(rs) > MaxInputRunes {
 		trimmed = string(rs[:MaxInputRunes]) + "…"
@@ -616,7 +616,7 @@ func streamResponsesCompletion(
 			if ev.Message != "" {
 				return errors.New(ev.Message)
 			}
-			return errors.New("Responses 流式接口返回错误")
+			return errors.New("翻译接口返回错误")
 		default:
 			if ev.Error != nil && ev.Error.Message != "" {
 				return errors.New(ev.Error.Message)
@@ -627,7 +627,7 @@ func streamResponsesCompletion(
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("读取流式翻译中断：%w", err)
+		return fmt.Errorf("翻译传输中断：%w", err)
 	}
 	return nil
 }
@@ -753,7 +753,7 @@ func streamChatCompletion(
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("读取流式翻译中断：%w", err)
+		return fmt.Errorf("翻译传输中断：%w", err)
 	}
 	return nil
 }
@@ -783,7 +783,7 @@ func friendlyHTTPError(status int, body []byte) error {
 		}
 		return errors.New("无访问权限或余额不足（403）")
 	case http.StatusNotFound:
-		return errors.New("接口地址或模型名称不存在（404），请检查 Base URL 与模型名")
+		return errors.New("接口地址或模型名称不存在（404），请检查接口地址与模型名称")
 	case http.StatusTooManyRequests:
 		return errors.New("请求过于频繁或额度不足（429），请稍后重试")
 	default:

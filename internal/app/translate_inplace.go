@@ -138,18 +138,57 @@ func estimateBlockLineHeightPx(blk ocr.TextBlock) float32 {
 		lineH = float32(blk.Rect.Dy())
 	}
 
-	// Sanity guard against vertically fused multi-line OCR boxes (e.g. a 150px-tall
-	// box holding 80 characters cannot have 150px font height): compare against
-	// typical glyph width of a single line.
-	runeCnt := len([]rune(strings.TrimSpace(blk.Text)))
-	if runeCnt >= 10 && blk.Rect.Dx() > 0 {
-		avgCharW := float32(blk.Rect.Dx()) / float32(runeCnt)
-		maxPlausible := clamp32(avgCharW*2.4, 14, 28)
-		if lineH > maxPlausible*1.35 {
-			lineH = clamp32(avgCharW*1.85, 13, 24)
+	// Sanity guard against vertically fused or DBNet-unclipped single-line OCR boxes
+	// (e.g. a 23-37px box around 10-14px sidebar/list text): compare against typical
+	// single-line glyph width (~0.52*F for Latin, ~1.0*F for CJK). Checking from >=4
+	// runes catches short bloated labels ("Filter", "Large", "Wide", "Guides") while
+	// normalizing by line count prevents wrapped prose paragraphs from shrinking!
+	trimmed := strings.TrimSpace(blk.Text)
+	lineCnt := max(1, len(blk.SegRects))
+	runesPerLine := float32(len([]rune(trimmed))) / float32(lineCnt)
+	if runesPerLine >= 4 && blk.Rect.Dx() > 0 {
+		avgCharW := float32(blk.Rect.Dx()) / runesPerLine
+		widthScale := float32(2.15)
+		targetScale := float32(1.85)
+		if hasCJKRunes(trimmed) {
+			widthScale = 1.45
+			targetScale = 1.15
+		}
+		maxPlausible := clamp32(avgCharW*widthScale, 11, 44)
+		if lineH > maxPlausible*1.22 {
+			lineH = clamp32(avgCharW*targetScale, 10, 38)
 		}
 	}
-	return clamp32(lineH, 10, 36)
+	// For multi-line wrapped prose blocks, line-to-line center pitch is far more
+	// stable than individual TightenRectToInk box heights (which jitter by ±4px
+	// depending on ascenders/descenders). Anchor lineH near pitch*0.64 (~1/1.55
+	// typical web line-height) so consecutive paragraphs share one uniform font size.
+	if len(blk.SegRects) >= 2 {
+		var pitches []int
+		for i := 0; i+1 < len(blk.SegRects); i++ {
+			midA := (blk.SegRects[i].Min.Y + blk.SegRects[i].Max.Y) / 2
+			midB := (blk.SegRects[i+1].Min.Y + blk.SegRects[i+1].Max.Y) / 2
+			if d := midB - midA; d >= 11 && d <= 64 {
+				pitches = append(pitches, d)
+			}
+		}
+		if len(pitches) > 0 {
+			slices.Sort(pitches)
+			pitch := float32(pitches[len(pitches)/2])
+			estFromPitch := clamp32(pitch*0.64, 12, 34)
+			lineH = clamp32(lineH, estFromPitch*0.92, estFromPitch*1.08)
+		}
+	}
+	return clamp32(lineH, 10, 44)
+}
+
+func hasCJKRunes(s string) bool {
+	for _, r := range s {
+		if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+			return true
+		}
+	}
+	return false
 }
 
 type inPlaceBlockLayout struct {
@@ -244,17 +283,37 @@ func computeInPlaceLayouts(
 
 		lineHDip := style.LineHPx * sy
 		blkHDip := float32(blk.Rect.Dy()) * sy
-		isSingle := len(blk.SegRects) <= 1 && blkHDip <= lineHDip*1.95
+		// A block with a single OCR line segment is always single-line even when DBNet
+		// vertical unclip padding inflated blkHDip above the width-clamped lineHDip.
+		isSingle := len(blk.SegRects) == 1 || (len(blk.SegRects) == 0 && blkHDip <= lineHDip*1.95)
 		effLineH := min(lineHDip, blkHDip)
 
-		padX := clamp32(r.W*0.03, 2.0, 6.0)
-		padY := clamp32(r.H*0.06, 1.5, 4.0)
+		padX := clamp32(r.W*0.025, 2.0, 5.5)
+		padY := clamp32(r.H*0.04, 1.0, 3.0)
+		isCJKTx := hasCJKRunes(txText)
 		minFont := float32(9.5)
-		if isSingle && blkHDip <= 18 {
-			padY = clamp32(r.H*0.04, 0.5, 1.5)
-			minFont = 8.0
+		if isCJKTx {
+			minFont = 10.5
 		}
-		baseSize := clamp32(effLineH*0.74, minFont, 22)
+		if isSingle && blkHDip <= 16 {
+			padY = clamp32(r.H*0.03, 0.5, 1.2)
+			minFont = 8.5
+		}
+		// TightenRectToInk trims Latin OCR boxes down to tight ink height (~0.75-0.88x
+		// of CSS font-size), whereas CJK glyphs occupy a compact square em-box with taller
+		// DirectWrite line-box leading. Scale CJK target size cleanly to match the source
+		// optical height instead of double-shrinking English -> Chinese text.
+		sizeRatio := float32(0.84)
+		if isCJKTx {
+			sizeRatio = 0.92
+			// Latin lines without descenders (e.g. "Code", "Using the Fetch API", ALL CAPS)
+			// tighten shorter (~0.72x CSS font-size), so give a modest optical boost when
+			// not on ultra-dense 10px lists.
+			if isSingle && blkHDip >= 15 && !hasLatinDescender(blk.Text) {
+				sizeRatio = 0.97
+			}
+		}
+		baseSize := clamp32(effLineH*sizeRatio, minFont, 32)
 
 		cands = append(cands, candidate{
 			idx:      bi,
@@ -291,7 +350,13 @@ func computeInPlaceLayouts(
 			for j := range cands {
 				cj := &cands[j]
 				sj := rawSizes[j]
-				if max(si, sj)/max(float32(1), min(si, sj)) > 1.80 {
+				// Keep single-line labels/headings separate from multi-line prose paragraphs,
+				// and cap peer ratio at 1.60x so H1/H2 headings are never flattened to body
+				// size while noisy single-line table/sidebar outliers still smooth cleanly.
+				if ci.isSingle != cj.isSingle {
+					continue
+				}
+				if max(si, sj)/max(float32(1), min(si, sj)) > 1.60 {
 					continue
 				}
 				cyj := cj.rect.Y + cj.rect.H*0.5
@@ -319,7 +384,7 @@ func computeInPlaceLayouts(
 				}
 			}
 			if float64(inBand)/float64(len(peers)) >= 0.65 {
-				ci.baseSize = clamp32(si, max(ci.minFont, med*0.92), min(float32(22), med*1.08))
+				ci.baseSize = clamp32(si, max(ci.minFont, med*0.92), min(float32(32), med*1.08))
 			}
 		}
 	}
@@ -340,42 +405,35 @@ func computeInPlaceLayouts(
 
 		if c.txText != "" {
 			weight := 450
-			if c.isSingle && c.baseSize >= 18.5 && len([]rune(c.blk.Text)) <= 48 {
+			if c.isSingle && c.baseSize >= 21.0 && len([]rune(c.blk.Text)) <= 60 {
 				weight = 650
-			} else if c.isSingle && c.baseSize >= 14.5 && len([]rune(c.blk.Text)) <= 64 {
+			} else if c.isSingle && c.baseSize >= 18.0 && len([]rune(c.blk.Text)) <= 48 {
 				weight = 500
 			}
 
 			innerW := max(float32(20), r.W-c.padX*2)
 			span := ui.Span{Text: c.txText, Size: c.baseSize, Weight: weight, Color: c.style.Fg}
 			tw, th := measure(innerW, span.Text, span.Size, span.Weight)
-
-			// Step down font size cleanly if text overflows vertically inside the OCR box.
-			for _, scale := range []float32{0.88, 0.78, 0.70, 0.62} {
-				if th <= r.H-c.padY*2+1 {
-					break
-				}
-				nextSz := max(c.minFont, c.baseSize*scale)
-				if nextSz >= span.Size-0.2 {
-					break
-				}
-				span.Size = nextSz
-				tw, th = measure(innerW, span.Text, span.Size, span.Weight)
+			_, oneLineH := measure(1e6, "测", span.Size, span.Weight)
+			if oneLineH < span.Size {
+				oneLineH = span.Size * 1.25
 			}
 
-			// For short single-line labels, try modest rightward expansion bounded by neighbors.
-			if th > r.H-c.padY*2+1 && c.isSingle {
+			// For single-line labels that wrapped horizontally, try modest rightward expansion
+			// into empty neighbor space FIRST before shrinking the font size, leaving room
+			// for any icon sitting just left of the neighbor column!
+			if c.isSingle && th > oneLineH*1.35 {
 				maxRight := regionDip.X + regionDip.W - 4
 				for oi, other := range rawRects {
 					if oi == c.idx || other.W <= 0 {
 						continue
 					}
 					if other.X >= r.X+r.W-2 && other.Y < r.Y+r.H && other.Y+other.H > r.Y {
-						maxRight = min(maxRight, other.X-4)
+						maxRight = min(maxRight, other.X-20)
 					}
 				}
 				availW := maxRight - r.X
-				desiredW := min(availW, max(r.W, min(r.W*1.6, r.W+100)))
+				desiredW := min(availW, max(r.W, min(r.W*1.40, r.W+56)))
 				if desiredW > r.W+4 {
 					newInner := max(float32(20), desiredW-c.padX*2)
 					tw2, th2 := measure(newInner, span.Text, span.Size, span.Weight)
@@ -387,7 +445,37 @@ func computeInPlaceLayouts(
 				}
 			}
 
-			// Expand patch height slightly if needed so translated lines never get sliced off.
+			// Compute vertical fit budget:
+			// - Single-line CJK blocks should NOT shrink just because DirectWrite's line-box
+			//   leading (~1.33x em) is 2-3px taller than the ink-tightened Latin OCR box;
+			//   shrink only if the label actually wrapped onto multiple lines!
+			// - Multi-line blocks get a small leading slack (0.28 * oneLineH) so 2-line CJK
+			//   paragraphs keep full readable size inside 2-line English boxes.
+			fitsBox := func(curH, lineH float32) bool {
+				if c.isSingle {
+					return curH <= lineH*1.35
+				}
+				return curH <= r.H-c.padY*2+lineH*0.28
+			}
+
+			for _, scale := range []float32{0.90, 0.82, 0.74, 0.66} {
+				if fitsBox(th, oneLineH) {
+					break
+				}
+				nextSz := max(c.minFont, c.baseSize*scale)
+				if nextSz >= span.Size-0.2 {
+					break
+				}
+				span.Size = nextSz
+				tw, th = measure(innerW, span.Text, span.Size, span.Weight)
+				_, oneLineH = measure(1e6, "测", span.Size, span.Weight)
+				if oneLineH < span.Size {
+					oneLineH = span.Size * 1.25
+				}
+			}
+
+			// Expand patch height slightly if needed so translated lines never get sliced off
+			// (vertical collision guard below trims any extra expansion against lower neighbors).
 			if needH := th + c.padY*2; needH > r.H {
 				maxH := max(r.H, regionDip.Y+regionDip.H-r.Y-3)
 				r.H = min(needH, maxH)
@@ -444,12 +532,15 @@ func computeInPlaceLayouts(
 				}
 			}
 
-			// Split overlapping text slots cleanly between stacked dense rows.
+			// Split overlapping text slots cleanly between stacked dense rows using their
+			// original OCR box centers so expanded cover height never skews the split line.
 			uBot := upper.textRect.Y + upper.textRect.H
 			lTop := lower.textRect.Y
-			if uBot > lTop+0.5 && upper.singleLine && lower.singleLine {
-				uMid := upper.textRect.Y + upper.textRect.H*0.5
-				lMid := lower.textRect.Y + lower.textRect.H*0.5
+			if uBot > lTop-1.0 && upper.singleLine && lower.singleLine {
+				origU := rawRects[upper.idx]
+				origL := rawRects[lower.idx]
+				uMid := origU.Y + origU.H*0.5
+				lMid := origL.Y + origL.H*0.5
 				if lMid-uMid >= 5 {
 					splitY := (uMid + lMid) * 0.5
 					newUH := max(float32(7.5), splitY-upper.textRect.Y-0.5)
@@ -463,9 +554,12 @@ func computeInPlaceLayouts(
 							return
 						}
 						innerW := max(float32(16), lay.textRect.W-lay.padX*2)
-						availH := max(float32(7.5), lay.textRect.H-0.5)
-						for lay.textH > availH && lay.span.Size > 6.5 {
-							lay.span.Size = max(float32(6.5), lay.span.Size-0.6)
+						// DirectWrite CJK line-box height (~1.33x em) includes ~22% blank top/bottom
+						// leading, so allowing textH <= slotH*1.12 keeps actual glyph ink comfortably
+						// separated while preventing dense lists from collapsing into tiny ants.
+						availH := max(float32(8.0), lay.textRect.H*1.12)
+						for lay.textH > availH && lay.span.Size > 7.5 {
+							lay.span.Size = max(float32(7.5), lay.span.Size-0.6)
 							lay.textW, lay.textH = measure(innerW, lay.span.Text, lay.span.Size, lay.span.Weight)
 						}
 					}
@@ -555,15 +649,46 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 		accentRim = ui.Hex("#7FB0FF").Alpha(0.95)
 	}
 
+	const revealDuration = 220 * time.Millisecond
+	now := time.Now()
+	anyRevealing := false
+	blockReveal := func(idx int) float32 {
+		if reduceMotion || idx < 0 || idx >= len(ts.blockRevealAt) || ts.blockRevealAt[idx].IsZero() {
+			return 1
+		}
+		dt := now.Sub(ts.blockRevealAt[idx])
+		if dt <= 0 {
+			anyRevealing = true
+			return 0
+		}
+		if dt >= revealDuration {
+			return 1
+		}
+		anyRevealing = true
+		u := float32(dt) / float32(revealDuration)
+		inv := 1 - u
+		return 1 - inv*inv*inv
+	}
+
 	// Pass 1: Paint ALL background cover patches first so adjacent overlapping OCR
 	// boxes (common on dense lists like Hacker News) never erase each other's text.
 	// Unloaded trailing blocks during streaming stay softly translucent so original text
-	// remains faintly visible until each translated block lands.
+	// remains faintly visible until each translated block lands; newly arrived blocks
+	// solidify smoothly over 220ms.
 	for _, lay := range layouts {
 		r := lay.rect
 		rad := clamp32(min(r.W, r.H)*0.18, 2.0, 6.0)
 		if lay.loaded {
-			pt.Fill(r, lay.style.Bg, rad)
+			p := blockReveal(lay.idx)
+			bgAlpha := p
+			if isBusy {
+				bgAlpha = 0.52 + 0.48*p
+			}
+			if bgAlpha >= 0.999 {
+				pt.Fill(r, lay.style.Bg, rad)
+			} else if bgAlpha > 0.01 {
+				pt.Fill(r, lay.style.Bg.Alpha(bgAlpha), rad)
+			}
 		} else {
 			pt.Fill(r, lay.style.Bg.Alpha(0.52), rad)
 			pt.Stroke(r, lay.style.Border, rad, 1.0)
@@ -574,12 +699,16 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 	hasUnloaded := false
 	shimmerCycle := float64(0)
 	if !reduceMotion && isBusy {
-		shimmerCycle = math.Mod(float64(time.Now().UnixMilli())/float64(translateShimmerPeriod.Milliseconds()), 1.0)
+		shimmerCycle = math.Mod(float64(now.UnixMilli())/float64(translateShimmerPeriod.Milliseconds()), 1.0)
 	}
 	for i, lay := range layouts {
 		r := lay.rect
 		rad := clamp32(min(r.W, r.H)*0.18, 2.0, 6.0)
 		if lay.loaded {
+			p := blockReveal(lay.idx)
+			if p <= 0.02 {
+				continue
+			}
 			tr := lay.textRect
 			if tr.W <= 0 || tr.H <= 0 {
 				tr = r
@@ -596,8 +725,13 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 				cBot := max(r.Y+r.H, ty+lay.textH+1)
 				clipR = ui.Rect{X: r.X, Y: cTop, W: r.W, H: cBot - cTop}
 			}
+			span := lay.span
+			if p < 0.999 {
+				ty += (1 - p) * 2.5
+				span.Color = span.Color.Alpha(p)
+			}
 			pt.Clip(clipR, rad, func() {
-				pt.RichText(tx, ty, innerW, lay.span)
+				pt.RichText(tx, ty, innerW, span)
 			})
 			if lay.idx == hovIdx {
 				pt.Stroke(r, accentRim, rad, 1.5)
@@ -632,7 +766,11 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 
 	if isBusy {
 		drawInPlaceProgressHairline(pt, regionDip, ts.ProgressFraction(), s.DarkBg, ts.Thinking, reduceMotion, ts.StartedAt)
-		if hasUnloaded && !reduceMotion {
+	}
+	if !reduceMotion {
+		if anyRevealing {
+			pt.After(16 * time.Millisecond)
+		} else if isBusy && hasUnloaded {
 			pt.After(33 * time.Millisecond)
 		}
 	}
@@ -843,4 +981,8 @@ func isPureASCIIAlphaNum(s string) bool {
 		}
 	}
 	return len(s) > 0
+}
+
+func hasLatinDescender(s string) bool {
+	return strings.ContainsAny(s, "gjpqy")
 }

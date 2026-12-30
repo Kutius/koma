@@ -1153,7 +1153,10 @@ func buildLiveTextLinesWithOffset(words []winapi.OCRWord, srcOffset, coordOffset
 				bounds.Max.Y = tight.Max.Y
 			}
 		}
-		vis := buildVisualSegments(ln.Runes, ln.Boxes, bounds)
+		// Keep RuneBoxes at their original OCR coordinates (required by Live Text / KomaCut
+		// contracts) while tightening each horizontal column segment's VisualRect to its own
+		// true ink height so multi-column rows don't cross-pollute vertical bounds.
+		vis := buildVisualSegments(ln.Runes, ln.Boxes, bounds, srcImg)
 		boxes := ln.Boxes
 		if coordOffset != (image.Point{}) {
 			dx := float64(coordOffset.X)
@@ -1185,20 +1188,38 @@ func buildLiveTextLinesWithOffset(words []winapi.OCRWord, srcOffset, coordOffset
 
 // buildVisualSegments splits a reading line into contiguous highlight rectangles
 // whenever a wide column gutter separates blocks (e.g. side-by-side KPI cards or
-// table columns), while keeping normal word spaces merged into one smooth band.
-func buildVisualSegments(runes []rune, boxes []ocr.RuneBox, bounds image.Rectangle) []image.Rectangle {
+// table columns), tightening each segment's Y independently against srcImg when
+// available while keeping normal word spaces merged into one smooth band.
+func buildVisualSegments(runes []rune, boxes []ocr.RuneBox, bounds image.Rectangle, srcImg *image.RGBA) []image.Rectangle {
 	if len(boxes) == 0 || bounds.Empty() {
 		return nil
 	}
-	gutter := math.Max(14.0, float64(bounds.Dy())*1.4)
+	gutter := math.Max(14.0, math.Min(24.0, float64(bounds.Dy())*1.15))
 	var segs []image.Rectangle
 	segX0 := -1.0
 	segX1 := -1.0
+	segY0 := bounds.Max.Y
+	segY1 := bounds.Min.Y
 	flush := func() {
 		if segX1 > segX0 && segX0 >= 0 {
-			segs = append(segs, image.Rect(int(math.Floor(segX0)), bounds.Min.Y, int(math.Ceil(segX1)), bounds.Max.Y))
+			y0, y1 := segY0, segY1
+			if y1 <= y0 {
+				y0, y1 = bounds.Min.Y, bounds.Max.Y
+			}
+			rc := image.Rect(int(math.Floor(segX0)), y0, int(math.Ceil(segX1)), y1)
+			if srcImg != nil && !rc.Empty() {
+				if tight := redact.TightenRectToInk(srcImg, rc); !tight.Empty() && tight.Dy() >= 6 {
+					rc.Min.Y = tight.Min.Y
+					rc.Max.Y = tight.Max.Y
+				}
+			} else {
+				rc.Min.Y = bounds.Min.Y
+				rc.Max.Y = bounds.Max.Y
+			}
+			segs = append(segs, rc)
 		}
 		segX0, segX1 = -1, -1
+		segY0, segY1 = bounds.Max.Y, bounds.Min.Y
 	}
 	for i, b := range boxes {
 		if i < len(runes) && unicode.IsSpace(runes[i]) {
@@ -1207,15 +1228,29 @@ func buildVisualSegments(runes []rune, boxes []ocr.RuneBox, bounds image.Rectang
 			}
 			continue
 		}
+		by0, by1 := b.Y0, b.Y1
+		if by1 <= by0 {
+			by0, by1 = bounds.Min.Y, bounds.Max.Y
+		}
 		if segX0 < 0 {
 			segX0, segX1 = b.X0, b.X1
+			segY0, segY1 = by0, by1
 			continue
 		}
 		if b.X0-segX1 > gutter {
 			flush()
 			segX0, segX1 = b.X0, b.X1
-		} else if b.X1 > segX1 {
-			segX1 = b.X1
+			segY0, segY1 = by0, by1
+		} else {
+			if b.X1 > segX1 {
+				segX1 = b.X1
+			}
+			if by0 < segY0 {
+				segY0 = by0
+			}
+			if by1 > segY1 {
+				segY1 = by1
+			}
 		}
 	}
 	flush()
@@ -1334,8 +1369,8 @@ func renderLiveOCRSubControls(
 				active bool
 				onTap  func()
 			}{
-				{"ocr", "原文", FormatHotkeyTooltip("实况文字选字", appRef.LocalShortcut(LocalActionOCR)), !txMode, cb.OnEnterOCR},
-				{"tx", "译文", FormatHotkeyTooltip("AI 液态译镜", appRef.LocalShortcut(LocalActionTranslate)), txMode, cb.OnEnterTranslate},
+				{"ocr", "原文", FormatHotkeyTooltip("识别并选取图片文字", appRef.LocalShortcut(LocalActionOCR)), !txMode, cb.OnEnterOCR},
+				{"tx", "译文", FormatHotkeyTooltip("翻译选区文字", appRef.LocalShortcut(LocalActionTranslate)), txMode, cb.OnEnterTranslate},
 			} {
 				btn := ui.Row(c.Key(cb.KeyPrefix+"-seg-"+tab.id)).
 					Height(22).Padding(0, 10, 0, 10).Radius(11).
@@ -1379,7 +1414,7 @@ func renderLiveOCRSubControls(
 		if live.tx.NotConfigured {
 			ui.Text(c, "请配置翻译服务").FontSize(11.5).FontWeight(600).TextColor(inks.Secondary).SingleLine().Shrink(0)
 			if cb.OnOpenTranslateSettings != nil {
-				if glassCTABtn(c, cb.KeyPrefix+"-tx-cfg", "去设置", "打开翻译设置", "打开设置 › 翻译", icons.Settings.Active, 26, 13.5, 11.5, 10, 8, 4, 0, inks, true) {
+				if glassCTABtn(c, cb.KeyPrefix+"-tx-cfg", "前往设置", "打开翻译设置", "打开设置 › 翻译", icons.Settings.Active, 26, 13.5, 11.5, 10, 8, 4, 0, inks, true) {
 					cb.OnOpenTranslateSettings()
 				}
 			}
@@ -1401,8 +1436,8 @@ func renderLiveOCRSubControls(
 					mode   translate.DisplayMode
 					active bool
 				}{
-					{"lens", "译镜", "侧边液态玻璃对照浮窗（默认推荐，支持双语对照与双向联动高亮）", translate.DisplayModeLens, !live.tx.InPlace},
-					{"inplace", "原位", "直接覆盖原图文字（支持导出译图，按住 Space 透视原图）", translate.DisplayModeInPlace, live.tx.InPlace},
+					{"lens", "浮窗", "在浮窗中查看译文（支持原文对照与定位高亮）", translate.DisplayModeLens, !live.tx.InPlace},
+					{"inplace", "覆盖", "直接覆盖原图文字（按住 Space 查看原图）", translate.DisplayModeInPlace, live.tx.InPlace},
 				} {
 					btn := ui.Row(c.Key(cb.KeyPrefix+"-tx-disp-"+dm.id)).
 						Height(22).Padding(0, 9, 0, 9).Radius(11).
@@ -1477,7 +1512,7 @@ func renderLiveOCRSubControls(
 		if live.tx.HasTranslatedText() && (live.tx.InPlace || live.tx.Collapsed) {
 			if !live.tx.InPlace {
 				glassSep(c, inks)
-				if glassChipTip(c, inks, "展开译镜", "重新展开翻译浮窗", false) {
+				if glassChipTip(c, inks, "展开浮窗", "展开翻译浮窗", false) {
 					live.tx.Collapsed = false
 				}
 			}
@@ -1487,7 +1522,7 @@ func renderLiveOCRSubControls(
 					AlignItems(ui.Center).Shrink(0).
 					Role(ui.RoleButton).Label("贴出译文卡").
 					Cursor(ui.CursorPointer)
-				glasswork.AttachTooltip(c, pinBtn, FormatHotkeyTooltip("贴出桌面译文卡", appRef.LocalShortcut(LocalActionPin)))
+				glasswork.AttachTooltip(c, pinBtn, FormatHotkeyTooltip("贴出译文卡", appRef.LocalShortcut(LocalActionPin)))
 				if pinBtn.Hovered() {
 					pinBtn.Background(inks.Active)
 				} else {
@@ -1745,14 +1780,14 @@ func renderLiveOCRQuickCopyPill(
 				}
 				ui.Box(c).Grow(1)
 				if tx.MicroResult != "" && act.OnCopyTranslated != nil {
-					if glassCTABtn(c, key+"-micro-copy", "复制译文", "复制微译结果", "复制这段译文", icons.Copy.Idle, 24, 12.5, 11, 9, 7, 4, 0, inks, true) {
+					if glassCTABtn(c, key+"-micro-copy", "复制译文", "复制选中译文", "复制这段译文", icons.Copy.Idle, 24, 12.5, 11, 9, 7, 4, 0, inks, true) {
 						act.OnCopyTranslated(tx.MicroResult)
 						if act.IsClosed != nil && act.IsClosed() {
 							return
 						}
 					}
 				}
-				if glassMiniBtn(c, inks, icons.Close, "关闭微译", false, false) {
+				if glassMiniBtn(c, inks, icons.Close, "关闭翻译", false, false) {
 					tx.ResetMicro()
 				}
 			})
@@ -1768,8 +1803,19 @@ func renderLiveOCRQuickCopyPill(
 					act.OnOpenTxSettings()
 				}
 			default:
+				microAnim := glasswork.SpringContent
 				ui.Scroll(c.Key(key+"-micro-scroll")).MaxHeight(160).Children(func() {
-					ui.Text(c, tx.MicroResult).FontSize(12.5).FontWeight(500).TextColor(inks.Primary).Wrap()
+					ui.Box(c.Key(key+"-micro-res-wrap")).
+						Transition(ui.ElementTransition{
+							Animation: &microAnim,
+							Enter:     &ui.Motion{Y: 5},
+						}).Children(func() {
+						resTxt := ui.Text(c.Key(key+"-micro-res-txt"), tx.MicroResult).
+							FontSize(12.5).FontWeight(500).TextColor(inks.Primary).Wrap()
+						if !tx.MicroLoading {
+							resTxt.ContentTransition(ui.ContentTransition{Animation: &glasswork.SpringContent})
+						}
+					})
 				})
 			}
 		})
@@ -1852,9 +1898,9 @@ func renderLiveOCRQuickCopyPill(
 		if act.OnTranslate != nil {
 			txBtn := ui.Row(c.Key(key+"-translate")).
 				Height(24).Padding(0, 8, 0, 7).Gap(4).Radius(12).AlignItems(ui.Center).Shrink(0).
-				Role(ui.RoleButton).Label("微译选中文字").
+				Role(ui.RoleButton).Label("翻译选中文字").
 				Cursor(ui.CursorPointer)
-			glasswork.AttachTooltip(c, txBtn, "就地翻译选中内容")
+			glasswork.AttachTooltip(c, txBtn, "翻译选中文字")
 			fg := inks.Primary
 			if txBtn.Hovered() {
 				txBtn.Background(inks.AccentFill)
@@ -1866,7 +1912,7 @@ func renderLiveOCRQuickCopyPill(
 			glasswork.ApplyLiquidButton(txBtn, glasswork.CompactButtonOpts())
 			txBtn.Children(func() {
 				ui.Icon(c, icons.Translate.For(txBtn.Hovered() || txBtn.Pressed())).Size(13.5, 13.5).TextColor(fg).Shrink(0)
-				ui.Text(c, "译").FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine().Shrink(0)
+				ui.Text(c, "翻译").FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine().Shrink(0)
 			})
 			if txBtn.Clicked() {
 				act.OnTranslate()

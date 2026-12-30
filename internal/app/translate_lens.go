@@ -60,7 +60,12 @@ type translateState struct {
 	HoveredBlock     int // -1 if none
 	JumpToBlock      int // >= 0 triggers ScrollIntoView on the next frame, then resets to -1
 	PendingCopyBlock int // >= 0 after clicking a translated block in InPlace mode
+	CopiedBlock      int // >= 0 briefly highlights checkmark confirmation on a copied Lens card
+	CopiedBlockAt    time.Time
 	LastLensRect     ui.Rect
+
+	// Per-block arrival timestamps for smooth InPlace optical reveal transitions
+	blockRevealAt []time.Time
 
 	// Inline micro-selection translation inside Live Text floating quick pill
 	MicroActive    bool
@@ -117,6 +122,19 @@ func (ts *translateState) initDefaults() {
 		ts.HoveredBlock = -1
 		ts.JumpToBlock = -1
 		ts.PendingCopyBlock = -1
+		ts.CopiedBlock = -1
+	}
+}
+
+func (ts *translateState) stampStaggeredBlockReveals(count int) {
+	if count <= 0 {
+		ts.blockRevealAt = nil
+		return
+	}
+	now := time.Now()
+	ts.blockRevealAt = make([]time.Time, count)
+	for i := range count {
+		ts.blockRevealAt[i] = now.Add(time.Duration(min(i, 6)) * 16 * time.Millisecond)
 	}
 }
 
@@ -210,6 +228,9 @@ func (ts *translateState) Reset() {
 	ts.HoveredBlock = -1
 	ts.JumpToBlock = -1
 	ts.PendingCopyBlock = -1
+	ts.CopiedBlock = -1
+	ts.CopiedBlockAt = time.Time{}
+	ts.blockRevealAt = nil
 	ts.LastLensRect = ui.Rect{}
 	ts.ResetMicro()
 
@@ -232,6 +253,9 @@ func (ts *translateState) Exit() {
 	ts.HoveredBlock = -1
 	ts.JumpToBlock = -1
 	ts.PendingCopyBlock = -1
+	ts.CopiedBlock = -1
+	ts.CopiedBlockAt = time.Time{}
+	ts.blockRevealAt = nil
 	ts.ResetMicro()
 }
 
@@ -295,38 +319,29 @@ func (ts *translateState) LoadingStatusLabel(now time.Time, compact bool) string
 			if compact {
 				return fmt.Sprintf("译出 %d/%d%s", done, len(ts.Blocks), secSuffix)
 			}
-			return fmt.Sprintf("流式译出 %d / %d 段%s", done, len(ts.Blocks), secSuffix)
+			return fmt.Sprintf("已译出 %d / %d 段%s", done, len(ts.Blocks), secSuffix)
 		}
 		runes := len([]rune(ts.FullTranslatedText()))
 		if compact {
 			return fmt.Sprintf("译出 %d 字%s", runes, secSuffix)
 		}
-		return fmt.Sprintf("流式译出 %d 字%s", runes, secSuffix)
+		return fmt.Sprintf("已译出 %d 字%s", runes, secSuffix)
 	}
 
 	if ts.Thinking {
 		if secSuffix == "" {
-			if compact {
-				return "思考中…"
-			}
-			return "模型思考中…"
+			return "思考中…"
 		}
-		if compact {
-			return "思考中" + secSuffix
-		}
-		return "模型思考中" + secSuffix
+		return "思考中" + secSuffix
 	}
 
 	if secs >= 3 {
-		if compact {
-			return "等待响应" + secSuffix
-		}
-		return "等待模型响应" + secSuffix
+		return "等待响应" + secSuffix
 	}
 	if compact {
 		return "翻译中…"
 	}
-	return "正在连接模型…"
+	return "正在翻译…"
 }
 
 // MicroStatusLabel formats a compact waiting/thinking label for inline micro-translation.
@@ -395,12 +410,40 @@ func buildTranslateBlocks(lines []liveTextLine, fallbackText string, region imag
 		if len(ln.Runes) == 0 || len(ln.RuneBoxes) == 0 {
 			continue
 		}
+		boxes := ln.RuneBoxes
+		y0, y1 := ln.Bounds.Min.Y, ln.Bounds.Max.Y
+		// Project each RuneBox onto its column segment's independently ink-tightened Y
+		// bounds (VisualRects) so cross-column lines keep crisp per-column heights and
+		// realistic column gutter thresholds without mutating Live Text RuneBoxes.
+		if len(ln.VisualRects) > 0 {
+			refined := make([]ocr.RuneBox, len(boxes))
+			copy(refined, boxes)
+			segY0, segY1 := ln.VisualRects[0].Min.Y, ln.VisualRects[0].Max.Y
+			for _, vr := range ln.VisualRects[1:] {
+				segY0 = min(segY0, vr.Min.Y)
+				segY1 = max(segY1, vr.Max.Y)
+			}
+			for i := range refined {
+				midX := int(math.Round((refined[i].X0 + refined[i].X1) * 0.5))
+				for _, vr := range ln.VisualRects {
+					if midX >= vr.Min.X-2 && midX <= vr.Max.X+2 && !vr.Empty() {
+						refined[i].Y0 = vr.Min.Y
+						refined[i].Y1 = vr.Max.Y
+						break
+					}
+				}
+			}
+			boxes = refined
+			if segY1 > segY0 {
+				y0, y1 = segY0, segY1
+			}
+		}
 		ocrLines = append(ocrLines, ocr.TextLine{
 			Text:  ln.Text,
 			Runes: ln.Runes,
-			Boxes: ln.RuneBoxes,
-			Y0:    ln.Bounds.Min.Y,
-			Y1:    ln.Bounds.Max.Y,
+			Boxes: boxes,
+			Y0:    y0,
+			Y1:    y1,
 		})
 	}
 	var blocks []ocr.TextBlock
@@ -571,6 +614,9 @@ func (ts *translateState) applyCacheEntry(ent translateCacheEntry, srcImg *image
 	ts.Streaming = false
 	ts.Thinking = false
 	ts.StartedAt = time.Time{}
+	ts.CopiedBlock = -1
+	ts.CopiedBlockAt = time.Time{}
+	ts.stampStaggeredBlockReveals(len(ts.Blocks))
 }
 
 // StartBlocks launches (or serves from cache) per-block streaming translation
@@ -595,6 +641,9 @@ func (ts *translateState) StartBlocks(
 	ts.HoveredBlock = -1
 	ts.JumpToBlock = -1
 	ts.PendingCopyBlock = -1
+	ts.CopiedBlock = -1
+	ts.CopiedBlockAt = time.Time{}
+	ts.blockRevealAt = nil
 	ts.ErrMsg = ""
 	ts.NotConfigured = false
 	ts.ResetMicro()
@@ -673,6 +722,7 @@ func (ts *translateState) StartBlocks(
 	ts.Thinking = false
 	ts.StartedAt = time.Now()
 	ts.Translated = make([]string, len(blocks))
+	ts.blockRevealAt = make([]time.Time, len(blocks))
 	ts.RawFallback = ""
 	ts.MatchedMarkers = false
 
@@ -762,7 +812,7 @@ func (ts *translateState) StartMicro(appRef *App, selectedText string, notify fu
 	}
 	if !hasHook && !cfg.IsConfigured() {
 		ts.MicroLoading = false
-		ts.MicroErr = "请先在「设置 › 翻译」配置密钥，或切回免费 Google 翻译"
+		ts.MicroErr = "请先在「设置 › 翻译」配置服务，或改用免费 Google 翻译"
 		return
 	}
 
@@ -835,11 +885,31 @@ func (ts *translateState) Drain() (changed bool, autoStartNeeded bool) {
 	ts.mu.Unlock()
 
 	if upd != nil {
+		now := time.Now()
 		if len(upd.Blocks) > 0 {
 			if len(ts.Translated) != len(upd.Blocks) {
 				ts.Translated = make([]string, len(upd.Blocks))
 			}
-			copy(ts.Translated, upd.Blocks)
+			if len(ts.blockRevealAt) != len(upd.Blocks) {
+				ts.blockRevealAt = make([]time.Time, len(upd.Blocks))
+			}
+			newlyRevealed := 0
+			for i, nextTxt := range upd.Blocks {
+				wasEmpty := strings.TrimSpace(ts.Translated[i]) == ""
+				nowNonEmpty := strings.TrimSpace(nextTxt) != ""
+				ts.Translated[i] = nextTxt
+				if wasEmpty && nowNonEmpty && ts.blockRevealAt[i].IsZero() {
+					ts.blockRevealAt[i] = now.Add(time.Duration(min(newlyRevealed, 6)) * 16 * time.Millisecond)
+					newlyRevealed++
+				}
+			}
+		} else if strings.TrimSpace(ts.RawFallback) == "" && strings.TrimSpace(upd.RawText) != "" {
+			if len(ts.blockRevealAt) == 0 && len(ts.Blocks) > 0 {
+				ts.blockRevealAt = make([]time.Time, len(ts.Blocks))
+			}
+			if len(ts.blockRevealAt) > 0 && ts.blockRevealAt[0].IsZero() {
+				ts.blockRevealAt[0] = now
+			}
 		}
 		ts.RawFallback = upd.RawText
 		ts.MatchedMarkers = upd.MatchedMarkers
@@ -951,22 +1021,88 @@ func ComputeTranslateLensLayout(
 	lensW := clamp32(viewW*0.29, 316, 420)
 	lensW = min(lensW, max(220, viewW-margin*2))
 
-	// Find safe vertical envelope clear of top/bottom toolbars.
-	topSafe := margin
-	bottomSafe := viewH - margin
-	for _, a := range avoid {
-		if a.W <= 0 || a.H <= 0 {
-			continue
+	// bestVerticalSlot finds the best free vertical interval [y0, y1] inside
+	// [margin, viewH-margin] for a Lens occupying horizontal span [colX, colX+colW],
+	// avoiding ONLY avoid rects that actually overlap that column horizontally.
+	// This prevents centered toolbars (which sit below a small selection around
+	// viewH*0.5) from pinching an exterior Lens down to a tiny 160px strip.
+	bestVerticalSlot := func(colX, colW, preferY float32) (y0, y1 float32) {
+		type span struct{ a, b float32 }
+		var blocked []span
+		for _, a := range avoid {
+			if a.W <= 0 || a.H <= 0 {
+				continue
+			}
+			if colX < a.X+a.W+4 && colX+colW+4 > a.X {
+				b0 := max(margin, a.Y-gap)
+				b1 := min(viewH-margin, a.Y+a.H+gap)
+				if b1 > b0 {
+					blocked = append(blocked, span{b0, b1})
+				}
+			}
 		}
-		if a.Y+a.H*0.5 >= viewH*0.5 {
-			bottomSafe = min(bottomSafe, a.Y-gap)
-		} else {
-			topSafe = max(topSafe, a.Y+a.H+gap)
+		if len(blocked) == 0 {
+			return margin, viewH - margin
 		}
+		slices.SortFunc(blocked, func(u, v span) int {
+			if u.a < v.a {
+				return -1
+			}
+			if u.a > v.a {
+				return 1
+			}
+			return 0
+		})
+		merged := blocked[:0]
+		for _, s := range blocked {
+			if len(merged) == 0 || s.a > merged[len(merged)-1].b {
+				merged = append(merged, s)
+			} else if s.b > merged[len(merged)-1].b {
+				merged[len(merged)-1].b = s.b
+			}
+		}
+
+		var free []span
+		cur := margin
+		for _, blk := range merged {
+			if blk.a > cur {
+				free = append(free, span{cur, blk.a})
+			}
+			if blk.b > cur {
+				cur = blk.b
+			}
+		}
+		if cur < viewH-margin {
+			free = append(free, span{cur, viewH - margin})
+		}
+		if len(free) == 0 {
+			return margin, viewH - margin
+		}
+
+		best := free[0]
+		bestScore := float32(-1e9)
+		for _, f := range free {
+			h := f.b - f.a
+			// Prefer a slot that is comfortably readable (>= 300px) and vertically aligned with sel.Y.
+			score := h
+			if h >= 300 {
+				score += 400
+			}
+			if preferY >= f.a-24 && preferY <= f.b {
+				score += 120
+			}
+			if score > bestScore {
+				bestScore = score
+				best = f
+			}
+		}
+		return best.a, best.b
 	}
-	safeSpanH := max(float32(160), bottomSafe-topSafe)
-	maxH := min(float32(540), safeSpanH)
-	prefH := clamp32(max(sel.H, 270), min(220, maxH), maxH)
+
+	// Give small local selections a generous, comfortable reading height (at least
+	// ~380 DIP when viewport allows) instead of shrinking to match a tiny selection box.
+	fullAvailH := max(float32(180), viewH-margin*2)
+	idealH := clamp32(max(sel.H+48, 380), min(320, fullAvailH), min(float32(600), fullAvailH))
 
 	overlapsAvoid := func(r ui.Rect) bool {
 		for _, a := range avoid {
@@ -980,36 +1116,31 @@ func ComputeTranslateLensLayout(
 		return false
 	}
 
+	placeInColumn := func(x float32) ui.Rect {
+		sTop, sBot := bestVerticalSlot(x, lensW, sel.Y)
+		slotH := max(float32(160), sBot-sTop)
+		h := min(idealH, slotH)
+		y := clamp32(sel.Y, sTop, max(sTop, sBot-h))
+		return ui.Rect{X: x, Y: y, W: lensW, H: h}
+	}
+
 	var base ui.Rect
 	switch {
 	case sel.X+sel.W+gap+lensW <= viewW-margin:
 		// 1. Exterior Right (preferred reading flow: left original -> right translation)
-		x := sel.X + sel.W + gap
-		y := clamp32(sel.Y, margin, max(margin, viewH-prefH-margin))
-		cand := ui.Rect{X: x, Y: y, W: lensW, H: prefH}
-		if overlapsAvoid(cand) {
-			y = clamp32(sel.Y, topSafe, max(topSafe, bottomSafe-prefH))
-			cand = ui.Rect{X: x, Y: y, W: lensW, H: min(prefH, safeSpanH)}
-		}
-		base = cand
+		base = placeInColumn(sel.X + sel.W + gap)
 		dockedInside = false
 
 	case sel.X-gap-lensW >= margin:
 		// 2. Exterior Left
-		x := sel.X - gap - lensW
-		y := clamp32(sel.Y, margin, max(margin, viewH-prefH-margin))
-		cand := ui.Rect{X: x, Y: y, W: lensW, H: prefH}
-		if overlapsAvoid(cand) {
-			y = clamp32(sel.Y, topSafe, max(topSafe, bottomSafe-prefH))
-			cand = ui.Rect{X: x, Y: y, W: lensW, H: min(prefH, safeSpanH)}
-		}
-		base = cand
+		base = placeInColumn(sel.X - gap - lensW)
 		dockedInside = false
 
 	default:
 		// 3. Wide short capture (subtitle strip / banner): try clean exterior band opposite toolbar
 		wideW := clamp32(sel.W, min(320, viewW-margin*2), min(540, viewW-margin*2))
 		wideX := clamp32(sel.X+(sel.W-wideW)*0.5, margin, max(margin, viewW-wideW-margin))
+		topSafe, bottomSafe := bestVerticalSlot(wideX, wideW, sel.Y)
 		placedWide := false
 		if sel.H < viewH*0.48 {
 			belowY := sel.Y + sel.H + gap
@@ -1019,7 +1150,7 @@ func ComputeTranslateLensLayout(
 				}
 			}
 			if belowH := bottomSafe - belowY; belowH >= 190 {
-				cand := ui.Rect{X: wideX, Y: belowY, W: wideW, H: min(belowH, 320)}
+				cand := ui.Rect{X: wideX, Y: belowY, W: wideW, H: min(belowH, 360)}
 				if !overlapsAvoid(cand) {
 					base = cand
 					dockedInside = false
@@ -1034,7 +1165,7 @@ func ComputeTranslateLensLayout(
 					}
 				}
 				if aboveAvail := aboveLimit - topSafe; aboveAvail >= 190 {
-					h := min(aboveAvail, 320)
+					h := min(aboveAvail, 360)
 					cand := ui.Rect{X: wideX, Y: aboveLimit - h, W: wideW, H: h}
 					if !overlapsAvoid(cand) {
 						base = cand
@@ -1051,14 +1182,15 @@ func ComputeTranslateLensLayout(
 		if !placedWide {
 			dockedInside = true
 			x := clamp32(min(sel.X+sel.W-lensW-14, viewW-lensW-margin), margin, max(margin, viewW-lensW-margin))
-			topY := max(topSafe, sel.Y+14)
+			sTop, sBot := bestVerticalSlot(x, lensW, sel.Y+14)
+			topY := max(sTop, sel.Y+14)
 			if sel.Y < 48 {
 				// Leave breathing room below top-left dimension badge if wide selection hugs top edge.
 				topY = max(topY, 50)
 			}
-			availH := max(float32(160), bottomSafe-topY)
-			h := min(maxH, availH)
-			y := clamp32(topY, margin, max(margin, bottomSafe-h))
+			availH := max(float32(160), sBot-topY)
+			h := min(min(float32(580), fullAvailH), availH)
+			y := clamp32(topY, sTop, max(sTop, sBot-h))
 			base = ui.Rect{X: x, Y: y, W: lensW, H: h}
 		}
 	}
@@ -1081,6 +1213,11 @@ type translateLensCallbacks struct {
 	OnClose        func()
 	Invalidate     func()
 }
+
+type (
+	lensCopyAlphaKey struct{}
+	lensCopyScaleKey struct{}
+)
 
 // renderTranslateLens renders the non-destructive Magnetic Liquid Glass Translation Lens
 // as a sibling overlay above the canvas (isolated from surface input!).
@@ -1138,7 +1275,7 @@ func renderTranslateLens(
 			}
 			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(inks.Primary).Grow(1).SingleLine().
 				ContentTransition(glasswork.ContentNumeric)
-			if glassMiniBtn(c, inks, icons.ChevronDown, "展开译镜", false, false) {
+			if glassMiniBtn(c, inks, icons.ChevronDown, "展开浮窗", false, false) {
 				ts.Collapsed = false
 			}
 			if glassMiniBtn(c, inks, icons.Close, "退出翻译 (Esc)", false, true) && cb.OnClose != nil {
@@ -1165,9 +1302,9 @@ func renderTranslateLens(
 
 	glasswork.WithTooltipGroup(c, lens, cb.KeyPrefix+"-lens", func() {
 		// 1. Draggable Glass Header Bar (reposition freely on large webpages!)
-		headerTip := "拖动标题空白处可挪动译镜位置（按住 Space 透明穿透看原图）"
+		headerTip := "拖动可移动位置，按住 Space 查看原图"
 		if !dockedInside {
-			headerTip = "拖动标题空白处可自由移动译镜位置"
+			headerTip = "拖动可移动位置"
 		}
 		header := ui.Row(c.Key(cb.KeyPrefix+"-lens-hdr")).
 			Height(42).Padding(0, 10, 0, 12).Gap(7).Shrink(0).
@@ -1178,9 +1315,24 @@ func renderTranslateLens(
 				ui.Icon(c, icons.Translate.Active).Size(14, 14).TextColor(inks.Accent)
 			})
 
-			// Interactive target language direction chip (1-click cycles target language)
+			// Interactive target language direction chip (1-click cycles target language with smooth text crossfade)
 			dirLabel := translate.DirectionBadge(ts.TargetLang, ts.Flipped)
-			if glassChipTip(c, inks, dirLabel, "点击切换目标语言", false) && cb.OnCycleTarget != nil {
+			dirBtn := ui.Row(c.Key(cb.KeyPrefix+"-lens-dir")).
+				Height(24).Padding(0, 9, 0, 9).Radius(12).AlignItems(ui.Center).Shrink(0).
+				Role(ui.RoleButton).Label(dirLabel).Cursor(ui.CursorPointer)
+			glasswork.AttachTooltip(c, dirBtn, "点击切换目标语言")
+			if dirBtn.Hovered() {
+				dirBtn.Background(inks.Active)
+			} else {
+				dirBtn.Background(inks.Hover)
+			}
+			dirBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+			glasswork.ApplyLiquidButton(dirBtn, glasswork.CompactButtonOpts())
+			dirBtn.Children(func() {
+				ui.Text(c, dirLabel).FontSize(11.5).FontWeight(600).TextColor(inks.Primary).SingleLine().
+					ContentTransition(ui.ContentTransition{Animation: &glasswork.SpringContent})
+			})
+			if dirBtn.Clicked() && cb.OnCycleTarget != nil {
 				cb.OnCycleTarget()
 			}
 
@@ -1224,7 +1376,7 @@ func renderTranslateLens(
 			}
 
 			if dockedInside {
-				if glassMiniBtn(c, inks, icons.Collapse, "收起译镜", false, false) {
+				if glassMiniBtn(c, inks, icons.Collapse, "收起浮窗", false, false) {
 					ts.Collapsed = true
 				}
 			}
@@ -1257,15 +1409,20 @@ func renderTranslateLens(
 				renderTranslateUnconfiguredBody(c, appRef, ts, inks, cardBg, cb)
 
 			case ts.ErrMsg != "" && !ts.HasTranslatedText():
+				errAnim := glasswork.SpringPanel
 				ui.Column(c.Key(cb.KeyPrefix+"-lens-err")).
 					Padding(14).Gap(10).Radius(12).
-					Background(inks.DangerFill).Border(1, inks.Danger.Alpha(0.32)).Children(func() {
+					Background(inks.DangerFill).Border(1, inks.Danger.Alpha(0.32)).
+					Transition(ui.ElementTransition{
+						Animation: &errAnim,
+						Enter:     &ui.Motion{Y: 6},
+					}).Children(func() {
 					ui.Text(c, ts.ErrMsg).FontSize(12.5).FontWeight(600).TextColor(inks.Danger).Wrap()
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						if cb.OnRetry != nil && glassChipTip(c, inks, "重试", "重新发起翻译", false) {
 							cb.OnRetry()
 						}
-						if cb.OnOpenSettings != nil && glassChipTip(c, inks, "检查设置", "打开设置 › 翻译", true) {
+						if cb.OnOpenSettings != nil && glassChipTip(c, inks, "前往设置", "打开设置 › 翻译", true) {
 							cb.OnOpenSettings()
 						}
 					})
@@ -1273,7 +1430,7 @@ func renderTranslateLens(
 				if ts.SourceAllText != "" {
 					ui.Column(c).Padding(10, 12, 10, 12).Gap(4).Radius(12).
 						Background(cardBg).Border(1, inks.Hairline).Children(func() {
-						ui.Text(c, "已识别的本地原文").FontSize(11).FontWeight(700).TextColor(inks.Secondary).SingleLine()
+						ui.Text(c, "已识别原文").FontSize(11).FontWeight(700).TextColor(inks.Secondary).SingleLine()
 						ui.Text(c, ts.SourceAllText).FontSize(12).TextColor(inks.Primary).Wrap()
 					})
 				}
@@ -1290,7 +1447,12 @@ func renderTranslateLens(
 					phase := float64(i) * 0.14
 					ui.Column(c.Key(fmt.Sprintf("%s-skel-%d", cb.KeyPrefix, i))).
 						Padding(10, 12, 10, 12).Gap(7).Radius(12).
-						Background(cardBg).Border(1, inks.Hairline).Children(func() {
+						Background(cardBg).Border(1, inks.Hairline).
+						Transition(ui.ElementTransition{
+							ExitDuration: 110 * time.Millisecond,
+							ExitEase:     ui.EaseOut,
+							Exit:         &ui.Motion{Opacity: 0},
+						}).Children(func() {
 						renderTranslateShimmerBar(c, fmt.Sprintf("%s-skel-%d-a", cb.KeyPrefix, i), max(80, (rect.W-52)*w1), 11, inks, phase)
 						renderTranslateShimmerBar(c, fmt.Sprintf("%s-skel-%d-b", cb.KeyPrefix, i), max(60, (rect.W-52)*w2), 10, inks, phase+0.06)
 					})
@@ -1298,77 +1460,202 @@ func renderTranslateLens(
 
 			case !ts.MatchedMarkers && strings.TrimSpace(ts.RawFallback) != "":
 				// Graceful fallback when a smaller local model omits [[N]] block markers
+				fbAnim := glasswork.SpringPanel
 				ui.Column(c.Key(cb.KeyPrefix+"-fallback-doc")).
 					Padding(11, 12, 11, 12).Gap(6).Radius(12).
-					Background(cardBg).Border(1, inks.Hairline).Children(func() {
-					ui.Text(c, strings.TrimSpace(ts.RawFallback)).
+					Background(cardBg).Border(1, inks.Hairline).
+					Transition(ui.ElementTransition{
+						Animation: &fbAnim,
+						Enter:     &ui.Motion{Y: 6},
+					}).Children(func() {
+					fbTxt := ui.Text(c.Key(cb.KeyPrefix+"-fallback-text"), strings.TrimSpace(ts.RawFallback)).
 						FontSize(13).FontWeight(500).TextColor(inks.Primary).Wrap()
+					if !ts.Streaming {
+						fbTxt.ContentTransition(ui.ContentTransition{Animation: &glasswork.SpringContent})
+					}
 				})
 
 			default:
 				showIndex := len(ts.Blocks) > 3
 				lensHoverIdx := -1
+				now := c.Now()
+				if ts.CopiedBlock >= 0 && !ts.CopiedBlockAt.IsZero() {
+					if rem := 1150*time.Millisecond - now.Sub(ts.CopiedBlockAt); rem > 0 {
+						if !c.Preferences().ReduceMotion {
+							c.After(rem)
+						}
+					} else {
+						ts.CopiedBlock = -1
+						ts.CopiedBlockAt = time.Time{}
+					}
+				}
+				cardAnim := glasswork.SpringToolbar
+				srcAnim := glasswork.SpringPanel
+				checkColor := ui.Hex("#34C759")
+				if kind == glasswork.KindLight {
+					checkColor = ui.Hex("#16A34A")
+				}
+
 				for i, blk := range ts.Blocks {
 					txText := ""
 					if i < len(ts.Translated) {
 						txText = strings.TrimSpace(ts.Translated[i])
 					}
-					blkCard := ui.Column(c.Key(fmt.Sprintf("%s-blk-%d", cb.KeyPrefix, i))).
-						Padding(10, 11, 10, 11).Gap(5).Radius(12).
-						Role(ui.RoleButton).Label(fmt.Sprintf("译文段落 %d", i+1)).
-						Cursor(ui.CursorPointer)
+					// Keep card height 100% invariant on hover:
+					// - With index badges (>3 blocks): header row always reserves Height(20) while
+					//   the 22x22 copy micro-button floats at Absolute Top(8) Right(8).
+					// - Without index badges (<=3 blocks): no header row is inserted on hover;
+					//   right padding reserves 34 DIP for the floating top-right copy micro-button.
+					padTop, padRight := float32(10), float32(34)
+					if showIndex {
+						padTop, padRight = 9, 11
+					}
+					cardWrap := ui.Box(c.Key(fmt.Sprintf("%s-blk-%d", cb.KeyPrefix, i))).
+						Transition(ui.ElementTransition{
+							Position:  true,
+							Animation: &cardAnim,
+							Enter:     &ui.Motion{Y: 6, Scale: 0.985},
+						})
 					if ts.JumpToBlock == i {
-						blkCard.ScrollIntoView()
+						cardWrap.ScrollIntoView()
 						ts.JumpToBlock = -1
 					}
 
-					cardHovered := blkCard.Hovered()
+					cardHovered := cardWrap.Hovered()
 					if cardHovered {
 						lensHoverIdx = i
 					}
 					isHovered := ts.HoveredBlock == i || cardHovered
+					justCopied := ts.CopiedBlock == i && !ts.CopiedBlockAt.IsZero() && now.Sub(ts.CopiedBlockAt) < 1150*time.Millisecond
 
-					if isHovered {
-						blkCard.Background(inks.AccentFill).Border(1, inks.AccentBorder)
-					} else {
-						blkCard.Background(cardBg).Border(1, inks.Hairline)
-					}
-					blkCard.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+					cardWrap.Children(func() {
+						blkCard := ui.Column(c.Key(fmt.Sprintf("%s-blk-body-%d", cb.KeyPrefix, i))).
+							Padding(padTop, padRight, 10, 11).Gap(5).Radius(12).
+							Role(ui.RoleButton).Label(fmt.Sprintf("译文段落 %d", i+1)).
+							Cursor(ui.CursorPointer)
+						if isHovered {
+							blkCard.Background(inks.AccentFill).Border(1, inks.AccentBorder)
+						} else {
+							blkCard.Background(cardBg).Border(1, inks.Hairline)
+						}
+						blkCard.Transition(ui.ElementTransition{
+							Colors:    true,
+							Animation: &glasswork.AnimColorFade,
+						})
 
-					copySubClicked := false
-					blkCard.Children(func() {
-						if showIndex || cardHovered {
-							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-								if showIndex {
+						blkCard.Children(func() {
+							if showIndex {
+								ui.Row(c).Height(20).AlignItems(ui.Center).Gap(6).Children(func() {
 									ui.Box(c).Padding(1, 6, 1, 6).Radius(7).
 										Background(inks.Hover).Children(func() {
 										ui.Textf(c, "%d", i+1).FontSize(10.5).FontWeight(700).TextColor(inks.Secondary).SingleLine()
 									})
-								}
-								ui.Box(c).Grow(1)
-								if txText != "" && cardHovered && cb.OnCopyBlock != nil {
-									if glassMiniBtn(c, inks, icons.Copy, "复制此段译文", false, false) {
-										copySubClicked = true
-										cb.OnCopyBlock(txText)
+								})
+							}
+
+							if txText != "" {
+								txAnim := glasswork.SpringContent
+								txAnim.Delay = time.Duration(min(i, 5)) * 16 * time.Millisecond
+								txWrap := ui.Box(c.Key(fmt.Sprintf("%s-blk-tx-wrap-%d", cb.KeyPrefix, i))).
+									Transition(ui.ElementTransition{
+										Animation: &txAnim,
+										ExitDelay: -1,
+										Enter:     &ui.Motion{Y: 5},
+									})
+								txWrap.Children(func() {
+									txEl := ui.Text(c.Key(fmt.Sprintf("%s-blk-tx-%d", cb.KeyPrefix, i)), txText).
+										FontSize(13).FontWeight(500).TextColor(inks.Primary).Wrap()
+									if !ts.Streaming {
+										txEl.ContentTransition(ui.ContentTransition{Animation: &glasswork.SpringContent})
 									}
-								}
+								})
+							} else if ts.Streaming {
+								renderTranslateShimmerBar(c, fmt.Sprintf("%s-blk-sh-%d", cb.KeyPrefix, i), max(72, (rect.W-60)*0.72), 11, inks, float64(i%5)*0.14)
+							}
+
+							if ts.ShowSource && strings.TrimSpace(blk.Text) != "" {
+								ui.Column(c.Key(fmt.Sprintf("%s-blk-src-%d", cb.KeyPrefix, i))).
+									Gap(4).
+									Transition(ui.ElementTransition{
+										Animation:    &srcAnim,
+										ExitDuration: 130 * time.Millisecond,
+										ExitEase:     ui.EaseOut,
+										Enter:        &ui.Motion{Collapse: true, Y: -4},
+										Exit:         &ui.Motion{Collapse: true, Y: -3},
+									}).Children(func() {
+									ui.Box(c).Height(1).Margin(2, 0, 0, 0).Background(inks.Hairline)
+									ui.Text(c, blk.Text).FontSize(11.5).FontWeight(400).TextColor(inks.Secondary).Wrap()
+								})
+							}
+						})
+
+						if blkCard.Clicked() && txText != "" && cb.OnCopyBlock != nil {
+							ts.CopiedBlock = i
+							ts.CopiedBlockAt = now
+							if !c.Preferences().ReduceMotion {
+								c.After(1150 * time.Millisecond)
+							}
+							cb.OnCopyBlock(txText)
+						}
+
+						// Always-mounted sibling top-right copy micro-button: smooth opacity+scale
+						// hover reveal with zero layout shift, clean accessibility tree, and zero flicker.
+						if txText != "" && cb.OnCopyBlock != nil {
+							showCopy := cardHovered || justCopied
+							copyBtn := ui.Box(c.Key(fmt.Sprintf("%s-blk-copy-%d", cb.KeyPrefix, i))).
+								Absolute().Top(8).Right(8).Size(22, 22).Radius(7).Center().
+								Role(ui.RoleButton).Label(fmt.Sprintf("复制第 %d 段译文", i+1)).
+								Cursor(ui.CursorPointer)
+							copyTip := "复制此段译文"
+							if justCopied {
+								copyTip = "已复制此段译文"
+							}
+							glasswork.AttachTooltip(c, copyBtn, copyTip)
+
+							var targetAlpha float32
+							targetScale := float32(0.86)
+							if showCopy {
+								targetAlpha = 1
+								targetScale = 1
+							}
+							alpha := copyBtn.AnimateTo(lensCopyAlphaKey{}, targetAlpha, glasswork.AnimColorFade)
+							scale := copyBtn.AnimateTo(lensCopyScaleKey{}, targetScale, glasswork.SpringSnap)
+							copyBtn.Opacity(alpha)
+							if math.Abs(float64(scale-1)) > 0.001 {
+								copyBtn.Scale(scale, scale)
+							}
+							if !showCopy && alpha < 0.05 {
+								copyBtn.PassThrough()
+							}
+
+							copyGlyph := icons.Copy.For(copyBtn.Hovered() || copyBtn.Pressed())
+							copyFg := inks.Secondary
+							switch {
+							case justCopied:
+								copyGlyph = icons.CheckMark.Active
+								copyFg = checkColor
+								copyBtn.Background(checkColor.Alpha(0.16)).Border(1, checkColor.Alpha(0.32))
+							case copyBtn.Hovered() || copyBtn.Pressed():
+								copyFg = inks.Accent
+								copyBtn.Background(inks.Active)
+							default:
+								copyBtn.Background(inks.Hover)
+							}
+							copyBtn.Transition(ui.ElementTransition{Colors: true, Animation: &glasswork.AnimColorFade})
+							copyBtn.Children(func() {
+								ui.Icon(c, copyGlyph).Size(13.5, 13.5).TextColor(copyFg).
+									ContentTransition(glasswork.ContentIcon)
 							})
-						}
-
-						if txText != "" {
-							ui.Text(c, txText).FontSize(13).FontWeight(500).TextColor(inks.Primary).Wrap()
-						} else if ts.Streaming {
-							renderTranslateShimmerBar(c, fmt.Sprintf("%s-blk-sh-%d", cb.KeyPrefix, i), max(72, (rect.W-60)*0.72), 11, inks, float64(i%5)*0.14)
-						}
-
-						if ts.ShowSource && strings.TrimSpace(blk.Text) != "" {
-							ui.Box(c).Height(1).Margin(2, 0, 2, 0).Background(inks.Hairline)
-							ui.Text(c, blk.Text).FontSize(11.5).FontWeight(400).TextColor(inks.Secondary).Wrap()
+							if copyBtn.Clicked() {
+								ts.CopiedBlock = i
+								ts.CopiedBlockAt = now
+								if !c.Preferences().ReduceMotion {
+									c.After(1150 * time.Millisecond)
+								}
+								cb.OnCopyBlock(txText)
+							}
 						}
 					})
-					if blkCard.Clicked() && !copySubClicked && txText != "" && cb.OnCopyBlock != nil {
-						cb.OnCopyBlock(txText)
-					}
 				}
 				if lensHoverIdx >= 0 {
 					ts.HoveredBlock = lensHoverIdx
@@ -1394,7 +1681,7 @@ func renderTranslateLens(
 			statusText := ""
 			switch {
 			case ts.NotConfigured:
-				statusText = "需先配置模型"
+				statusText = "未配置翻译服务"
 			case isBusy:
 				statusText = ts.LoadingStatusLabel(c.Now(), false)
 			case ts.HasTranslatedText():
@@ -1441,11 +1728,11 @@ func renderTranslateUnconfiguredBody(
 			ui.Icon(c, icons.Translate.Active).Size(18, 18).TextColor(inks.Accent).Shrink(0)
 			ui.Text(c, "当前翻译服务尚未配置").FontSize(13.5).FontWeight(700).TextColor(inks.Primary).SingleLine()
 		})
-		ui.Text(c, "可一键改用免费 Google 翻译（免密钥），或前往设置配置 OpenAI 兼容接口地址与密钥。").
+		ui.Text(c, "可改用免费 Google 翻译，或在设置中配置 OpenAI 兼容接口。").
 			FontSize(12).TextColor(inks.Secondary).Wrap()
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if glassCTABtn(c, cb.KeyPrefix+"-use-google-free", "改用免费 Google 翻译", "改用免费 Google 翻译", "切换为免费免密钥的 Google 翻译并立即翻译", icons.Translate.Active, 26, 13, 11.5, 11, 9, 4, 0, inks, true) {
+			if glassCTABtn(c, cb.KeyPrefix+"-use-google-free", "改用免费 Google 翻译", "改用免费 Google 翻译", "切换为免费 Google 翻译并立即翻译", icons.Translate.Active, 26, 13, 11.5, 11, 9, 4, 0, inks, true) {
 				if appRef != nil {
 					appRef.SetTranslateProvider(translate.ProviderGoogleFree)
 				}
@@ -1463,7 +1750,7 @@ func renderTranslateUnconfiguredBody(
 	if ts.SourceAllText != "" {
 		ui.Column(c).Padding(10, 12, 10, 12).Gap(4).Radius(12).
 			Background(cardBg).Border(1, inks.Hairline).Children(func() {
-			ui.Text(c, "本地 OCR 原文（可直接切回「原文」复制）").FontSize(11).FontWeight(700).TextColor(inks.Secondary).SingleLine()
+			ui.Text(c, "已识别原文").FontSize(11).FontWeight(700).TextColor(inks.Secondary).SingleLine()
 			ui.Text(c, ts.SourceAllText).FontSize(12).TextColor(inks.Primary).Wrap()
 		})
 	}
