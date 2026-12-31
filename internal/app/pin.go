@@ -258,6 +258,19 @@ func (p *PinWindow) effectiveHasShadow() bool {
 	return p.effectiveStyle() != PinStyleSeamless
 }
 
+// effectiveNativeShadow reports whether the native window chrome should cast an
+// OS drop shadow. On Windows 10, rounded cards disable DWM's square shadow/frame
+// so transparent rounded corners stay artifact-free.
+func (p *PinWindow) effectiveNativeShadow() bool {
+	if !p.effectiveHasShadow() {
+		return false
+	}
+	if p.effectiveStyle() == PinStyleCard && !winapi.SupportsRoundedWindowShadow() {
+		return false
+	}
+	return true
+}
+
 // effectiveCornerRadius returns the concentric corner radius in DIPs:
 // 0 for rectangular styles, 8 on Windows (matching Windows 11 DWM DWMWCP_ROUND),
 // and 11 on macOS (matching AppKit continuous corner curve).
@@ -279,7 +292,7 @@ func (p *PinWindow) syncNativeWindowChrome() {
 	st := p.effectiveStyle()
 	rounded := st == PinStyleCard
 	shadow := st != PinStyleSeamless
-	w.SetHasShadow(shadow)
+	w.SetHasShadow(p.effectiveNativeShadow())
 	if mygo.App.IsReady() {
 		mygo.RunOnMain(func() {
 			if h := w.NativeHandle(); h != 0 {

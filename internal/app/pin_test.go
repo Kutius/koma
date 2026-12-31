@@ -802,3 +802,84 @@ func TestPinStyleSettingPersistenceLivePropagationAndUI(t *testing.T) {
 		t.Fatalf("legacy PinStyle() = %q, want %q", got, PinStyleCard)
 	}
 }
+
+// TestRoundedPinViewsKeepAllFourOuterCornersTransparent guarantees every rounded pin
+// surface (image card, collapsed pill, color swatch, text note, translate card) leaves
+// all four outer corner pixels alpha=0 so DirectComposition windows on Windows 10 (where
+// DWM cannot round HWND corners) never expose square corner artifacts.
+func TestRoundedPinViewsKeepAllFourOuterCornersTransparent(t *testing.T) {
+	a := New()
+	img := makeSolidTestImage(180, 120, color.RGBA{R: 30, G: 98, B: 240, A: 255})
+	pngBytes, err := canvas.EncodePNG(img)
+	if err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		w, h int
+		pw   *PinWindow
+	}{
+		{
+			name: "image_card",
+			w:    180,
+			h:    120,
+			pw: &PinWindow{
+				app: a, kind: pinKindImage, pngBytes: pngBytes, bmp: ui.NewBitmap(img),
+				imgW: 180, imgH: 120, baseW: 180, baseH: 120, imgAspect: 120.0 / 180.0,
+				scale: 1, opacity: 1, style: PinStyleCard,
+			},
+		},
+		{
+			name: "collapsed_pill",
+			w:    220,
+			h:    36,
+			pw: &PinWindow{
+				app: a, kind: pinKindImage, pngBytes: pngBytes, bmp: ui.NewBitmap(img),
+				imgW: 180, imgH: 120, collapsed: true, scale: 1, opacity: 1, style: PinStyleCard,
+			},
+		},
+		{
+			name: "color_card",
+			w:    248,
+			h:    174,
+			pw: &PinWindow{
+				app: a, kind: pinKindColor, swatchColor: ui.RGB(0x1E, 0x62, 0xF0),
+				baseW: 248, baseH: 174, scale: 1, opacity: 1, style: PinStyleCard,
+			},
+		},
+		{
+			name: "text_card",
+			w:    280,
+			h:    140,
+			pw: &PinWindow{
+				app: a, kind: pinKindText, noteText: "Hello Koma rounded note",
+				noteFontSize: 13.5, baseW: 280, baseH: 140, scale: 1, opacity: 1, style: PinStyleCard,
+			},
+		},
+		{
+			name: "translate_card",
+			w:    340,
+			h:    180,
+			pw: &PinWindow{
+				app: a, kind: pinKindTranslate, txTranslated: "你好，世界", txSource: "Hello, world",
+				txDirLabel: "EN → ZH", noteFontSize: 13.5, baseW: 340, baseH: 180,
+				scale: 1, opacity: 1, style: PinStyleCard,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := newFastUITester(tc.pw.view, tc.w, tc.h)
+			tt.Move(-20, -20)
+			tt.Frame()
+			gotImg := tt.Image()
+			for _, pt := range [][2]int{{0, 0}, {tc.w - 1, 0}, {0, tc.h - 1}, {tc.w - 1, tc.h - 1}} {
+				if gotA := gotImg.RGBAAt(pt[0], pt[1]).A; gotA != 0 {
+					t.Fatalf("%s corner (%d,%d) alpha = %d, want 0", tc.name, pt[0], pt[1], gotA)
+				}
+			}
+		})
+	}
+}

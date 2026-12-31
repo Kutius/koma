@@ -4,6 +4,12 @@ package winapi
 
 import "github.com/ebitengine/purego/objc"
 
+// SupportsRoundedWindowShadow reports whether the host OS natively casts
+// rounded window shadows matching rounded content corners (always true on macOS).
+func SupportsRoundedWindowShadow() bool {
+	return true
+}
+
 // ConfigurePinWindow updates AppKit NSWindow shadow and CALayer corner clipping
 // live on the main thread.
 func ConfigurePinWindow(hwnd uintptr, rounded, shadow bool) {

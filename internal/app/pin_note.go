@@ -119,7 +119,7 @@ func (pw *PinWindow) createNativeWindow(title string, x, y, w, h int) *mygo.Wind
 		AlwaysOnTop:    true,
 		Panel:          isMacOS,
 		SkipTaskbar:    true,
-		DisableShadow:  !pw.effectiveHasShadow(),
+		DisableShadow:  !pw.effectiveNativeShadow(),
 		CornerRadius:   0,
 		Hidden:         true,
 		Content:        ui.View(pw.view),
@@ -472,7 +472,9 @@ func (p *PinWindow) renderCollapsedPinView(c *ui.Context, hovered bool) {
 		return false
 	})
 	card.Draw(func(pt *ui.Painter, r ui.Rect) {
-		glasswork.Paint(pt, r, effR, glasswork.Pill(kind))
+		pill := glasswork.Pill(kind)
+		pill.Shadow = false
+		glasswork.Paint(pt, r, effR, pill)
 		rimCol := inks.Hairline
 		if hovered {
 			rimCol = inks.Accent.Alpha(0.85)
@@ -563,13 +565,15 @@ func (p *PinWindow) renderColorPinView(c *ui.Context, hovered bool) {
 		return false
 	})
 	card.Draw(func(pt *ui.Painter, r ui.Rect) {
-		swatchR := ui.Rect{X: 0, Y: 0, W: r.W, H: 66}
-		pt.Fill(swatchR, col, 0)
-		// Crisp WCAG contrast readouts anchored inside swatch bottom
-		wcagTxt := fmt.Sprintf("白字 %.1f:1  ·  黑字 %.1f:1", crWhite, crDark)
-		ws := ui.Span{Text: wcagTxt, Size: 10.5, Weight: 600, Color: onSwatch.Alpha(0.86)}
-		_, wh := pt.MeasureText(0, ws)
-		pt.RichText(12, swatchR.H-wh-8, 0, ws)
+		pt.Clip(r, effR, func() {
+			swatchR := ui.Rect{X: 0, Y: 0, W: r.W, H: 66}
+			pt.Fill(swatchR, col, 0)
+			// Crisp WCAG contrast readouts anchored inside swatch bottom
+			wcagTxt := fmt.Sprintf("白字 %.1f:1  ·  黑字 %.1f:1", crWhite, crDark)
+			ws := ui.Span{Text: wcagTxt, Size: 10.5, Weight: 600, Color: onSwatch.Alpha(0.86)}
+			_, wh := pt.MeasureText(0, ws)
+			pt.RichText(12, swatchR.H-wh-8, 0, ws)
+		})
 
 		rimCol := ui.RGBA(0, 0, 0, 0.24)
 		if hovered {
