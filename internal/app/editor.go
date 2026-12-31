@@ -6,6 +6,8 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -106,7 +108,14 @@ type EditorState struct {
 	toastUntil     time.Time
 	toastSwatch    ui.Color
 	toastHasSwatch bool
-	brandBmp       *ui.Bitmap
+	pendingToastMu sync.Mutex
+	pendingToast   string
+	historyOCRCopy struct {
+		mu   sync.Mutex
+		gen  atomic.Uint64
+		done chan struct{}
+	}
+	brandBmp *ui.Bitmap
 }
 
 // NewEditorState creates an initialized Glasswork Liquid Glass Studio editor.
@@ -277,7 +286,92 @@ func (e *EditorState) drainPendingLiveOCR() {
 	if !e.liveOCR.Active {
 		return
 	}
+	wasLoading := e.liveOCR.Loading
 	e.liveOCRHost().Drain(e.baseImg)
+	if wasLoading && !e.liveOCR.Loading && e.activeHistoryID > 0 && e.liveOCR.HasText() {
+		if txt := strings.TrimSpace(e.liveOCR.AllText()); txt != "" {
+			e.app.UpdateHistoryOCR(e.activeHistoryID, txt)
+		}
+	}
+}
+
+func (e *EditorState) postWorkerToast(msg string) {
+	e.pendingToastMu.Lock()
+	e.pendingToast = msg
+	e.pendingToastMu.Unlock()
+	if e.app != nil {
+		e.app.invalidateEditor()
+	}
+}
+
+func (e *EditorState) drainPendingToast() {
+	e.pendingToastMu.Lock()
+	msg := e.pendingToast
+	e.pendingToast = ""
+	e.pendingToastMu.Unlock()
+	if msg != "" {
+		e.SetToast(msg)
+	}
+}
+
+// copyHistoryCardOCRText runs Koma's configured OCR engine (e.g. PP-OCRv6) on demand
+// for a history drawer card so the copied text preserves full multi-line accuracy
+// without truncation, and writes the improved text back into the history search index.
+func (e *EditorState) copyHistoryCardOCRText(id int, cachedText string) {
+	if e.app == nil || id <= 0 {
+		return
+	}
+	gen := e.historyOCRCopy.gen.Add(1)
+	done := make(chan struct{})
+	e.historyOCRCopy.mu.Lock()
+	e.historyOCRCopy.done = done
+	e.historyOCRCopy.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		loadingTimer := time.AfterFunc(160*time.Millisecond, func() {
+			if e.historyOCRCopy.gen.Load() == gen {
+				e.postWorkerToast("正在识别图中文字…")
+			}
+		})
+		img := e.app.DecodeHistoryImage(id)
+		var (
+			txt string
+			err error
+		)
+		if img != nil {
+			var res winapi.OCRResult
+			res, _, err = e.app.RecognizeOCR(img)
+			txt = strings.TrimSpace(res.Text)
+			img = nil
+		}
+		loadingTimer.Stop()
+		if e.historyOCRCopy.gen.Load() != gen {
+			return
+		}
+		if err == nil && txt != "" {
+			e.app.writeClipboardText(txt)
+			e.app.UpdateHistoryOCR(id, txt)
+			e.postWorkerToast("已复制图中识别文字")
+			return
+		}
+		if fb := strings.TrimSpace(cachedText); fb != "" {
+			e.app.writeClipboardText(fb)
+			e.postWorkerToast("已复制图中识别文字")
+			return
+		}
+		e.postWorkerToast("未识别到图中文字")
+	}()
+}
+
+// WaitHistoryCopyOCR blocks until the latest on-demand history card OCR copy finishes (used in tests).
+func (e *EditorState) WaitHistoryCopyOCR() {
+	e.historyOCRCopy.mu.Lock()
+	done := e.historyOCRCopy.done
+	e.historyOCRCopy.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
 func (e *EditorState) copyLiveOCRText() {
@@ -904,6 +998,7 @@ func (e *EditorState) View(c *ui.Context) {
 		c.SetTheme(e.app.applyThemeFont(ui.LightTheme().WithAccent(glasswork.KindLight.Inks().CTABg)))
 	}
 	tk := e.tokens()
+	e.drainPendingToast()
 	e.drainPendingRedact()
 	e.drainPendingLiveOCR()
 	e.handleShortcuts(c)

@@ -1559,11 +1559,10 @@ func (e *EditorState) renderFloatingHistoryDrawer(c *ui.Context, tk appleTokens)
 											e.app.writeClipboardText(txt)
 											e.SetToast("已复制二维码内容")
 										}
-									} else if txt := strings.TrimSpace(it.OCRText); txt != "" {
+									} else {
 										if glassMiniBtn(c, tk.inks, icons.OCR, "复制文字", false, false) {
 											actionClicked = true
-											e.app.writeClipboardText(txt)
-											e.SetToast("已复制图中识别文字")
+											e.copyHistoryCardOCRText(it.ID, it.OCRText)
 										}
 									}
 									if glassMiniBtn(c, tk.inks, icons.Copy, "复制", false, false) {

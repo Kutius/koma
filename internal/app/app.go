@@ -15,6 +15,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -98,12 +99,15 @@ type App struct {
 	fullscreenSem    chan struct{}
 
 	// Silent background OCR indexer for Koma Roll full-text search & category refinement
-	historyOCRMu      sync.Mutex
-	historyOCRQueue   []int
-	historyOCRRunning bool
-	historyOCRDone    chan struct{}
-	historyAutoOCR    bool
-	historyOCRHook    func(*image.RGBA) string
+	historyOCRMu         sync.Mutex
+	historyOCRQueue      []int
+	historyOCRRunning    bool
+	historyOCRDone       chan struct{}
+	historyAutoOCR       bool
+	historyOCRDelay      time.Duration // 0 uses default PP-OCRv6 grace delay; <0 disables delay (tests)
+	historyOCRHook       func(*image.RGBA) string
+	ocrRecognizeHook     func(*image.RGBA, ocr.Engine) (winapi.OCRResult, ocr.Engine, error)
+	interactiveOCRActive atomic.Int32
 
 	// Preferences & settings
 	settingsPath       string

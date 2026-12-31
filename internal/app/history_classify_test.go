@@ -1,10 +1,17 @@
 package app
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"koma/internal/ocr"
+	"koma/internal/winapi"
 )
 
 func TestRuleClassifierAndFullTextSearch(t *testing.T) {
@@ -191,5 +198,185 @@ func TestHistoryBackgroundOCRRefinesCategoryAndPersists(t *testing.T) {
 	}
 	if !b.history[0].Starred || b.history[0].Category != CategoryCode || b.history[0].OCRText == "" {
 		t.Fatalf("restored v2 metadata mismatch: %+v", b.history[0])
+	}
+}
+
+func TestHistoryOCRUsesConfiguredPPOCRv6AndYieldsToInteractive(t *testing.T) {
+	a := New()
+	a.SetOCREngine(ocr.EnginePPOCRv6)
+
+	var (
+		mu          sync.Mutex
+		seenEngines []ocr.Engine
+		ranWhileInt atomic.Bool
+	)
+	a.mu.Lock()
+	a.historyAutoOCR = true
+	a.historyOCRDelay = 20 * time.Millisecond
+	a.ocrRecognizeHook = func(_ *image.RGBA, eng ocr.Engine) (winapi.OCRResult, ocr.Engine, error) {
+		if a.interactiveOCRActive.Load() > 0 {
+			ranWhileInt.Store(true)
+		}
+		mu.Lock()
+		seenEngines = append(seenEngines, eng)
+		mu.Unlock()
+		return winapi.OCRResult{Text: "func main() {\n\tprintln(\"ppocr\")\n}"}, eng, nil
+	}
+	a.mu.Unlock()
+
+	// Hold interactive OCR active while adding a history capture; background indexer must wait.
+	a.interactiveOCRActive.Add(1)
+	img := makeSolidTestImage(120, 80, color.RGBA{R: 30, G: 40, B: 50, A: 255})
+	id := a.AddHistoryEntryWithMeta(img, nil, "PPOCR测试", HistoryMeta{})
+	time.Sleep(80 * time.Millisecond)
+	mu.Lock()
+	premature := len(seenEngines)
+	mu.Unlock()
+	if premature != 0 {
+		a.interactiveOCRActive.Add(-1)
+		t.Fatalf("expected background history OCR to yield while interactive OCR is active, ran %d times", premature)
+	}
+	a.interactiveOCRActive.Add(-1)
+
+	a.WaitHistoryOCR()
+
+	if ranWhileInt.Load() {
+		t.Fatalf("background history OCR ran concurrently with active interactive OCR")
+	}
+	mu.Lock()
+	engines := append([]ocr.Engine(nil), seenEngines...)
+	mu.Unlock()
+	if len(engines) != 1 || engines[0] != ocr.EnginePPOCRv6 {
+		t.Fatalf("expected background history OCR to use EnginePPOCRv6, got %v", engines)
+	}
+
+	a.mu.Lock()
+	idx := a.findHistoryIndexLocked(id)
+	gotText := a.history[idx].OCRText
+	gotCat := a.history[idx].Category
+	a.mu.Unlock()
+	if gotCat != CategoryCode || gotText == "" {
+		t.Fatalf("expected PP-OCRv6 background result to populate OCRText & CategoryCode, got cat=%q text=%q", gotCat, gotText)
+	}
+
+	// Verify redundant background OCR is skipped when OCRText is populated during the grace delay.
+	a.mu.Lock()
+	a.historyOCRDelay = 120 * time.Millisecond
+	a.mu.Unlock()
+	id2 := a.AddHistoryEntryWithMeta(img, nil, "已识别截图", HistoryMeta{})
+	a.UpdateHistoryOCR(id2, "https://koma.app")
+	a.WaitHistoryOCR()
+
+	mu.Lock()
+	callsAfterSkip := len(seenEngines)
+	mu.Unlock()
+	if callsAfterSkip != 1 {
+		t.Fatalf("expected background OCR to skip entry already populated during grace delay, total calls=%d", callsAfterSkip)
+	}
+}
+
+func TestHistoryCardCopyTextUsesPPOCRv6PreservesNewlinesAndUpdatesIndex(t *testing.T) {
+	a := New()
+	a.SetOCREngine(ocr.EnginePPOCRv6)
+
+	var (
+		copied   string
+		usedEng  ocr.Engine
+		mu       sync.Mutex
+		fullText = "第一行识别内容\n第二行 func main() {}"
+	)
+	a.clipboardWriteHook = func(s string) {
+		mu.Lock()
+		copied = s
+		mu.Unlock()
+	}
+	a.mu.Lock()
+	a.ocrRecognizeHook = func(_ *image.RGBA, eng ocr.Engine) (winapi.OCRResult, ocr.Engine, error) {
+		mu.Lock()
+		usedEng = eng
+		mu.Unlock()
+		return winapi.OCRResult{Text: fullText}, eng, nil
+	}
+	a.mu.Unlock()
+
+	img := makeSolidTestImage(160, 100, color.RGBA{R: 24, G: 32, B: 48, A: 255})
+	id := a.AddHistoryEntryWithMeta(img, nil, "旧截图", HistoryMeta{OCRText: "旧系统OCR错字"})
+
+	ed := NewEditorState(a)
+	ed.historyOpen = true
+	a.mu.Lock()
+	it := a.history[0]
+	a.mu.Unlock()
+	cardTip := fmt.Sprintf("%s · %d×%d · %s", it.Title, it.Width, it.Height, it.CapturedAt.Format("15:04:05"))
+
+	tt := newFastUITester(ed.View, 1120, 720)
+	rCard, ok := tt.Find(cardTip)
+	if !ok {
+		t.Fatalf("missing history card %q", cardTip)
+	}
+	tt.Move(rCard.X+rCard.W/2, rCard.Y+rCard.H-14)
+	rCopyOCR, ok := tt.Find("复制文字")
+	if !ok {
+		t.Fatalf("expected 复制文字 button on hovered history card")
+	}
+	tt.ClickAt(rCopyOCR.X+rCopyOCR.W/2, rCopyOCR.Y+rCopyOCR.H/2)
+	ed.WaitHistoryCopyOCR()
+	tt.Frame()
+
+	mu.Lock()
+	gotCopied := copied
+	gotEng := usedEng
+	mu.Unlock()
+	if gotEng != ocr.EnginePPOCRv6 {
+		t.Fatalf("expected history card 复制文字 to invoke EnginePPOCRv6, got %q", gotEng)
+	}
+	if gotCopied != fullText {
+		t.Fatalf("copied text = %q, want full multi-line %q", gotCopied, fullText)
+	}
+
+	a.mu.Lock()
+	idx := a.findHistoryIndexLocked(id)
+	gotIndexed := a.history[idx].OCRText
+	gotCat := a.history[idx].Category
+	a.mu.Unlock()
+	if gotCat != CategoryCode || gotIndexed == "旧系统OCR错字" {
+		t.Fatalf("expected history card OCR copy to refresh index & category, got cat=%q text=%q", gotCat, gotIndexed)
+	}
+}
+
+func TestStudioLiveOCRSyncsBackToActiveHistoryEntry(t *testing.T) {
+	a := New()
+	img := makeSolidTestImage(200, 120, color.RGBA{R: 20, G: 24, B: 30, A: 255})
+	id := a.AddHistoryEntryWithMeta(img, nil, "工作台历史图", HistoryMeta{OCRText: "旧文本"})
+
+	ed := NewEditorState(a)
+	ed.loadOwnedImage(img, nil, "工作台历史图")
+	ed.activeHistoryID = id
+	ed.liveOCR.BeginLoading(ocr.EnginePPOCRv6, true)
+	ed.liveOCR.mu.Lock()
+	gen := ed.liveOCR.gen
+	ed.liveOCR.pending = &pendingLiveOCRJob{
+		gen:    gen,
+		region: img.Bounds(),
+		eng:    ocr.EnginePPOCRv6,
+		res: winapi.OCRResult{
+			Text: "func Build() error { return nil }",
+			Words: []winapi.OCRWord{
+				{Text: "func", Rect: image.Rect(10, 10, 50, 30)},
+				{Text: "Build()", Rect: image.Rect(55, 10, 120, 30)},
+			},
+		},
+	}
+	ed.liveOCR.mu.Unlock()
+
+	ed.drainPendingLiveOCR()
+
+	a.mu.Lock()
+	idx := a.findHistoryIndexLocked(id)
+	gotText := a.history[idx].OCRText
+	gotCat := a.history[idx].Category
+	a.mu.Unlock()
+	if gotCat != CategoryCode || gotText == "旧文本" {
+		t.Fatalf("expected Studio Live OCR completion to sync back to active history entry, got cat=%q text=%q", gotCat, gotText)
 	}
 }

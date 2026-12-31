@@ -14,7 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
-	"koma/internal/winapi"
+	"koma/internal/ocr"
 )
 
 const (
@@ -393,7 +393,59 @@ func (a *App) WaitHistoryOCR() {
 	}
 }
 
+const defaultHistoryPPOCRGraceDelay = 2 * time.Second
+
+func (a *App) isQuitting() bool {
+	a.mu.Lock()
+	q := a.quitting
+	a.mu.Unlock()
+	return q
+}
+
+func (a *App) historyEntryNeedsOCR(id int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.quitting {
+		return false
+	}
+	idx := a.findHistoryIndexLocked(id)
+	if idx < 0 {
+		return false
+	}
+	return strings.TrimSpace(a.history[idx].OCRText) == ""
+}
+
+func (a *App) waitBackgroundOCRWindow(delay time.Duration) bool {
+	if delay > 0 {
+		deadline := time.Now().Add(delay)
+		for time.Now().Before(deadline) {
+			if a.isQuitting() {
+				return false
+			}
+			step := min(100*time.Millisecond, time.Until(deadline))
+			if step > 0 {
+				time.Sleep(step)
+			}
+		}
+	}
+	// Yield while user-initiated interactive OCR is running so background indexing
+	// never steals PPOCREngine's mutex ahead of overlay, Studio, or Pin OCR.
+	const maxYield = 15 * time.Second
+	yieldStart := time.Now()
+	for a.interactiveOCRActive.Load() > 0 {
+		if a.isQuitting() {
+			return false
+		}
+		if time.Since(yieldStart) >= maxYield {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return !a.isQuitting()
+}
+
 func (a *App) runHistoryOCRWorker() {
+	usedPPOCR := false
 	for {
 		a.historyOCRMu.Lock()
 		if len(a.historyOCRQueue) == 0 {
@@ -404,6 +456,9 @@ func (a *App) runHistoryOCRWorker() {
 			if done != nil {
 				close(done)
 			}
+			if usedPPOCR {
+				reclaimMemoryAsync()
+			}
 			return
 		}
 		id := a.historyOCRQueue[0]
@@ -413,9 +468,35 @@ func (a *App) runHistoryOCRWorker() {
 		a.mu.Lock()
 		quitting := a.quitting
 		hook := a.historyOCRHook
+		recHook := a.ocrRecognizeHook
+		customDelay := a.historyOCRDelay
 		a.mu.Unlock()
 		if quitting {
 			continue
+		}
+
+		if hook == nil {
+			eng := a.OCREngine()
+			willUsePPOCR := eng == ocr.EnginePPOCRv6 && (recHook != nil || a.PPOCRInstalled())
+			delay := time.Duration(0)
+			if willUsePPOCR {
+				switch {
+				case customDelay < 0:
+					delay = 0
+				case customDelay > 0:
+					delay = customDelay
+				default:
+					delay = defaultHistoryPPOCRGraceDelay
+				}
+			}
+			if delay > 0 || a.interactiveOCRActive.Load() > 0 {
+				if !a.waitBackgroundOCRWindow(delay) {
+					continue
+				}
+			}
+			if !a.historyEntryNeedsOCR(id) {
+				continue
+			}
 		}
 
 		img := a.DecodeHistoryImage(id)
@@ -426,8 +507,11 @@ func (a *App) runHistoryOCRWorker() {
 		if hook != nil {
 			text = hook(img)
 		} else {
-			if res, err := winapi.RecognizeText(img); err == nil {
+			if res, usedEng, err := a.recognizeOCRInternal(img, a.OCREngine()); err == nil {
 				text = strings.TrimSpace(res.Text)
+				if usedEng == ocr.EnginePPOCRv6 {
+					usedPPOCR = true
+				}
 			}
 		}
 		img = nil

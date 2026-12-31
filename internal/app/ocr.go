@@ -37,15 +37,27 @@ func (a *App) RecognizeOCR(img *image.RGBA) (winapi.OCRResult, ocr.Engine, error
 	return a.RecognizeOCRWithEngine(img, a.OCREngine())
 }
 
-// RecognizeOCRWithEngine runs the specified offline OCR engine (falling back to
-// Windows native OCR if PP-OCRv6 is unavailable or fails) and returns lines plus
-// per-word pixel bounding boxes.
+// RecognizeOCRWithEngine runs the specified offline OCR engine for interactive user
+// actions (overlay, Studio, Pin, OCR window, or history copy-text), prioritizing
+// foreground recognition ahead of background history indexing.
 func (a *App) RecognizeOCRWithEngine(img *image.RGBA, eng ocr.Engine) (winapi.OCRResult, ocr.Engine, error) {
+	a.interactiveOCRActive.Add(1)
+	defer a.interactiveOCRActive.Add(-1)
+	return a.recognizeOCRInternal(img, eng)
+}
+
+func (a *App) recognizeOCRInternal(img *image.RGBA, eng ocr.Engine) (winapi.OCRResult, ocr.Engine, error) {
 	if img == nil {
 		return winapi.OCRResult{}, ocr.EngineSystem, fmt.Errorf("图像为空")
 	}
 	if eng == "" {
 		eng = a.OCREngine()
+	}
+	a.mu.Lock()
+	hook := a.ocrRecognizeHook
+	a.mu.Unlock()
+	if hook != nil {
+		return hook(img, eng)
 	}
 	if eng == ocr.EnginePPOCRv6 && !a.PPOCRInstalled() {
 		eng = ocr.EngineSystem
