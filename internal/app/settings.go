@@ -512,14 +512,37 @@ func (a *App) SaveSettings() error {
 	if path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(ps, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o644)
+	// Atomic write with restricted 0o600 permissions so settings.json (which may store
+	// encrypted/obfuscated API credentials) is never torn or world-readable.
+	tmp, err := os.CreateTemp(dir, ".settings-*.tmp")
+	if err != nil {
+		return os.WriteFile(path, data, 0o600)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	_ = tmp.Chmod(0o600)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		return os.WriteFile(path, data, 0o600)
+	}
+	return nil
 }
 
 // WindowCaptureStyle returns the preferred export style for snapped windows.
@@ -1165,6 +1188,9 @@ func (a *App) TranslateBlocksStream(
 	target translate.TargetLang,
 	onUpdate func(translate.StreamUpdate),
 ) (translate.StreamUpdate, error) {
+	if a == nil {
+		return translate.TranslateBlocksStream(ctx, translate.DefaultConfig(), sources, target, onUpdate)
+	}
 	cfg := a.TranslateConfig()
 	a.mu.Lock()
 	hook := a.translateBlocksHook
@@ -1195,6 +1221,9 @@ func (a *App) TranslateTextStreamWithStatus(
 	onThinking func(thinking bool),
 	onUpdate func(string),
 ) (string, error) {
+	if a == nil {
+		return translate.TranslateTextStreamWithStatus(ctx, translate.DefaultConfig(), text, target, onThinking, onUpdate)
+	}
 	cfg := a.TranslateConfig()
 	a.mu.Lock()
 	hook := a.translateTextHook

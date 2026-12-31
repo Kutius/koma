@@ -45,10 +45,12 @@ func ProtectSecret(plain string) string {
 		cryptProtectUIForbid,
 		uintptr(unsafe.Pointer(&out)),
 	)
+	if out.pbData != nil {
+		defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.pbData)))
+	}
 	if r == 0 || out.pbData == nil || out.cbData == 0 {
 		return obfuscateSecret(plain)
 	}
-	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.pbData)))
 	cipher := make([]byte, out.cbData)
 	copy(cipher, unsafe.Slice(out.pbData, out.cbData))
 	return dpapiPrefix + base64.StdEncoding.EncodeToString(cipher)
@@ -82,10 +84,12 @@ func UnprotectSecret(stored string) string {
 		cryptProtectUIForbid,
 		uintptr(unsafe.Pointer(&out)),
 	)
+	if out.pbData != nil {
+		defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.pbData)))
+	}
 	if r == 0 || out.pbData == nil || out.cbData == 0 {
 		return ""
 	}
-	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.pbData)))
 	plain := make([]byte, out.cbData)
 	copy(plain, unsafe.Slice(out.pbData, out.cbData))
 	return strings.TrimSpace(string(plain))

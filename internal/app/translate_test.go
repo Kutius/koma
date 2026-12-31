@@ -16,6 +16,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"koma/internal/canvas"
@@ -587,6 +588,172 @@ func TestTranslatePinViewToggleAndGCReclaim(t *testing.T) {
 		t.Fatalf("expected translate pin bitmap to be garbage collected after releaseResources")
 	}
 	runtime.KeepAlive(pw)
+}
+
+func TestOpenTranslatePinFromImageEndToEndAndShortcuts(t *testing.T) {
+	a := New()
+	a.SetOCRDataDir(t.TempDir())
+	a.SetOCREngine(ocr.EngineSystem)
+	a.skipPinNativeWindowForTest = true
+
+	var copied string
+	a.clipboardWriteHook = func(s string) { copied = s }
+	a.translateBlocksHook = func(_ context.Context, _ translate.Config, sources []string, _ translate.TargetLang, onUpdate func(translate.StreamUpdate)) (translate.StreamUpdate, error) {
+		out := make([]string, len(sources))
+		for i := range sources {
+			out[i] = fmt.Sprintf("贴图译文块%d", i+1)
+		}
+		upd := translate.StreamUpdate{Blocks: out, MatchedMarkers: true, Done: true}
+		if onUpdate != nil {
+			onUpdate(upd)
+		}
+		return upd, nil
+	}
+
+	pw := a.OpenTranslatePinFromImage(GenerateSampleCanvas(), nil, mygo.Rectangle{X: 100, Y: 100, Width: 320, Height: 240}, 1.0)
+	if pw == nil {
+		t.Fatalf("expected non-nil translate PinWindow from image")
+	}
+	tt := newFastUITester(pw.view, 380, 300)
+	// Wait for async OCR -> streaming translation to settle via drainTranslatePinStream().
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if !pw.txStreaming && pw.effectiveTranslateText() != "" {
+			break
+		}
+		sleepMs(20)
+	}
+	if pw.txStreaming {
+		t.Fatalf("OpenTranslatePinFromImage stuck streaming (ocrErr=%q txErr=%q pendingAfterOCR=%v)", pw.liveOCR.ErrMsg, pw.liveOCR.tx.ErrMsg, pw.liveOCR.tx.PendingAfterOCR)
+	}
+	if !strings.Contains(pw.effectiveTranslateText(), "贴图译文块1") {
+		t.Fatalf("expected translated text from image pin OCR, got %q", pw.effectiveTranslateText())
+	}
+
+	// Ctrl+C must copy translated copy (NOT raw OCR source!), H must collapse (not blocked
+	// by liveOCR branch), and Esc must NOT be swallowed by exitLiveOCR even if liveOCR.Active is true.
+	pw.liveOCR.Active = true
+	tt.Key(primaryMod, ui.KeyC)
+	if !strings.Contains(copied, "贴图译文块1") {
+		t.Fatalf("Ctrl+C on image-derived translate pin copied %q, want translated text", copied)
+	}
+	tt.Key(0, ui.KeyH)
+	if !pw.collapsed {
+		t.Fatalf("expected H shortcut to collapse image-derived translate pin")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if !pw.liveOCR.Active {
+		t.Fatalf("Esc on translate pin was hijacked by exitLiveOCR instead of closing the pin")
+	}
+	pw.releaseResources()
+}
+
+func diffPixelsInRectHelper(aImg, bImg *image.RGBA, rc image.Rectangle) int {
+	rc = rc.Intersect(aImg.Bounds()).Intersect(bImg.Bounds())
+	changed := 0
+	for y := rc.Min.Y; y < rc.Max.Y; y++ {
+		for x := rc.Min.X; x < rc.Max.X; x++ {
+			oa := (y-aImg.Bounds().Min.Y)*aImg.Stride + (x-aImg.Bounds().Min.X)*4
+			ob := (y-bImg.Bounds().Min.Y)*bImg.Stride + (x-bImg.Bounds().Min.X)*4
+			if aImg.Pix[oa] != bImg.Pix[ob] || aImg.Pix[oa+1] != bImg.Pix[ob+1] || aImg.Pix[oa+2] != bImg.Pix[ob+2] {
+				changed++
+			}
+		}
+	}
+	return changed
+}
+
+func TestBakeInPlaceXMLControlCharsFallbackLensEmptyCacheAndStudioEscPriority(t *testing.T) {
+	// 1. XML 1.0 illegal control characters (\x00, \x0b, \x1f) and &/<> must never break SVG baking.
+	base := GenerateSampleCanvas()
+	rc := image.Rect(40, 40, 260, 74)
+	tsBake := &translateState{
+		Active:         true,
+		InPlace:        true,
+		MatchedMarkers: true,
+		Blocks:         []ocr.TextBlock{{ID: 1, Text: "Hardware Acceleration", Rect: rc, SegRects: []image.Rectangle{rc}, MedianLineH: 18}},
+		InPlaceStyles:  []inPlacePatchStyle{{Bg: ui.RGB(20, 24, 32), Fg: ui.Hex("#FFFFFF"), LineHPx: 18, IsDarkBg: true}},
+		Translated:     []string{"硬件\x00加速 & <测试>\x0b管线\x1f"},
+	}
+	baked := BakeInPlaceTranslations(base, image.Point{}, 1.0, tsBake, true)
+	if d := diffPixelsInRectHelper(base, baked, rc); d < 40 {
+		t.Fatalf("expected BakeInPlaceTranslations to sanitize XML control chars and still bake pixels, changed=%d", d)
+	}
+
+	// 2. When !MatchedMarkers in InPlace mode, fall back cleanly to Floating Lens and skip baking.
+	liveUnmatched := &liveTextState{
+		Active: true,
+		tx: translateState{
+			Active:         true,
+			InPlace:        true,
+			MatchedMarkers: false,
+			Blocks:         tsBake.Blocks,
+			RawFallback:    "整段未带标记的译文内容",
+		},
+	}
+	if !liveUnmatched.tx.ShowsFloatingLens() {
+		t.Fatalf("expected ShowsFloatingLens()=true fallback when !MatchedMarkers in InPlace mode")
+	}
+	if shouldBakeInPlaceTranslations(liveUnmatched) {
+		t.Fatalf("expected unmatched fallback translation NOT to bake into InPlace export")
+	}
+
+	// 3. Empty HTTP 200 translation must surface an error and never poison cache.
+	a := New()
+	a.SetOCRDataDir(t.TempDir())
+	var calls atomic.Int32
+	a.translateBlocksHook = func(_ context.Context, _ translate.Config, sources []string, _ translate.TargetLang, _ func(translate.StreamUpdate)) (translate.StreamUpdate, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			return translate.StreamUpdate{Blocks: make([]string, len(sources)), MatchedMarkers: true, Done: true}, nil
+		}
+		out := make([]string, len(sources))
+		for i := range sources {
+			out[i] = "第二次成功译文"
+		}
+		return translate.StreamUpdate{Blocks: out, MatchedMarkers: true, Done: true}, nil
+	}
+	tsEmpty := &translateState{}
+	lines := buildLiveTextLines(sampleDarkLiveOCRResult().Words, image.Point{}, base)
+	tsEmpty.StartBlocks(a, lines, "Hardware Acceleration", base.Bounds(), base, image.Point{}, true, false, nil)
+	for range 30 {
+		tsEmpty.Drain()
+		if !tsEmpty.Loading && !tsEmpty.Streaming {
+			break
+		}
+		sleepMs(10)
+	}
+	if tsEmpty.ErrMsg == "" {
+		t.Fatalf("expected empty translation response to surface ErrMsg")
+	}
+	// Retry without force: empty result must NOT have been cached!
+	tsEmpty.StartBlocks(a, lines, "Hardware Acceleration", base.Bounds(), base, image.Point{}, true, false, nil)
+	for range 30 {
+		tsEmpty.Drain()
+		if !tsEmpty.Loading && !tsEmpty.Streaming {
+			break
+		}
+		sleepMs(10)
+	}
+	if calls.Load() != 2 || !strings.Contains(tsEmpty.FullTranslatedText(), "第二次成功译文") {
+		t.Fatalf("empty result poisoned cache! calls=%d text=%q err=%q", calls.Load(), tsEmpty.FullTranslatedText(), tsEmpty.ErrMsg)
+	}
+
+	// 4. Studio Escape closes open Settings sheet BEFORE closing underlying Live Text / Translate.
+	ed := NewEditorState(a)
+	ed.loadOwnedImage(base, nil, "esc-priority")
+	ed.liveOCR.Active = true
+	ed.liveOCR.tx.Active = true
+	ed.OpenSettingsTab(settingsTabTranslate)
+	ttEd := newFastUITester(ed.View, 1120, 720)
+	ttEd.Key(0, ui.KeyEscape)
+	if ed.settingsOpen {
+		t.Fatalf("expected first Esc in Studio to close Settings sheet")
+	}
+	if !ed.liveOCR.Active || !ed.liveOCR.tx.Active {
+		t.Fatalf("first Esc closed underlying Translate Lens instead of Settings sheet")
+	}
 }
 
 func TestTranslateSettingsTabRendersCleanly(t *testing.T) {

@@ -287,16 +287,12 @@ func stripIsolatedIconHanInEnglish(s string) string {
 		}
 		prevASCII := i > 0 && isASCIILetter(rs[i-1])
 		nextASCII := i+1 < len(rs) && isASCIILetter(rs[i+1])
-		// Glued directly onto or between ASCII letters (e.g. "Actions田Projects", "克master")
-		if prevASCII || nextASCII {
-			if prevASCII && nextASCII {
+		// Only strip known UI-icon lookalike Han glyphs (e.g. "Actions田Projects", "克master",
+		// "田 Projects") so genuine Chinese prepositions like "在GitHub" / "用PostgreSQL" stay intact.
+		if isIconLookalikeHan(r) {
+			if (prevASCII && nextASCII) || (!prevASCII && !nextASCII) {
 				sb.WriteByte(' ')
 			}
-			continue
-		}
-		// Standalone classic square/symbol Han icon before an English label ("田 Projects")
-		if isIconLookalikeHan(r) {
-			sb.WriteByte(' ')
 			continue
 		}
 		sb.WriteRune(r)

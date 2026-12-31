@@ -97,7 +97,7 @@ type chatCompletionReq struct {
 	Model       string        `json:"model"`
 	Messages    []chatMessage `json:"messages"`
 	Stream      bool          `json:"stream"`
-	Temperature float64       `json:"temperature"`
+	Temperature *float64      `json:"temperature,omitempty"`
 	MaxTokens   int           `json:"max_tokens,omitempty"`
 }
 
@@ -144,6 +144,43 @@ func responsesURL(baseURL string) string {
 	return b + "/responses"
 }
 
+type apiHTTPError struct {
+	status int
+	detail string
+	msg    string
+}
+
+func (e apiHTTPError) Error() string { return e.msg }
+
+func isReasoningModelWithoutTemp(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndexByte(m, '/'); idx >= 0 {
+		m = m[idx+1:]
+	}
+	for _, pref := range []string{"o1", "o3", "o4", "gpt-5", "deepseek-r1"} {
+		if m == pref || strings.HasPrefix(m, pref+"-") || strings.HasPrefix(m, pref+".") {
+			return true
+		}
+	}
+	return false
+}
+
+func defaultTranslateTemperature(model string) *float64 {
+	if isReasoningModelWithoutTemp(model) {
+		return nil
+	}
+	v := 0.2
+	return &v
+}
+
+func isTemperatureUnsupportedErr(err error) bool {
+	var he apiHTTPError
+	if !errors.As(err, &he) || he.status != http.StatusBadRequest {
+		return false
+	}
+	return strings.Contains(strings.ToLower(he.detail), "temperature")
+}
+
 func streamLLMCompletion(
 	ctx context.Context,
 	cfg Config,
@@ -152,10 +189,19 @@ func streamLLMCompletion(
 	onReasoning func(),
 	onDelta func(string),
 ) error {
-	if cfg.Provider == ProviderOpenAIResponses {
-		return streamResponsesCompletion(ctx, cfg, systemPrompt, userPrompt, maxTokens, onReasoning, onDelta)
+	temp := defaultTranslateTemperature(cfg.Model)
+	run := func(t *float64) error {
+		if cfg.Provider == ProviderOpenAIResponses {
+			return streamResponsesCompletion(ctx, cfg, systemPrompt, userPrompt, t, maxTokens, onReasoning, onDelta)
+		}
+		return streamChatCompletion(ctx, cfg, systemPrompt, userPrompt, t, maxTokens, onReasoning, onDelta)
 	}
-	return streamChatCompletion(ctx, cfg, systemPrompt, userPrompt, maxTokens, onReasoning, onDelta)
+	err := run(temp)
+	if err != nil && temp != nil && isTemperatureUnsupportedErr(err) && ctx.Err() == nil {
+		// Retry once without temperature for custom-aliased reasoning models that reject temperature.
+		return run(nil)
+	}
+	return err
 }
 
 // TranslateBlocksStream streams translations for numbered OCR reading blocks
@@ -280,9 +326,18 @@ func TranslateBlocksStream(
 		}
 	})
 	parser.Flush()
-	final := emit(true)
+	final := parser.Snapshot(true)
 	if err != nil {
+		if onUpdate != nil {
+			onUpdate(final)
+		}
 		return final, err
+	}
+	if strings.TrimSpace(final.EffectiveFullText()) == "" {
+		return final, errors.New("接口返回为空，请检查模型名称或稍后重试")
+	}
+	if onUpdate != nil {
+		onUpdate(final)
 	}
 	return final, nil
 }
@@ -361,10 +416,16 @@ func TranslateTextStreamWithStatus(
 		}
 	})
 	res := strings.TrimSpace(stripOuterCodeFence(sb.String()))
-	if err == nil && onUpdate != nil {
+	if err != nil {
+		return res, err
+	}
+	if res == "" {
+		return "", errors.New("接口返回为空，请检查模型名称或稍后重试")
+	}
+	if onUpdate != nil {
 		onUpdate(res)
 	}
-	return res, err
+	return res, nil
 }
 
 // TestConnection verifies endpoint reachability, credentials, and model availability.
@@ -394,12 +455,12 @@ func TestConnection(ctx context.Context, cfg Config) (time.Duration, error) {
 }
 
 type responsesReq struct {
-	Model           string  `json:"model"`
-	Instructions    string  `json:"instructions,omitempty"`
-	Input           string  `json:"input"`
-	Stream          bool    `json:"stream"`
-	Temperature     float64 `json:"temperature"`
-	MaxOutputTokens int     `json:"max_output_tokens,omitempty"`
+	Model           string   `json:"model"`
+	Instructions    string   `json:"instructions,omitempty"`
+	Input           string   `json:"input"`
+	Stream          bool     `json:"stream"`
+	Temperature     *float64 `json:"temperature,omitempty"`
+	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
 }
 
 type responsesPayload struct {
@@ -471,6 +532,7 @@ func streamResponsesCompletion(
 	ctx context.Context,
 	cfg Config,
 	systemPrompt, userPrompt string,
+	temperature *float64,
 	maxTokens int,
 	onReasoning func(),
 	onDelta func(string),
@@ -481,7 +543,7 @@ func streamResponsesCompletion(
 		Instructions:    systemPrompt,
 		Input:           userPrompt,
 		Stream:          true,
-		Temperature:     0.2,
+		Temperature:     temperature,
 		MaxOutputTokens: maxTokens,
 	}
 	bodyBytes, err := json.Marshal(payload)
@@ -636,6 +698,7 @@ func streamChatCompletion(
 	ctx context.Context,
 	cfg Config,
 	systemPrompt, userPrompt string,
+	temperature *float64,
 	maxTokens int,
 	onReasoning func(),
 	onDelta func(string),
@@ -648,7 +711,7 @@ func streamChatCompletion(
 			{Role: "user", Content: userPrompt},
 		},
 		Stream:      true,
-		Temperature: 0.2,
+		Temperature: temperature,
 		MaxTokens:   maxTokens,
 	}
 	bodyBytes, err := json.Marshal(payload)
@@ -766,8 +829,8 @@ func summarizeNetErr(err error) string {
 	if strings.Contains(strings.ToLower(msg), "connection refused") {
 		return "连接被拒绝，请检查接口地址与端口"
 	}
-	if len(msg) > 120 {
-		msg = msg[:120] + "…"
+	if rs := []rune(msg); len(rs) > 120 {
+		msg = string(rs[:119]) + "…"
 	}
 	return msg
 }
@@ -776,21 +839,21 @@ func friendlyHTTPError(status int, body []byte) error {
 	detail := extractAPIErrorMessage(body)
 	switch status {
 	case http.StatusUnauthorized:
-		return errors.New("API Key 无效或已过期（401），请前往设置检查")
+		return apiHTTPError{status: status, detail: detail, msg: "API Key 无效或已过期（401），请前往设置检查"}
 	case http.StatusForbidden:
 		if detail != "" {
-			return fmt.Errorf("无访问权限（403）：%s", detail)
+			return apiHTTPError{status: status, detail: detail, msg: fmt.Sprintf("无访问权限（403）：%s", detail)}
 		}
-		return errors.New("无访问权限或余额不足（403）")
+		return apiHTTPError{status: status, detail: detail, msg: "无访问权限或余额不足（403）"}
 	case http.StatusNotFound:
-		return errors.New("接口地址或模型名称不存在（404），请检查接口地址与模型名称")
+		return apiHTTPError{status: status, detail: detail, msg: "接口地址或模型名称不存在（404），请检查接口地址与模型名称"}
 	case http.StatusTooManyRequests:
-		return errors.New("请求过于频繁或额度不足（429），请稍后重试")
+		return apiHTTPError{status: status, detail: detail, msg: "请求过于频繁或额度不足（429），请稍后重试"}
 	default:
 		if detail != "" {
-			return fmt.Errorf("服务返回错误（%d）：%s", status, detail)
+			return apiHTTPError{status: status, detail: detail, msg: fmt.Sprintf("服务返回错误（%d）：%s", status, detail)}
 		}
-		return fmt.Errorf("服务返回错误（HTTP %d）", status)
+		return apiHTTPError{status: status, detail: detail, msg: fmt.Sprintf("服务返回错误（HTTP %d）", status)}
 	}
 }
 
@@ -851,6 +914,29 @@ func (p *blockStreamParser) Write(delta string) {
 
 func (p *blockStreamParser) Flush() {
 	p.consume(true)
+	// Strip a trailing standalone markdown code fence from the final block if the model
+	// wrapped its [[1]]...[[N]] response inside ```...```.
+	if p.matchedAny && strings.HasPrefix(strings.TrimSpace(p.raw.String()), "```") {
+		for i := len(p.blocks) - 1; i >= 0; i-- {
+			txt := strings.TrimSpace(p.blocks[i].String())
+			if txt == "" {
+				continue
+			}
+			if cleaned, ok := trimTrailingFence(txt); ok {
+				p.blocks[i].Reset()
+				p.blocks[i].WriteString(cleaned)
+			}
+			break
+		}
+	}
+}
+
+func trimTrailingFence(s string) (string, bool) {
+	if !strings.HasSuffix(s, "```") {
+		return s, false
+	}
+	trimmed := strings.TrimSpace(strings.TrimSuffix(s, "```"))
+	return trimmed, true
 }
 
 func (p *blockStreamParser) consume(eof bool) {
@@ -871,7 +957,9 @@ func (p *blockStreamParser) consume(eof bool) {
 		if needMore && !eof {
 			return
 		}
-		if consumed > 0 && blockNum >= 1 && blockNum <= len(p.blocks) {
+		// Require strictly monotonic forward block progression so literal [[1]] citations
+		// inside later blocks never jump backwards and corrupt earlier translations.
+		if consumed > 0 && blockNum >= 1 && blockNum <= len(p.blocks) && blockNum-1 > p.activeIdx {
 			p.activeIdx = blockNum - 1
 			p.matchedAny = true
 			p.pending = p.pending[consumed:]

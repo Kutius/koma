@@ -146,6 +146,8 @@ func TestCleanTranslateBlockText(t *testing.T) {
 		{"486 points by amarlearning 7 hours ago", "486 points by amarlearning 7 hours ago"},
 		{"￥99 优惠券", "￥99 优惠券"},
 		{"开启 Direct3D 11 硬件加速", "开启 Direct3D 11 硬件加速"},
+		{"在GitHub上发布", "在GitHub上发布"},
+		{"用PostgreSQL", "用PostgreSQL"},
 		{"Δx = 12.5", "Δx = 12.5"},
 		// Pure icon blocks reduce cleanly to empty string.
 		{"☆", ""},

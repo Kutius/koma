@@ -1,6 +1,7 @@
 package translate
 
 import (
+	"net/url"
 	"strings"
 
 	"koma/internal/ocr"
@@ -239,13 +240,16 @@ func (c Config) IsFreeWeb() bool {
 // IsLocal reports whether c points at a local loopback endpoint (zero cloud upload).
 func (c Config) IsLocal() bool {
 	r := c.Resolved()
-	lower := strings.ToLower(r.BaseURL)
-	return strings.HasPrefix(lower, "http://localhost") ||
-		strings.HasPrefix(lower, "http://127.0.0.1") ||
-		strings.HasPrefix(lower, "http://[::1]") ||
-		strings.HasPrefix(lower, "https://localhost") ||
-		strings.HasPrefix(lower, "https://127.0.0.1") ||
-		strings.HasPrefix(lower, "https://[::1]")
+	u, err := url.Parse(strings.TrimSpace(r.BaseURL))
+	if err != nil || u == nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := u.Hostname()
+	return host != "" && isLoopbackHost(host)
 }
 
 // SmartResolveTarget determines the effective target language for sourceText.

@@ -136,17 +136,19 @@ func translateGoogleBlocks(
 	tl := googleTargetCode(target)
 
 	// Run up to googleMaxConcurrency chunk requests concurrently while preserving
-	// exact 1-to-1 block alignment and emitting progressive updates as chunks finish.
+	// exact 1-to-1 block alignment and emitting strictly serialized, monotonic updates
+	// on the collector goroutine (eliminating concurrent onUpdate races & out-of-order Done).
 	chunkCtx, cancelChunks := context.WithCancel(ctx)
 	defer cancelChunks()
 
-	var (
-		mu       sync.Mutex
-		wg       sync.WaitGroup
-		firstErr error
-		doneCnt  int
-		sem      = make(chan struct{}, googleMaxConcurrency)
-	)
+	type chunkResult struct {
+		indices    []int
+		translated []string
+		err        error
+	}
+	resCh := make(chan chunkResult, len(chunks))
+	sem := make(chan struct{}, googleMaxConcurrency)
+	var wg sync.WaitGroup
 
 	for _, ch := range chunks {
 		ch := ch
@@ -159,34 +161,40 @@ func translateGoogleBlocks(
 			case <-chunkCtx.Done():
 				return
 			}
-
 			translated, err := requestGoogleBatchExact(chunkCtx, base, tl, ch.texts)
-			mu.Lock()
-			if err != nil {
-				if firstErr == nil {
-					firstErr = err
-					cancelChunks()
-				}
-				mu.Unlock()
-				return
-			}
-			for k, idx := range ch.indices {
-				if k < len(translated) {
-					blocks[idx] = strings.TrimSpace(translated[k])
-				}
-			}
-			doneCnt++
-			isLast := doneCnt == len(chunks)
-			snap := buildUpdate(isLast)
-			mu.Unlock()
-
-			if onUpdate != nil {
-				onUpdate(snap)
-			}
+			resCh <- chunkResult{indices: ch.indices, translated: translated, err: err}
 		}()
 	}
 
-	wg.Wait()
+	go func() {
+		wg.Wait()
+		close(resCh)
+	}()
+
+	var firstErr error
+	doneCnt := 0
+	for r := range resCh {
+		if r.err != nil {
+			if firstErr == nil {
+				firstErr = r.err
+				cancelChunks()
+			}
+			continue
+		}
+		if firstErr != nil {
+			continue
+		}
+		for k, idx := range r.indices {
+			if k < len(r.translated) {
+				blocks[idx] = strings.TrimSpace(r.translated[k])
+			}
+		}
+		doneCnt++
+		if onUpdate != nil {
+			onUpdate(buildUpdate(doneCnt == len(chunks)))
+		}
+	}
+
 	if firstErr != nil {
 		return buildUpdate(true), firstErr
 	}
@@ -196,9 +204,26 @@ func translateGoogleBlocks(
 	return buildUpdate(true), nil
 }
 
+// shouldBisectGoogleBatchErr reports whether a batch failure warrants splitting
+// into smaller batches (count mismatch or explicit HTTP 400/413/414 batch rejection).
+// Network, timeout, 403, 429, and 5xx errors must fail fast without amplifying requests.
+func shouldBisectGoogleBatchErr(err error) bool {
+	if err == nil {
+		return true
+	}
+	var he googleHTTPError
+	if errors.As(err, &he) {
+		return he.status == http.StatusBadRequest ||
+			he.status == http.StatusRequestEntityTooLarge ||
+			he.status == http.StatusRequestURITooLong
+	}
+	return false
+}
+
 // requestGoogleBatchExact guarantees len(result) == len(texts) with exact 1-to-1
-// block alignment. If /translate_a/t drops/merges entries or rejects a batch, it
-// splits the batch cleanly and falls back to /translate_a/single for single items.
+// block alignment. If /translate_a/t drops/merges entries or rejects an oversized
+// batch (400/413/414), it splits cleanly and falls back to /translate_a/single for
+// single items. Network/timeout/403/429 errors fail fast without amplifying traffic.
 func requestGoogleBatchExact(ctx context.Context, baseURL, tl string, texts []string) ([]string, error) {
 	if len(texts) == 0 {
 		return nil, nil
@@ -210,16 +235,20 @@ func requestGoogleBatchExact(ctx context.Context, baseURL, tl string, texts []st
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if err != nil && !shouldBisectGoogleBatchErr(err) {
+		return nil, err
+	}
 	if len(texts) == 1 {
-		if single, err2 := requestGoogleSingle(ctx, baseURL, tl, texts[0]); err2 == nil {
+		single, err2 := requestGoogleSingle(ctx, baseURL, tl, texts[0])
+		if err2 == nil {
 			return []string{single}, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		return []string{texts[0]}, nil
+		return nil, err2
 	}
-	// Count mismatch or partial batch error: bisect so misaligned items can never shift neighbors.
+	// Count mismatch or batch-size rejection: bisect so misaligned items can never shift neighbors.
 	mid := len(texts) / 2
 	left, errL := requestGoogleBatchExact(ctx, baseURL, tl, texts[:mid])
 	if errL != nil {
@@ -230,6 +259,17 @@ func requestGoogleBatchExact(ctx context.Context, baseURL, tl string, texts []st
 		return nil, errR
 	}
 	return append(left, right...), nil
+}
+
+func shouldFallbackGoogleSingleErr(err error) bool {
+	if err == nil {
+		return true
+	}
+	var he googleHTTPError
+	if errors.As(err, &he) {
+		return he.status != http.StatusForbidden && he.status != http.StatusTooManyRequests
+	}
+	return false
 }
 
 func translateGoogleText(
@@ -253,8 +293,9 @@ func translateGoogleText(
 	var res string
 	if err == nil && len(batch) > 0 && strings.TrimSpace(batch[0]) != "" {
 		res = strings.TrimSpace(batch[0])
-	} else if ctx.Err() == nil {
-		// Fall back cleanly to /translate_a/single.
+	} else if ctx.Err() == nil && shouldFallbackGoogleSingleErr(err) {
+		// Fall back cleanly to /translate_a/single when /translate_a/t rejects the endpoint
+		// (e.g. 503/400/empty), while failing fast on 403/429 and network/timeout errors.
 		single, err2 := requestGoogleSingle(ctx, base, tl, trimmed)
 		if err2 != nil {
 			if err != nil {
@@ -263,6 +304,8 @@ func translateGoogleText(
 			return "", err2
 		}
 		res = strings.TrimSpace(single)
+	} else if err != nil {
+		return "", err
 	} else {
 		return "", ctx.Err()
 	}
@@ -439,13 +482,20 @@ func friendlyGoogleNetError(err error) error {
 	return errors.New("无法连接 Google 翻译，请检查网络/系统代理，或在设置中切换服务商")
 }
 
+type googleHTTPError struct {
+	status int
+	msg    string
+}
+
+func (e googleHTTPError) Error() string { return e.msg }
+
 func friendlyGoogleHTTPError(status int) error {
 	switch status {
 	case http.StatusTooManyRequests:
-		return errors.New("Google 翻译请求过于频繁（429），请稍后重试")
+		return googleHTTPError{status: status, msg: "Google 翻译请求过于频繁（429），请稍后重试"}
 	case http.StatusForbidden:
-		return errors.New("Google 翻译访问受限（403），请检查代理或稍后重试")
+		return googleHTTPError{status: status, msg: "Google 翻译访问受限（403），请检查代理或稍后重试"}
 	default:
-		return fmt.Errorf("Google 翻译返回错误（HTTP %d）", status)
+		return googleHTTPError{status: status, msg: fmt.Sprintf("Google 翻译返回错误（HTTP %d）", status)}
 	}
 }

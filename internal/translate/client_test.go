@@ -523,3 +523,147 @@ func TestOpenAICompatibleLiveSmoke(t *testing.T) {
 		})
 	}
 }
+
+func TestGoogleFreeBatchFailsFastOn429And403WithoutAmplifyingRequests(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusForbidden} {
+		t.Run(fmt.Sprintf("HTTP_%d", status), func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				w.WriteHeader(status)
+			}))
+			defer srv.Close()
+
+			cfg := Config{Provider: ProviderGoogleFree, BaseURL: srv.URL, TargetLang: LangZHCN}
+			sources := make([]string, 8)
+			for i := range sources {
+				sources[i] = fmt.Sprintf("Paragraph %d text", i+1)
+			}
+			_, err := TranslateBlocksStream(context.Background(), cfg, sources, LangZHCN, nil)
+			if err == nil {
+				t.Fatalf("expected error on HTTP %d", status)
+			}
+			if got := hits.Load(); got != 1 {
+				t.Fatalf("expected fail-fast with 1 request on HTTP %d (no bisection storm), got %d requests", status, got)
+			}
+		})
+	}
+}
+
+func TestOpenAIReasoningModelOmitsTemperatureAndRetriesOnTemp400(t *testing.T) {
+	for _, prov := range []Provider{ProviderOpenAIChat, ProviderOpenAIResponses} {
+		t.Run("known_reasoning_"+string(prov), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Fatalf("decode body: %v", err)
+				}
+				if _, hasTemp := body["temperature"]; hasTemp {
+					t.Errorf("reasoning model %q should omit temperature, got payload=%v", body["model"], body)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if prov == ProviderOpenAIResponses {
+					_, _ = w.Write([]byte(`{"status":"completed","output_text":"测试成功"}`))
+				} else {
+					_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"测试成功"}}]}`))
+				}
+			}))
+			defer srv.Close()
+
+			cfg := Config{Provider: prov, BaseURL: srv.URL + "/v1", Model: "o4-mini", APIKey: "sk-test", TargetLang: LangZHCN}
+			got, err := TranslateTextStream(context.Background(), cfg, "Test OK", LangZHCN, nil)
+			if err != nil || got != "测试成功" {
+				t.Fatalf("got=(%q, %v), want (测试成功, nil)", got, err)
+			}
+		})
+
+		t.Run("custom_alias_retry_on_temp_400_"+string(prov), func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if _, hasTemp := body["temperature"]; hasTemp {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"message":"Unsupported parameter: 'temperature' is not supported with this model"}}`))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if prov == ProviderOpenAIResponses {
+					_, _ = w.Write([]byte(`{"status":"completed","output_text":"重试成功"}`))
+				} else {
+					_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"重试成功"}}]}`))
+				}
+			}))
+			defer srv.Close()
+
+			cfg := Config{Provider: prov, BaseURL: srv.URL + "/v1", Model: "custom/my-thinker", APIKey: "sk-test", TargetLang: LangZHCN}
+			got, err := TranslateTextStream(context.Background(), cfg, "Retry OK", LangZHCN, nil)
+			if err != nil || got != "重试成功" {
+				t.Fatalf("got=(%q, %v), want (重试成功, nil)", got, err)
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("expected 2 calls (initial + retry without temperature), got %d", calls.Load())
+			}
+		})
+	}
+}
+
+func TestBlockStreamParserMonotonicAndStripsTrailingFence(t *testing.T) {
+	p := newBlockStreamParser(3)
+	p.Write("```text\n[[1]] 第一段\n[[2]] 引用了 [[1]] 而不应回跳\n[[3]] 第三段\n```")
+	p.Flush()
+	snap := p.Snapshot(true)
+	if !snap.MatchedMarkers {
+		t.Fatalf("expected MatchedMarkers=true")
+	}
+	if snap.Blocks[0] != "第一段" {
+		t.Fatalf("block 0 corrupted by backwards [[1]] jump: %q", snap.Blocks[0])
+	}
+	if !strings.Contains(snap.Blocks[1], "[[1]]") {
+		t.Fatalf("block 1 dropped literal [[1]] citation: %q", snap.Blocks[1])
+	}
+	if snap.Blocks[2] != "第三段" {
+		t.Fatalf("block 2 kept trailing fence: %q", snap.Blocks[2])
+	}
+}
+
+func TestEmptyHTTP200StreamReturnsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":""}}]}`))
+	}))
+	defer srv.Close()
+
+	cfg := Config{Provider: ProviderOpenAIChat, BaseURL: srv.URL + "/v1", Model: "gpt-4o-mini", APIKey: "sk-test"}
+	if _, err := TranslateBlocksStream(context.Background(), cfg, []string{"Hello", "World"}, LangZHCN, nil); err == nil {
+		t.Fatalf("expected explicit error for empty HTTP 200 blocks response")
+	}
+	if _, err := TranslateTextStream(context.Background(), cfg, "Hello", LangZHCN, nil); err == nil {
+		t.Fatalf("expected explicit error for empty HTTP 200 text response")
+	}
+}
+
+func TestConfigIsLocalParsesHostnameStrictly(t *testing.T) {
+	cases := []struct {
+		url  string
+		want bool
+	}{
+		{"http://127.0.0.1:3425/v1", true},
+		{"http://127.0.0.2:8000/v1", true},
+		{"http://localhost:11434/v1", true},
+		{"http://[::1]:8080/v1", true},
+		{"https://localhost/v1", true},
+		{"https://localhost.example.com/v1", false},
+		{"http://127.0.0.1.nip.io/v1", false},
+		{"https://api.openai.com/v1", false},
+		{"ftp://localhost/v1", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		cfg := Config{Provider: ProviderOpenAIChat, BaseURL: tc.url, Model: "test"}
+		if got := cfg.IsLocal(); got != tc.want {
+			t.Errorf("Config{BaseURL: %q}.IsLocal() = %v, want %v", tc.url, got, tc.want)
+		}
+	}
+}

@@ -383,6 +383,12 @@ func (p *PinWindow) drainTranslatePinStream() {
 	}
 	if !p.liveOCR.Loading && !p.liveOCR.tx.Loading && !p.liveOCR.tx.Streaming && !p.liveOCR.tx.PendingAfterOCR {
 		p.txStreaming = false
+		if p.txDirLabel == "翻译中…" {
+			p.txDirLabel = "译文"
+		}
+		if p.liveOCR.tx.ErrMsg == "" && p.liveOCR.ErrMsg == "" && !p.liveOCR.tx.NotConfigured {
+			p.liveOCR.Active = false
+		}
 		if p.ocrImg != nil {
 			p.ocrImg = nil
 			reclaimMemoryAsync()
@@ -838,22 +844,22 @@ func (p *PinWindow) renderTranslatePinView(c *ui.Context, hovered bool) {
 			if p.txShowImage {
 				imgLbl = "译文"
 			}
-			if glassChipTip(c, inks, imgLbl, "切换查看原图 / 译文 (Space)", p.txShowImage) {
+			if glassChipTip(c.Key("pin-tx-img"), inks, imgLbl, "切换查看原图 / 译文 (Space)", p.txShowImage) {
 				p.toggleTranslatePinImage()
 			}
 		}
 		if srcText != "" && !p.txShowImage {
-			if glassChipTip(c, inks, "对照", "显示或隐藏原文对照", p.txShowSource) {
+			if glassChipTip(c.Key("pin-tx-src"), inks, "对照", "显示或隐藏原文对照", p.txShowSource) {
 				p.txShowSource = !p.txShowSource
 			}
 		}
-		if txText != "" && glassMiniBtn(c, inks, icons.Copy, primaryShortcutTip("复制译文", "C"), false, false) {
+		if txText != "" && glassMiniBtn(c.Key("pin-tx-copy"), inks, icons.Copy, primaryShortcutTip("复制译文", "C"), false, false) {
 			p.copyTextValue(txText)
 		}
-		if glassMiniBtn(c, inks, icons.Collapse, "收起为标题条 (H)", false, false) {
+		if glassMiniBtn(c.Key("pin-tx-collapse"), inks, icons.Collapse, "收起为标题条 (H)", false, false) {
 			p.toggleCollapse()
 		}
-		if glassMiniBtn(c, inks, icons.Close, "关闭 (Esc)", false, true) {
+		if glassMiniBtn(c.Key("pin-tx-close"), inks, icons.Close, "关闭 (Esc)", false, true) {
 			p.closeWindow()
 		}
 	})

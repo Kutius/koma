@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strings"
@@ -82,9 +83,11 @@ type settingsSheetState struct {
 	translateSmartFlip     bool
 	translateShowKey       bool
 	translateProbeMu       sync.Mutex
-	translateTesting     bool
-	translateTestOK      bool
-	translateTestMsg     string
+	translateProbeGen      int
+	translateProbeCancel   context.CancelFunc
+	translateTesting       bool
+	translateTestOK        bool
+	translateTestMsg       string
 	recordingHotkey      HotkeyAction
 	recordingLocalAction   LocalAction
 	settingsErr            string
@@ -174,10 +177,7 @@ func (e *EditorState) OpenSettingsTab(tab settingsTab) {
 	e.translateAPIKeyInput = txCfg.APIKey
 	e.translateSmartFlip = txCfg.SmartFlip
 	e.translateShowKey = false
-	e.translateProbeMu.Lock()
-	e.translateTestMsg = ""
-	e.translateTestOK = false
-	e.translateProbeMu.Unlock()
+	e.cancelTranslateProbe(true)
 	e.settingsHasCrashLog = e.app.HasCrashLog()
 	e.refreshMacOSPermissions(true)
 	e.syncSelectChoices(e.app)
@@ -209,11 +209,28 @@ func (e *EditorState) SyncUpdaterState() {
 // CloseSettings closes the Settings sheet and restores paused global shortcuts.
 func (e *EditorState) CloseSettings() {
 	e.stopRecordingHotkey()
+	e.cancelTranslateProbe(false)
 	e.app.SetRedactKeywords(e.redactKeywordsInput)
 	e.commitTranslateInputs()
 	e.closeSettingsSelects()
 	e.settingsOpen = false
 	e.settingsErr = ""
+}
+
+func (e *EditorState) cancelTranslateProbe(resetStatus bool) {
+	e.translateProbeMu.Lock()
+	e.translateProbeGen++
+	cancel := e.translateProbeCancel
+	e.translateProbeCancel = nil
+	e.translateTesting = false
+	if resetStatus {
+		e.translateTestOK = false
+		e.translateTestMsg = ""
+	}
+	e.translateProbeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (e *EditorState) commitTranslateInputs() {

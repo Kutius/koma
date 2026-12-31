@@ -153,21 +153,23 @@ func (p *overlayPane) view(c *ui.Context) {
 	// `surface` (which calls HandleInput) and `renderQQGlassToolbar` are SIBLINGS
 	// inside the root container! That way clicking ANY button on the QQ toolbar is
 	// never intercepted or reset by `surface.HandleInput` on pointer-down!
+	// Sync Space hold-to-peek every frame from live key state (matching Studio) so
+	// losing focus while Space is held never leaves Peeking stuck true.
+	if p.hasSelection && p.liveOCR.Active && p.liveOCR.tx.Active && !p.textEditing && p.rootHandle.FocusWithin(c) {
+		p.liveOCR.tx.Peeking = c.KeyDown(ui.KeySpace)
+	} else if p.liveOCR.tx.Peeking {
+		p.liveOCR.tx.Peeking = false
+	}
+
 	root := ui.Box(c.Key("overlay-root")).Fill().Bind(&p.rootHandle)
 	root.ObserveInput(func(ev ui.InputEvent) {
 		switch ev.Kind {
 		case ui.InputKeyDown:
-			if p.hasSelection && p.liveOCR.Active && p.liveOCR.tx.Active && ev.Key == ui.KeySpace && !p.textEditing {
-				p.liveOCR.tx.Peeking = true
-			}
 			if p.pendingKeyCloseAction == nil && !ev.Repeat {
 				p.lastKeyDown = ev.Key
 				p.lastKeyCode = ev.Code
 			}
 		case ui.InputKeyUp:
-			if ev.Key == ui.KeySpace && p.liveOCR.tx.Peeking {
-				p.liveOCR.tx.Peeking = false
-			}
 			if p.matchesPendingKeyClose(ev) {
 				p.flushPendingKeyClose()
 			}

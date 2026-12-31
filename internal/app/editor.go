@@ -1042,12 +1042,12 @@ func (e *EditorState) handleShortcuts(c *ui.Context) {
 			e.cancelTextEdit()
 			return
 		}
-		if e.liveOCR.Active {
-			e.exitLiveOCR()
-			return
-		}
 		if e.settingsOpen {
 			e.CloseSettings()
+			return
+		}
+		if e.liveOCR.Active {
+			e.exitLiveOCR()
 			return
 		}
 		if e.captureOpen {

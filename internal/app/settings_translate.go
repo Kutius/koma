@@ -62,10 +62,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 							e.translateBaseURLInput = next.BaseURL
 							e.translateModelInput = next.Model
 							e.translateAPIKeyInput = next.APIKey
-							e.translateProbeMu.Lock()
-							e.translateTestMsg = ""
-							e.translateTestOK = false
-							e.translateProbeMu.Unlock()
+							e.cancelTranslateProbe(true)
 							e.SetToast("翻译服务商已切换为 " + translate.MetaForProvider(p).Label)
 						})
 					settingsInsetDivider(c, tk)
@@ -91,6 +88,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 							Placeholder(urlPh).
 							Label("翻译接口地址").Tooltip(urlTip)
 						if urlInp.Changed() {
+							e.cancelTranslateProbe(true)
 							e.commitTranslateInputs()
 						}
 					})
@@ -113,6 +111,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 								Placeholder(modPh).
 								Label("翻译模型名称").Tooltip("填写要使用的模型名称")
 							if modInp.Changed() {
+								e.cancelTranslateProbe(true)
 								e.commitTranslateInputs()
 							}
 						})
@@ -133,6 +132,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 								keyInp.Password()
 							}
 							if keyInp.Changed() {
+								e.cancelTranslateProbe(true)
 								e.commitTranslateInputs()
 							}
 							visLabel := "显示"
@@ -235,11 +235,17 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 
 func (e *EditorState) startTranslateConnectionTest() {
 	cfg := e.app.TranslateConfig()
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+
 	e.translateProbeMu.Lock()
 	if e.translateTesting {
 		e.translateProbeMu.Unlock()
+		cancel()
 		return
 	}
+	e.translateProbeGen++
+	gen := e.translateProbeGen
+	e.translateProbeCancel = cancel
 	e.translateTesting = true
 	e.translateTestOK = false
 	e.translateTestMsg = ""
@@ -247,18 +253,22 @@ func (e *EditorState) startTranslateConnectionTest() {
 	e.app.invalidateEditor()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 		defer cancel()
 		dur, err := translate.TestConnection(ctx, cfg)
 
 		e.translateProbeMu.Lock()
-		e.translateTesting = false
-		if err != nil {
-			e.translateTestOK = false
-			e.translateTestMsg = err.Error()
-		} else {
-			e.translateTestOK = true
-			e.translateTestMsg = fmt.Sprintf("已连通 · %d ms", max(1, int(dur.Milliseconds())))
+		if e.translateProbeGen == gen {
+			e.translateTesting = false
+			e.translateProbeCancel = nil
+			if ctx.Err() == nil {
+				if err != nil {
+					e.translateTestOK = false
+					e.translateTestMsg = err.Error()
+				} else {
+					e.translateTestOK = true
+					e.translateTestMsg = fmt.Sprintf("已连通 · %d ms", max(1, int(dur.Milliseconds())))
+				}
+			}
 		}
 		e.translateProbeMu.Unlock()
 		e.app.invalidateEditor()

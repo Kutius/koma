@@ -777,7 +777,18 @@ func (s *liveTextState) drawInPlaceTranslations(pt *ui.Painter, regionDip ui.Rec
 }
 
 func shouldBakeInPlaceTranslations(s *liveTextState) bool {
-	return s != nil && s.Active && s.tx.Active && s.tx.InPlace && !s.tx.Peeking && s.tx.HasTranslatedText()
+	return s != nil && s.Active && s.tx.Active && s.tx.InPlace && s.tx.MatchedMarkers && !s.tx.Peeking && s.tx.HasTranslatedText()
+}
+
+// sanitizeXMLText strips XML 1.0 illegal control runes so an unexpected control byte
+// from an LLM response never causes ui.ParseSVG to fail and drop baked translations.
+func sanitizeXMLText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0x7F || r == 0xFFFE || r == 0xFFFF {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // BakeInPlaceTranslations renders active WeChat-style in-place cover patches and
@@ -785,7 +796,7 @@ func shouldBakeInPlaceTranslations(s *liveTextState) bool {
 // origin is the top-left pixel origin of base inside the OCR/block coordinate space
 // (selectionPxRect.Min in Overlay; image.Point{} in Studio).
 func BakeInPlaceTranslations(base *image.RGBA, origin image.Point, pxScale float32, ts *translateState, fallbackDark bool) *image.RGBA {
-	if base == nil || ts == nil || !ts.Active || !ts.InPlace || ts.Peeking || !ts.HasTranslatedText() || len(ts.Blocks) == 0 {
+	if base == nil || ts == nil || !ts.Active || !ts.InPlace || !ts.MatchedMarkers || ts.Peeking || !ts.HasTranslatedText() || len(ts.Blocks) == 0 {
 		return base
 	}
 	w, h := base.Bounds().Dx(), base.Bounds().Dy()
@@ -818,8 +829,33 @@ func BakeInPlaceTranslations(base *image.RGBA, origin image.Point, pxScale float
 
 	fontFam := canvas.SVGTextFontFamily("")
 	var sb strings.Builder
-	sb.Grow(loadedCount * 220)
+	sb.Grow(loadedCount * 320)
 	fmt.Fprintf(&sb, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">`, w, h, w, h)
+
+	// Define per-block clip paths matching drawInPlaceTranslations so long unbroken tokens
+	// and descenders can never spill outside their cover patch onto adjacent UI rows.
+	sb.WriteString(`<defs>`)
+	for i, lay := range layouts {
+		if !lay.loaded {
+			continue
+		}
+		r := lay.rect
+		tr := lay.textRect
+		if tr.W <= 0 || tr.H <= 0 {
+			tr = r
+		}
+		clipR := r
+		if lay.singleLine {
+			ty := tr.Y + (tr.H-lay.textH)*0.5
+			cTop := min(r.Y, ty-1)
+			cBot := max(r.Y+r.H, ty+lay.textH+1)
+			clipR = ui.Rect{X: r.X, Y: cTop, W: r.W, H: cBot - cTop}
+		}
+		rad := clamp32(min(r.W, r.H)*0.18, 2.0, 6.0)
+		fmt.Fprintf(&sb, `<clipPath id="txc%d"><rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f"/></clipPath>`,
+			i, clipR.X*scale, clipR.Y*scale, clipR.W*scale, clipR.H*scale, rad*scale)
+	}
+	sb.WriteString(`</defs>`)
 
 	// Pass 1: Opaque background cover patches
 	for _, lay := range layouts {
@@ -834,7 +870,7 @@ func BakeInPlaceTranslations(base *image.RGBA, origin image.Point, pxScale float
 	}
 
 	// Pass 2: Wrapped translated text shaped with the exact same DirectWrite/CoreText engine
-	for _, lay := range layouts {
+	for i, lay := range layouts {
 		if !lay.loaded {
 			continue
 		}
@@ -848,11 +884,16 @@ func BakeInPlaceTranslations(base *image.RGBA, origin image.Point, pxScale float
 		if lay.singleLine {
 			ty = r.Y + (r.H-lay.textH)*0.5
 		}
-		shaped := ui.ShapeText(lay.text, ui.Font{Size: lay.span.Size, Weight: lay.span.Weight}, innerW)
-		u16 := utf16.Encode([]rune(lay.text))
+		cleanText := sanitizeXMLText(lay.text)
+		if strings.TrimSpace(cleanText) == "" {
+			continue
+		}
+		shaped := ui.ShapeText(cleanText, ui.Font{Size: lay.span.Size, Weight: lay.span.Weight}, innerW)
+		u16 := utf16.Encode([]rune(cleanText))
 		fgHex := fmt.Sprintf("#%02x%02x%02x", lay.style.Fg.R, lay.style.Fg.G, lay.style.Fg.B)
 		fsPx := lay.span.Size * scale
-		for _, ln := range shaped.Lines() {
+		fmt.Fprintf(&sb, `<g clip-path="url(#txc%d)">`, i)
+		for li, ln := range shaped.Lines() {
 			start := max(0, min(len(u16), ln.Start))
 			end := max(start, min(len(u16), ln.End))
 			if start >= end {
@@ -862,13 +903,14 @@ func BakeInPlaceTranslations(base *image.RGBA, origin image.Point, pxScale float
 			if strings.TrimSpace(lineStr) == "" {
 				continue
 			}
-			// Guard against text lines spilling past the patch bottom edge.
-			if ty+ln.Baseline-ln.Ascent > r.Y+r.H-0.5 {
+			// Guard against trailing multi-line overflow past patch bottom edge.
+			if !lay.singleLine && li > 0 && ty+ln.Baseline+ln.Descent > r.Y+r.H+1.5 {
 				break
 			}
 			fmt.Fprintf(&sb, `<text x="%.1f" y="%.1f" fill="%s" font-family="%s" font-size="%.1f" font-weight="%d" dominant-baseline="alphabetic">%s</text>`,
 				(tx+ln.Rect.X)*scale, (ty+ln.Baseline)*scale, fgHex, fontFam, fsPx, lay.span.Weight, html.EscapeString(lineStr))
 		}
+		sb.WriteString(`</g>`)
 	}
 	sb.WriteString(`</svg>`)
 

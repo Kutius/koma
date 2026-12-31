@@ -629,7 +629,9 @@ func (p *PinWindow) toggleCollapse() {
 		p.syncWindowConstraints()
 		return
 	}
-	p.exitLiveOCR()
+	if p.kind == pinKindImage {
+		p.exitLiveOCR()
+	}
 	p.collapsed = true
 	p.syncWindowConstraints()
 	p.syncNativeWindowChrome()
@@ -642,12 +644,11 @@ func (p *PinWindow) toggleCollapse() {
 }
 
 func (p *PinWindow) liveOCRHost() liveOCRHost {
-	winRef := p.window()
 	return liveOCRHost{
 		App:   p.app,
 		State: &p.liveOCR,
 		PrepareImage: func() (*image.RGBA, image.Rectangle) {
-			if p.kind != pinKindImage || len(p.pngBytes) == 0 {
+			if (p.kind != pinKindImage && p.kind != pinKindTranslate) || len(p.pngBytes) == 0 {
 				return nil, image.Rectangle{}
 			}
 			if p.ocrImg == nil {
@@ -660,8 +661,8 @@ func (p *PinWindow) liveOCRHost() liveOCRHost {
 			return p.ocrImg, p.ocrImg.Bounds()
 		},
 		Invalidate: func() {
-			if winRef != nil {
-				winRef.Update(func() {})
+			if w := p.window(); w != nil {
+				w.Update(func() {})
 			}
 		},
 		OnAfterExit: func() {
@@ -1296,7 +1297,7 @@ func (p *PinWindow) view(c *ui.Context) {
 			return
 		}
 		if c.Shortcut(0, ui.KeyEscape) {
-			if p.liveOCR.Active {
+			if p.kind == pinKindImage && p.liveOCR.Active {
 				p.exitLiveOCR()
 				return
 			}
@@ -1315,7 +1316,7 @@ func (p *PinWindow) view(c *ui.Context) {
 		if p.kind == pinKindTranslate && !p.collapsed && len(p.pngBytes) > 0 && c.Shortcut(0, ui.KeySpace) {
 			p.toggleTranslatePinImage()
 		}
-		if p.liveOCR.Active && !p.liveOCR.Loading {
+		if p.kind == pinKindImage && p.liveOCR.Active && !p.liveOCR.Loading {
 			if matchPrimaryShortcut(c, ui.KeyA) {
 				p.liveOCR.SelectAll()
 			}

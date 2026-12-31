@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -139,7 +140,8 @@ func (ts *translateState) stampStaggeredBlockReveals(count int) {
 }
 
 // ShowsFloatingLens reports whether the side Magnetic Liquid Glass Lens should be mounted.
-// In WeChat-style InPlace mode, the Lens stays hidden unless an error or setup card needs display.
+// In WeChat-style InPlace mode, the Lens stays hidden unless an error/setup card needs
+// display or a model omitted [[N]] markers (falling back to a readable Lens document).
 func (ts *translateState) ShowsFloatingLens() bool {
 	if !ts.Active {
 		return false
@@ -147,7 +149,9 @@ func (ts *translateState) ShowsFloatingLens() bool {
 	if !ts.InPlace {
 		return true
 	}
-	return ts.NotConfigured || (ts.ErrMsg != "" && !ts.HasTranslatedText())
+	return ts.NotConfigured ||
+		(ts.ErrMsg != "" && !ts.HasTranslatedText()) ||
+		(!ts.MatchedMarkers && ts.HasTranslatedText())
 }
 
 // TakeClickedBlockText returns and clears the translated text of a block clicked
@@ -499,6 +503,18 @@ func makeTranslateCacheKey(region image.Rectangle, source string, target transla
 	}
 }
 
+func (ent translateCacheEntry) hasContent() bool {
+	if strings.TrimSpace(ent.raw) != "" {
+		return true
+	}
+	for _, s := range ent.translated {
+		if strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (ts *translateState) lookupCache(key translateCacheKey) (translateCacheEntry, bool) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
@@ -506,7 +522,7 @@ func (ts *translateState) lookupCache(key translateCacheKey) (translateCacheEntr
 		return translateCacheEntry{}, false
 	}
 	ent, ok := ts.caches[key]
-	if !ok || (len(ent.translated) == 0 && ent.raw == "") {
+	if !ok || !ent.hasContent() {
 		return translateCacheEntry{}, false
 	}
 	return ent, true
@@ -726,7 +742,8 @@ func (ts *translateState) StartBlocks(
 	ts.RawFallback = ""
 	ts.MatchedMarkers = false
 
-	ctx, cancel := context.WithCancel(context.Background())
+	const blocksTimeout = 120 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), blocksTimeout)
 	ts.mu.Lock()
 	ts.gen++
 	gen := ts.gen
@@ -755,9 +772,16 @@ func (ts *translateState) StartBlocks(
 		final, err := appRef.TranslateBlocksStream(ctx, sources, target, onUpd)
 		ts.mu.Lock()
 		if ts.gen == gen {
-			if err != nil && ctx.Err() == nil {
+			switch {
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				ts.pendingErr = "翻译超时，请检查网络或服务响应速度"
+			case ctx.Err() != nil:
+				// User canceled; leave silent.
+			case err != nil:
 				ts.pendingErr = err.Error()
-			} else if ctx.Err() == nil {
+			case strings.TrimSpace(final.EffectiveFullText()) == "":
+				ts.pendingErr = "接口返回为空，请检查模型名称或稍后重试"
+			default:
 				cp := final
 				cp.Blocks = append([]string(nil), final.Blocks...)
 				cp.Done = true
@@ -819,7 +843,8 @@ func (ts *translateState) StartMicro(appRef *App, selectedText string, notify fu
 	ts.MicroLoading = true
 	ts.MicroThinking = false
 	ts.MicroStartedAt = time.Now()
-	ctx, cancel := context.WithCancel(context.Background())
+	const microTimeout = 45 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), microTimeout)
 	ts.microMu.Lock()
 	ts.microGen++
 	gen := ts.microGen
@@ -857,9 +882,16 @@ func (ts *translateState) StartMicro(appRef *App, selectedText string, notify fu
 		final, err := appRef.TranslateTextStreamWithStatus(ctx, src, target, onThinking, onUpd)
 		ts.microMu.Lock()
 		if ts.microGen == gen {
-			if err != nil && ctx.Err() == nil {
+			switch {
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				ts.microErrP = "翻译超时，请检查网络或服务响应速度"
+			case ctx.Err() != nil:
+				// User canceled.
+			case err != nil:
 				ts.microErrP = err.Error()
-			} else if ctx.Err() == nil {
+			case strings.TrimSpace(final) == "":
+				ts.microErrP = "接口返回为空，请检查模型名称或稍后重试"
+			default:
 				p := final
 				ts.microPend = &p
 			}
@@ -1350,8 +1382,14 @@ func renderTranslateLens(
 				if dx != 0 || dy != 0 {
 					ts.dragAccX += dx
 					ts.dragAccY += dy
-					ts.DragOffX = ts.dragOrigX + ts.dragAccX
-					ts.DragOffY = ts.dragOrigY + ts.dragAccY
+					baseRect, _ := ComputeTranslateLensLayout(selDip, viewW, viewH, avoid, 0, 0, ts.Collapsed)
+					const dragMargin float32 = 16
+					minOffX := dragMargin - baseRect.X
+					maxOffX := max(minOffX, viewW-dragMargin-baseRect.W-baseRect.X)
+					minOffY := dragMargin - baseRect.Y
+					maxOffY := max(minOffY, viewH-dragMargin-baseRect.H-baseRect.Y)
+					ts.DragOffX = clamp32(ts.dragOrigX+ts.dragAccX, minOffX, maxOffX)
+					ts.DragOffY = clamp32(ts.dragOrigY+ts.dragAccY, minOffY, maxOffY)
 				}
 			} else if ts.dragging {
 				ts.dragging = false
@@ -1363,25 +1401,25 @@ func renderTranslateLens(
 				if ts.ShowSource {
 					srcTip = "隐藏原文对照"
 				}
-				if glassChipTip(c, inks, "对照", srcTip, ts.ShowSource) {
+				if glassChipTip(c.Key(cb.KeyPrefix+"-lens-src"), inks, "对照", srcTip, ts.ShowSource) {
 					ts.ShowSource = !ts.ShowSource
 				}
 			}
 
 			if cb.OnPin != nil && ts.HasTranslatedText() {
-				if glassMiniBtn(c, inks, icons.Pin, "贴出译文卡 ("+FormatHotkeyDisplay(appRef.LocalShortcut(LocalActionPin))+")", false, false) {
+				if glassMiniBtn(c.Key(cb.KeyPrefix+"-lens-pin"), inks, icons.Pin, "贴出译文卡 ("+FormatHotkeyDisplay(appRef.LocalShortcut(LocalActionPin))+")", false, false) {
 					cb.OnPin()
 					return
 				}
 			}
 
 			if dockedInside {
-				if glassMiniBtn(c, inks, icons.Collapse, "收起浮窗", false, false) {
+				if glassMiniBtn(c.Key(cb.KeyPrefix+"-lens-collapse"), inks, icons.Collapse, "收起浮窗", false, false) {
 					ts.Collapsed = true
 				}
 			}
 
-			if glassMiniBtn(c, inks, icons.Close, "退出翻译 (Esc)", false, true) && cb.OnClose != nil {
+			if glassMiniBtn(c.Key(cb.KeyPrefix+"-lens-close"), inks, icons.Close, "退出翻译 (Esc)", false, true) && cb.OnClose != nil {
 				cb.OnClose()
 				return
 			}
