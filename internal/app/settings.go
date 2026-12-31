@@ -1119,7 +1119,8 @@ func (a *App) SetTranslateConfig(cfg translate.Config) {
 
 // SetTranslateProvider switches translation provider preset. Switching between
 // OpenAI Chat Completions and OpenAI Responses preserves the user's existing
-// custom BaseURL, Model, and APIKey; switching to/from Google Free resets BaseURL/Model.
+// custom BaseURL, Model, and APIKey; switching to/from any built-in free web
+// provider resets BaseURL/Model to that provider's defaults.
 func (a *App) SetTranslateProvider(p translate.Provider) translate.Config {
 	if a == nil {
 		return translate.DefaultConfig()
@@ -1130,8 +1131,8 @@ func (a *App) SetTranslateProvider(p translate.Provider) translate.Config {
 	cur := a.translateCfg.Resolved()
 	next := cur
 	next.Provider = p
-	curIsLLM := cur.Provider != translate.ProviderGoogleFree
-	nextIsLLM := p != translate.ProviderGoogleFree
+	curIsLLM := !cur.IsFreeWeb()
+	nextIsLLM := !meta.FreeWeb
 	if !(curIsLLM && nextIsLLM) {
 		next.BaseURL = meta.DefaultBaseURL
 		next.Model = meta.DefaultModel

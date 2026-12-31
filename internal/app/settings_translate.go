@@ -54,7 +54,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 				settingsSectionTitle(c, tk, "翻译服务")
 				settingsGroupCard(c, tk, func() {
 					settingsSelectRow(c, tk, "settings-tx-provider-row", "settings-tx-provider-select",
-						"服务商", "选择翻译服务商", "支持内置 Google 翻译，或接入 OpenAI Chat / Responses 兼容接口",
+						"服务商", "选择翻译服务商", "支持内置微软翻译、Google 翻译，或接入 OpenAI Chat / Responses 兼容接口",
 						&e.translateProviderSel, 232,
 						providerOpts, func(p translate.Provider) {
 							e.translateProviderSel.synced = p
@@ -76,9 +76,12 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 							urlPh = "https://api.openai.com/v1"
 						}
 						urlTip := "接口基础地址（自动拼接 /chat/completions）"
-						if meta.FreeWeb {
+						switch txCfg.Provider {
+						case translate.ProviderMicrosoftFree:
+							urlTip = "默认使用微软翻译官方接口（支持国内直连与系统代理，也可填写自建镜像地址）"
+						case translate.ProviderGoogleFree:
 							urlTip = "默认使用 Google 翻译官方接口（支持自动读取系统代理，也可填写自建镜像地址）"
-						} else if txCfg.Provider == translate.ProviderOpenAIResponses {
+						case translate.ProviderOpenAIResponses:
 							urlTip = "接口基础地址（自动拼接 /responses）"
 						}
 						urlInp := ui.TextInput(c.Key("settings-tx-baseurl"), &e.translateBaseURLInput).

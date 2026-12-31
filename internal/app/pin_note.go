@@ -802,7 +802,7 @@ func (p *PinWindow) renderTranslatePinView(c *ui.Context, hovered bool) {
 		case p.liveOCR.Loading:
 			statusBody = "正在识别贴图文字…"
 		case p.liveOCR.tx.NotConfigured:
-			statusBody = "当前翻译服务尚未配置，请前往「设置 › 翻译」配置，或切换为 Google 翻译。"
+			statusBody = "当前翻译服务尚未配置，请前往「设置 › 翻译」配置，或切换为微软翻译。"
 		case p.liveOCR.tx.ErrMsg != "":
 			statusBody = p.liveOCR.tx.ErrMsg
 		case p.liveOCR.ErrMsg != "":

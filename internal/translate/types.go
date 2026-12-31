@@ -8,10 +8,11 @@ import (
 )
 
 // Provider identifies a text translation backend preset:
-// free Google Translate, OpenAI Chat Completions compatible, or OpenAI Responses compatible.
+// free Microsoft Edge Translate, free Google Translate, OpenAI Chat Completions compatible, or OpenAI Responses compatible.
 type Provider string
 
 const (
+	ProviderMicrosoftFree   Provider = "microsoft_free"
 	ProviderGoogleFree      Provider = "google_free"
 	ProviderOpenAIChat      Provider = "openai_chat"
 	ProviderOpenAIResponses Provider = "openai_responses"
@@ -41,6 +42,15 @@ type ProviderMeta struct {
 
 // ProviderOrder defines the canonical UI display order of translation providers.
 var ProviderOrder = []ProviderMeta{
+	{
+		ID:             ProviderMicrosoftFree,
+		Label:          "微软翻译",
+		DefaultBaseURL: "https://edge.microsoft.com",
+		DefaultModel:   "",
+		NeedsAPIKey:    false,
+		FreeWeb:        true,
+		KeyPlaceholder: "",
+	},
 	{
 		ID:             ProviderGoogleFree,
 		Label:          "Google 翻译",
@@ -89,6 +99,8 @@ var TargetLangOrder = []TargetLangMeta{
 // smoothly migrating legacy OpenAI-compatible provider IDs to ProviderOpenAIChat.
 func NormalizeProvider(raw string) Provider {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(ProviderMicrosoftFree), "microsoft", "edge", "bing", "ms":
+		return ProviderMicrosoftFree
 	case string(ProviderGoogleFree), "google":
 		return ProviderGoogleFree
 	case string(ProviderOpenAIResponses), "responses", "openai-responses", "openai_response":
@@ -97,11 +109,11 @@ func NormalizeProvider(raw string) Provider {
 		"deepseek", "gemini", "openrouter", "ollama", "custom":
 		return ProviderOpenAIChat
 	default:
-		return ProviderGoogleFree
+		return ProviderMicrosoftFree
 	}
 }
 
-// MetaForProvider returns preset metadata for p (falling back to Google Translate Free).
+// MetaForProvider returns preset metadata for p (falling back to Microsoft Translate Free).
 func MetaForProvider(p Provider) ProviderMeta {
 	norm := NormalizeProvider(string(p))
 	for _, m := range ProviderOrder {
@@ -181,9 +193,9 @@ type Config struct {
 }
 
 // DefaultConfig returns Koma's zero-config default translation configuration
-// powered by free Google Translate so screenshot translation works out of the box.
+// powered by free Microsoft Translate so screenshot translation works out of the box.
 func DefaultConfig() Config {
-	m := MetaForProvider(ProviderGoogleFree)
+	m := MetaForProvider(ProviderMicrosoftFree)
 	return Config{
 		Provider:    m.ID,
 		BaseURL:     m.DefaultBaseURL,

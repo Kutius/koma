@@ -238,7 +238,7 @@ func TestOverlayTranslateUnconfiguredShowsInlineSetupCard(t *testing.T) {
 	a := New()
 	a.SetOCRDataDir(t.TempDir())
 	// Explicitly pick a remote OpenAI-compatible provider with an empty key so the inline setup card triggers
-	// (default provider is zero-config free Google Translate).
+	// (default provider is zero-config free Microsoft Translate).
 	a.SetTranslateConfig(translate.Config{
 		Provider: translate.ProviderOpenAIChat,
 		BaseURL:  "https://api.openai.com/v1",
@@ -256,7 +256,7 @@ func TestOverlayTranslateUnconfiguredShowsInlineSetupCard(t *testing.T) {
 	if !ov.pane.liveOCR.tx.NotConfigured {
 		t.Fatalf("expected NotConfigured=true when API key is blank for remote OpenAI provider")
 	}
-	if !tt.HasText("当前翻译服务尚未配置") || !tt.HasText("使用 Google 翻译") || !tt.HasText("前往设置") {
+	if !tt.HasText("当前翻译服务尚未配置") || !tt.HasText("使用微软翻译") || !tt.HasText("前往设置") {
 		t.Fatalf("expected inline setup card in unconfigured lens, got texts: %q", tt.Texts())
 	}
 }
@@ -761,8 +761,22 @@ func TestTranslateSettingsTabRendersCleanly(t *testing.T) {
 	ed := NewEditorState(a)
 	ed.OpenSettingsTab(settingsTabTranslate)
 	tt := newFastUITester(ed.View, 1180, 760)
-	if !tt.HasText("Google 翻译") || !tt.HasText("就绪") || !tt.HasText("中英智能翻转") || !tt.HasText("测试连接") {
-		t.Fatalf("expected free Google Translate default settings controls, got %q", tt.Texts())
+	if !tt.HasText("微软翻译") || !tt.HasText("就绪") || !tt.HasText("中英智能翻转") || !tt.HasText("测试连接") {
+		t.Fatalf("expected free Microsoft Translate default settings controls, got %q", tt.Texts())
+	}
+
+	// Switching between built-in free providers and OpenAI providers must reset BaseURL/Model cleanly.
+	swGoogle := a.SetTranslateProvider(translate.ProviderGoogleFree)
+	if swGoogle.Provider != translate.ProviderGoogleFree || swGoogle.BaseURL != "https://translate.googleapis.com" || swGoogle.Model != "" {
+		t.Fatalf("switching Microsoft -> Google should reset endpoint to Google default, got %+v", swGoogle)
+	}
+	swMS := a.SetTranslateProvider(translate.ProviderMicrosoftFree)
+	if swMS.Provider != translate.ProviderMicrosoftFree || swMS.BaseURL != "https://edge.microsoft.com" || swMS.Model != "" {
+		t.Fatalf("switching Google -> Microsoft should reset endpoint to Microsoft default, got %+v", swMS)
+	}
+	swOpenAI := a.SetTranslateProvider(translate.ProviderOpenAIChat)
+	if swOpenAI.Provider != translate.ProviderOpenAIChat || swOpenAI.BaseURL != "https://api.openai.com/v1" || swOpenAI.Model != "gpt-4o-mini" {
+		t.Fatalf("switching Microsoft -> OpenAI Chat should reset endpoint to OpenAI default, got %+v", swOpenAI)
 	}
 
 	// Verify switching between OpenAI Chat Completions and OpenAI Responses preserves

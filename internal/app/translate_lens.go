@@ -836,7 +836,7 @@ func (ts *translateState) StartMicro(appRef *App, selectedText string, notify fu
 	}
 	if !hasHook && !cfg.IsConfigured() {
 		ts.MicroLoading = false
-		ts.MicroErr = "请先在「设置 › 翻译」配置服务，或切换为 Google 翻译"
+		ts.MicroErr = "请先在「设置 › 翻译」配置服务，或切换为微软翻译"
 		return
 	}
 
@@ -1766,13 +1766,13 @@ func renderTranslateUnconfiguredBody(
 			ui.Icon(c, icons.Translate.Active).Size(18, 18).TextColor(inks.Accent).Shrink(0)
 			ui.Text(c, "当前翻译服务尚未配置").FontSize(13.5).FontWeight(700).TextColor(inks.Primary).SingleLine()
 		})
-		ui.Text(c, "可直接使用 Google 翻译，或在设置中配置 OpenAI 兼容接口。").
+		ui.Text(c, "可直接使用微软翻译，或在设置中配置 OpenAI 兼容接口。").
 			FontSize(12).TextColor(inks.Secondary).Wrap()
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if glassCTABtn(c, cb.KeyPrefix+"-use-google-free", "使用 Google 翻译", "使用 Google 翻译", "切换为 Google 翻译并立即翻译", icons.Translate.Active, 26, 13, 11.5, 11, 9, 4, 0, inks, true) {
+			if glassCTABtn(c, cb.KeyPrefix+"-use-microsoft-free", "使用微软翻译", "使用微软翻译", "切换为微软翻译并立即翻译", icons.Translate.Active, 26, 13, 11.5, 11, 9, 4, 0, inks, true) {
 				if appRef != nil {
-					appRef.SetTranslateProvider(translate.ProviderGoogleFree)
+					appRef.SetTranslateProvider(translate.ProviderMicrosoftFree)
 				}
 				ts.NotConfigured = false
 				if cb.OnRetry != nil {

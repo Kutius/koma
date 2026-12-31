@@ -217,11 +217,14 @@ func TranslateBlocksStream(
 		return StreamUpdate{Done: true}, errors.New("没有可翻译的文字")
 	}
 	r := cfg.Resolved()
-	if r.Provider == ProviderGoogleFree {
+	switch r.Provider {
+	case ProviderMicrosoftFree:
+		return translateMicrosoftBlocks(ctx, r, sources, target, onUpdate)
+	case ProviderGoogleFree:
 		return translateGoogleBlocks(ctx, r, sources, target, onUpdate)
 	}
 	if !r.IsConfigured() {
-		return StreamUpdate{}, errors.New("请先在「设置 › 翻译」配置服务，或切换为 Google 翻译")
+		return StreamUpdate{}, errors.New("请先在「设置 › 翻译」配置服务，或切换为微软翻译")
 	}
 
 	// Single-block fast path: simpler prompt, higher compliance on small local models.
@@ -368,11 +371,14 @@ func TranslateTextStreamWithStatus(
 		return "", errors.New("没有可翻译的文字")
 	}
 	r := cfg.Resolved()
-	if r.Provider == ProviderGoogleFree {
+	switch r.Provider {
+	case ProviderMicrosoftFree:
+		return translateMicrosoftText(ctx, r, trimmed, target, onUpdate)
+	case ProviderGoogleFree:
 		return translateGoogleText(ctx, r, trimmed, target, onUpdate)
 	}
 	if !r.IsConfigured() {
-		return "", errors.New("请先在「设置 › 翻译」配置服务，或切换为 Google 翻译")
+		return "", errors.New("请先在「设置 › 翻译」配置服务，或切换为微软翻译")
 	}
 	if rs := []rune(trimmed); len(rs) > MaxInputRunes {
 		trimmed = string(rs[:MaxInputRunes]) + "…"
@@ -431,7 +437,10 @@ func TranslateTextStreamWithStatus(
 // TestConnection verifies endpoint reachability, credentials, and model availability.
 func TestConnection(ctx context.Context, cfg Config) (time.Duration, error) {
 	r := cfg.Resolved()
-	if r.Provider == ProviderGoogleFree {
+	switch r.Provider {
+	case ProviderMicrosoftFree:
+		return testMicrosoftConnection(ctx, r)
+	case ProviderGoogleFree:
 		return testGoogleConnection(ctx, r)
 	}
 	if !r.IsConfigured() {

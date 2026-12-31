@@ -204,8 +204,21 @@ func TestOpenAIResponsesStreamingAndFallback(t *testing.T) {
 	if got := chatCompletionsURL("http://127.0.0.1:3425/v1/responses"); got != "http://127.0.0.1:3425/v1/chat/completions" {
 		t.Errorf("chatCompletionsURL(responses url) = %q", got)
 	}
-	if len(ProviderOrder) != 3 {
-		t.Fatalf("expected exactly 3 providers in ProviderOrder, got %d", len(ProviderOrder))
+	if len(ProviderOrder) != 4 {
+		t.Fatalf("expected exactly 4 providers in ProviderOrder, got %d", len(ProviderOrder))
+	}
+	if ProviderOrder[0].ID != ProviderMicrosoftFree || ProviderOrder[1].ID != ProviderGoogleFree {
+		t.Fatalf("unexpected built-in provider order: [0]=%q [1]=%q", ProviderOrder[0].ID, ProviderOrder[1].ID)
+	}
+	for _, msAlias := range []string{"", "microsoft_free", "microsoft", "edge", "bing", "ms"} {
+		if got := NormalizeProvider(msAlias); got != ProviderMicrosoftFree {
+			t.Errorf("NormalizeProvider(%q) = %q, want %q", msAlias, got, ProviderMicrosoftFree)
+		}
+	}
+	for _, gAlias := range []string{"google_free", "google"} {
+		if got := NormalizeProvider(gAlias); got != ProviderGoogleFree {
+			t.Errorf("NormalizeProvider(%q) = %q, want %q", gAlias, got, ProviderGoogleFree)
+		}
 	}
 	for _, legacy := range []string{"openai", "deepseek", "gemini", "openrouter", "ollama", "custom"} {
 		if got := NormalizeProvider(legacy); got != ProviderOpenAIChat {
@@ -327,13 +340,194 @@ func TestSmartResolveTargetAndSecretRoundTrip(t *testing.T) {
 	}
 }
 
-func TestDefaultConfigIsZeroKeyGoogleFree(t *testing.T) {
+func TestDefaultConfigIsZeroKeyMicrosoftFree(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.Provider != ProviderGoogleFree {
-		t.Fatalf("DefaultConfig().Provider = %q, want %q", cfg.Provider, ProviderGoogleFree)
+	if cfg.Provider != ProviderMicrosoftFree {
+		t.Fatalf("DefaultConfig().Provider = %q, want %q", cfg.Provider, ProviderMicrosoftFree)
+	}
+	if cfg.BaseURL != "https://edge.microsoft.com" {
+		t.Fatalf("DefaultConfig().BaseURL = %q, want https://edge.microsoft.com", cfg.BaseURL)
 	}
 	if !cfg.IsConfigured() || !cfg.IsFreeWeb() {
 		t.Fatalf("expected DefaultConfig() to be configured and FreeWeb out of the box: %+v", cfg)
+	}
+}
+
+func TestMicrosoftFreeBatchChunkingAndProgressiveUpdates(t *testing.T) {
+	var reqCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/translate/translatetext" {
+			http.NotFound(w, r)
+			return
+		}
+		if gotTo := r.URL.Query().Get("to"); gotTo != "zh-Hans" {
+			http.Error(w, "unexpected to="+gotTo, http.StatusBadRequest)
+			return
+		}
+		if gotEnt := r.URL.Query().Get("isEnterpriseClient"); gotEnt != "false" {
+			http.Error(w, "unexpected isEnterpriseClient="+gotEnt, http.StatusBadRequest)
+			return
+		}
+		var inputs []string
+		if err := json.NewDecoder(r.Body).Decode(&inputs); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		reqCount.Add(1)
+		out := make([]map[string]any, len(inputs))
+		for i, s := range inputs {
+			out[i] = map[string]any{
+				"detectedLanguage": map[string]any{"language": "en", "score": 1.0},
+				"translations":     []map[string]any{{"text": "微:" + s, "to": "zh-Hans"}},
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer srv.Close()
+
+	// 14 blocks must split cleanly into 2 chunks (10 + 4) and emit 2 progressive updates.
+	sources := make([]string, 14)
+	for i := range sources {
+		sources[i] = fmt.Sprintf("Block_%02d", i+1)
+	}
+	cfg := Config{
+		Provider: ProviderMicrosoftFree,
+		BaseURL:  srv.URL + "/translate/translatetext",
+	}
+	var updates []StreamUpdate
+	final, err := TranslateBlocksStream(context.Background(), cfg, sources, LangZHCN, func(u StreamUpdate) {
+		updates = append(updates, u)
+	})
+	if err != nil {
+		t.Fatalf("TranslateBlocksStream(microsoft_free) failed: %v", err)
+	}
+	if reqCount.Load() != 2 {
+		t.Fatalf("expected 2 chunked batch requests for 14 blocks, got %d", reqCount.Load())
+	}
+	if len(updates) != 2 || updates[0].Done || !updates[1].Done {
+		t.Fatalf("expected 2 progressive updates (Done: false then true), got %d", len(updates))
+	}
+	if !final.MatchedMarkers || len(final.Blocks) != 14 {
+		t.Fatalf("unexpected final update: %+v", final)
+	}
+	if final.Blocks[0] != "微:Block_01" || final.Blocks[13] != "微:Block_14" {
+		t.Fatalf("block mapping mismatch: first=%q last=%q", final.Blocks[0], final.Blocks[13])
+	}
+}
+
+func TestMicrosoftFreeTextTargetLangsAndTestConnection(t *testing.T) {
+	var seenTo []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/translate/translatetext" {
+			http.NotFound(w, r)
+			return
+		}
+		to := r.URL.Query().Get("to")
+		seenTo = append(seenTo, to)
+		var inputs []string
+		if err := json.NewDecoder(r.Body).Decode(&inputs); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		out := make([]map[string]any, len(inputs))
+		for i, s := range inputs {
+			out[i] = map[string]any{
+				"translations": []map[string]any{{"text": to + ":" + s, "to": to}},
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer srv.Close()
+
+	cfg := Config{Provider: ProviderMicrosoftFree, BaseURL: srv.URL}
+	cases := []struct {
+		lang TargetLang
+		want string
+	}{
+		{LangZHCN, "zh-Hans"},
+		{LangZHTW, "zh-Hant"},
+		{LangEN, "en"},
+		{LangJA, "ja"},
+		{LangKO, "ko"},
+	}
+	for _, tc := range cases {
+		got, err := TranslateTextStream(context.Background(), cfg, "Koma", tc.lang, nil)
+		if err != nil {
+			t.Fatalf("TranslateTextStream(%s) failed: %v", tc.lang, err)
+		}
+		if got != tc.want+":Koma" {
+			t.Fatalf("TranslateTextStream(%s) = %q, want %q", tc.lang, got, tc.want+":Koma")
+		}
+	}
+	if _, err := TestConnection(context.Background(), cfg); err != nil {
+		t.Fatalf("TestConnection(microsoft_free) failed: %v", err)
+	}
+	if len(seenTo) != len(cases)+1 || seenTo[len(seenTo)-1] != "zh-Hans" {
+		t.Fatalf("unexpected target query params: %v", seenTo)
+	}
+}
+
+func TestMicrosoftFreeBatchBisectionAndFailFast(t *testing.T) {
+	// 1. Batch > 2 rejected with 413 must bisect cleanly and preserve exact order.
+	srvBisect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var inputs []string
+		if err := json.NewDecoder(r.Body).Decode(&inputs); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if len(inputs) > 2 {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		out := make([]map[string]any, len(inputs))
+		for i, s := range inputs {
+			out[i] = map[string]any{
+				"translations": []map[string]any{{"text": "译:" + s, "to": "zh-Hans"}},
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer srvBisect.Close()
+
+	cfg := Config{Provider: ProviderMicrosoftFree, BaseURL: srvBisect.URL}
+	sources := []string{"A", "B", "C", "D", "E"}
+	upd, err := TranslateBlocksStream(context.Background(), cfg, sources, LangZHCN, nil)
+	if err != nil {
+		t.Fatalf("bisected Microsoft batch failed: %v", err)
+	}
+	want := []string{"译:A", "译:B", "译:C", "译:D", "译:E"}
+	for i := range want {
+		if upd.Blocks[i] != want[i] {
+			t.Fatalf("block[%d] = %q, want %q", i, upd.Blocks[i], want[i])
+		}
+	}
+
+	// 2. 429 and 403 must fail fast with 1 request (no bisection storm).
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusForbidden} {
+		t.Run(fmt.Sprintf("HTTP_%d", status), func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				w.WriteHeader(status)
+			}))
+			defer srv.Close()
+
+			cfg := Config{Provider: ProviderMicrosoftFree, BaseURL: srv.URL, TargetLang: LangZHCN}
+			items := make([]string, 8)
+			for i := range items {
+				items[i] = fmt.Sprintf("Paragraph %d text", i+1)
+			}
+			_, err := TranslateBlocksStream(context.Background(), cfg, items, LangZHCN, nil)
+			if err == nil {
+				t.Fatalf("expected error on HTTP %d", status)
+			}
+			if got := hits.Load(); got != 1 {
+				t.Fatalf("expected fail-fast with 1 request on HTTP %d (no bisection storm), got %d requests", status, got)
+			}
+		})
 	}
 }
 
@@ -441,13 +635,40 @@ func TestWindowsProxyParsingAndBypassRules(t *testing.T) {
 	}
 }
 
+func TestMicrosoftFreeLiveSmoke(t *testing.T) {
+	if os.Getenv("KOMA_LIVE_TRANSLATE_TEST") == "" {
+		t.Skip("set KOMA_LIVE_TRANSLATE_TEST=1 to run live Microsoft Translate network smoke check")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg := DefaultConfig()
+	dur, err := TestConnection(ctx, cfg)
+	if err != nil {
+		t.Fatalf("live Microsoft TestConnection failed: %v", err)
+	}
+	t.Logf("Microsoft Free TestConnection OK in %s", dur)
+
+	upd, err := TranslateBlocksStream(ctx, cfg, []string{
+		"Hardware Acceleration & Pipeline",
+		"Adaptive Optical Contrast",
+		"Frame Render Time (D3D11 Native GPU)",
+	}, LangZHCN, nil)
+	if err != nil {
+		t.Fatalf("live Microsoft TranslateBlocksStream failed: %v", err)
+	}
+	if len(upd.Blocks) != 3 || upd.Blocks[0] == "" || upd.Blocks[1] == "" || upd.Blocks[2] == "" {
+		t.Fatalf("unexpected live Microsoft blocks: %+v", upd.Blocks)
+	}
+	t.Logf("Microsoft Free blocks: %q", upd.Blocks)
+}
+
 func TestGoogleFreeLiveSmoke(t *testing.T) {
 	if os.Getenv("KOMA_LIVE_TRANSLATE_TEST") == "" {
 		t.Skip("set KOMA_LIVE_TRANSLATE_TEST=1 to run live Google Translate network smoke check")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cfg := DefaultConfig()
+	cfg := Config{Provider: ProviderGoogleFree}.Resolved()
 	dur, err := TestConnection(ctx, cfg)
 	if err != nil {
 		t.Fatalf("live TestConnection failed: %v", err)
