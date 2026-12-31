@@ -804,6 +804,131 @@ func TestTranslateSettingsTabRendersCleanly(t *testing.T) {
 	}
 }
 
+func TestTranslateProviderSwitchPreservesSavedConfigsAcrossRestarts(t *testing.T) {
+	settingsPath := filepath.Join(t.TempDir(), "settings.json")
+	a := New()
+	a.SetSettingsPath(settingsPath)
+
+	// 1. User configures custom OpenAI Chat endpoint, model, and secret API key.
+	a.SetTranslateConfig(translate.Config{
+		Provider: translate.ProviderOpenAIChat,
+		BaseURL:  "https://dashscope.aliyuncs.com/compatible-mode/v1",
+		Model:    "qwen-mt-flash",
+		APIKey:   "sk-dashscope-secret-99",
+	})
+
+	// 2. Switching to Google Translate resets the active config to Google defaults
+	//    without erasing OpenAI Chat's saved profile.
+	swGoogle := a.SetTranslateProvider(translate.ProviderGoogleFree)
+	if swGoogle.Provider != translate.ProviderGoogleFree || swGoogle.BaseURL != "https://translate.googleapis.com" || swGoogle.Model != "" || swGoogle.APIKey != "" {
+		t.Fatalf("expected clean Google defaults while active, got %+v", swGoogle)
+	}
+
+	// 3. Customizing Google Translate's mirror URL and switching to Microsoft Translate
+	//    must preserve both OpenAI Chat and Google mirror settings.
+	a.SetTranslateConfig(translate.Config{
+		Provider: translate.ProviderGoogleFree,
+		BaseURL:  "https://google-mirror.example.com",
+	})
+	swMS := a.SetTranslateProvider(translate.ProviderMicrosoftFree)
+	if swMS.Provider != translate.ProviderMicrosoftFree || swMS.BaseURL != "https://edge.microsoft.com" {
+		t.Fatalf("expected clean Microsoft defaults, got %+v", swMS)
+	}
+
+	// 4. Verify secrets are never persisted in plaintext on disk.
+	rawBytes, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatalf("read persisted settings.json: %v", err)
+	}
+	if strings.Contains(string(rawBytes), "sk-dashscope-secret-99") {
+		t.Fatalf("expected saved provider API key to be encrypted in settings.json")
+	}
+
+	// 5. Simulate full application restart by loading settings.json into a fresh App.
+	restarted := New()
+	restarted.SetSettingsPath(settingsPath)
+	if err := restarted.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings failed: %v", err)
+	}
+	if cur := restarted.TranslateConfig(); cur.Provider != translate.ProviderMicrosoftFree {
+		t.Fatalf("expected active provider after restart to remain Microsoft, got %+v", cur)
+	}
+
+	// 6. Switching back to OpenAI Chat & Google Translate restores their custom settings!
+	restoredChat := restarted.SetTranslateProvider(translate.ProviderOpenAIChat)
+	if restoredChat.BaseURL != "https://dashscope.aliyuncs.com/compatible-mode/v1" ||
+		restoredChat.Model != "qwen-mt-flash" ||
+		restoredChat.APIKey != "sk-dashscope-secret-99" {
+		t.Fatalf("expected OpenAI Chat config to survive Google/Microsoft switches + restart, got %+v", restoredChat)
+	}
+	restoredGoogle := restarted.SetTranslateProvider(translate.ProviderGoogleFree)
+	if restoredGoogle.BaseURL != "https://google-mirror.example.com" {
+		t.Fatalf("expected Google mirror URL to survive switches + restart, got %+v", restoredGoogle)
+	}
+
+	// 7. Independent Chat vs Responses profiles stay isolated once separately configured.
+	restarted.SetTranslateProvider(translate.ProviderOpenAIChat)
+	firstResp := restarted.SetTranslateProvider(translate.ProviderOpenAIResponses)
+	if firstResp.BaseURL != "https://dashscope.aliyuncs.com/compatible-mode/v1" || firstResp.Model != "qwen-mt-flash" || firstResp.APIKey != "sk-dashscope-secret-99" {
+		t.Fatalf("first-time Chat -> Responses toggle should seed from active Chat profile, got %+v", firstResp)
+	}
+	restarted.SetTranslateConfig(translate.Config{
+		Provider: translate.ProviderOpenAIResponses,
+		BaseURL:  "https://api.openai.com/v1",
+		Model:    "gpt-5-mini",
+		APIKey:   "sk-openai-responses-77",
+	})
+	restarted.SetTranslateProvider(translate.ProviderGoogleFree)
+	if chatAgain := restarted.SetTranslateProvider(translate.ProviderOpenAIChat); chatAgain.Model != "qwen-mt-flash" || chatAgain.APIKey != "sk-dashscope-secret-99" {
+		t.Fatalf("expected OpenAI Chat profile to stay independent from Responses, got %+v", chatAgain)
+	}
+	if respAgain := restarted.SetTranslateProvider(translate.ProviderOpenAIResponses); respAgain.Model != "gpt-5-mini" || respAgain.APIKey != "sk-openai-responses-77" {
+		t.Fatalf("expected OpenAI Responses profile to survive round-trip, got %+v", respAgain)
+	}
+
+	// 8. Deliberately clearing a provider back to defaults must not resurrect its old secret.
+	restarted.SetTranslateConfig(translate.Config{
+		Provider: translate.ProviderOpenAIChat,
+	})
+	restarted.SetTranslateProvider(translate.ProviderGoogleFree)
+	if clearedChat := restarted.SetTranslateProvider(translate.ProviderOpenAIChat); clearedChat.APIKey != "" || clearedChat.BaseURL != "https://api.openai.com/v1" || clearedChat.Model != "gpt-4o-mini" {
+		t.Fatalf("expected cleared OpenAI Chat profile to stay reset, got %+v", clearedChat)
+	}
+
+	// 9. Settings UI renders cleanly across repeated provider switches as fields hide/reappear.
+	ed := NewEditorState(restarted)
+	ed.OpenSettingsTab(settingsTabTranslate)
+	tt := newFastUITester(ed.View, 1180, 760)
+	restarted.SetTranslateProvider(translate.ProviderOpenAIResponses)
+	ed.OpenSettingsTab(settingsTabTranslate)
+	tt.Frame()
+	if ed.translateModelInput != "gpt-5-mini" || ed.translateAPIKeyInput != "sk-openai-responses-77" {
+		t.Fatalf("expected Settings UI inputs synced from restored Responses profile, got model=%q key=%q", ed.translateModelInput, ed.translateAPIKeyInput)
+	}
+	restarted.SetTranslateProvider(translate.ProviderGoogleFree)
+	ed.OpenSettingsTab(settingsTabTranslate)
+	tt.Frame()
+	if ed.translateBaseURLInput != "https://google-mirror.example.com" {
+		t.Fatalf("expected Settings UI URL synced from restored Google mirror, got %q", ed.translateBaseURLInput)
+	}
+
+	// 10. Legacy settings.json without translate_profiles preserves active OpenAI config on first switch.
+	legacyPath := filepath.Join(t.TempDir(), "legacy-settings.json")
+	legacyJSON := `{"translate_provider":"openai_chat","translate_base_url":"https://api.deepseek.com/v1","translate_model":"deepseek-chat","translate_api_key":"sk-legacy-plain"}`
+	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("write legacy settings: %v", err)
+	}
+	leg := New()
+	leg.SetSettingsPath(legacyPath)
+	if err := leg.LoadSettings(); err != nil {
+		t.Fatalf("LoadSettings(legacy) failed: %v", err)
+	}
+	leg.SetTranslateProvider(translate.ProviderGoogleFree)
+	if back := leg.SetTranslateProvider(translate.ProviderOpenAIChat); back.BaseURL != "https://api.deepseek.com/v1" || back.Model != "deepseek-chat" || back.APIKey != "sk-legacy-plain" {
+		t.Fatalf("expected legacy single-provider settings to survive Google round-trip, got %+v", back)
+	}
+}
+
 func TestTranslateLensCardHoverZeroHeightShiftAndTransitions(t *testing.T) {
 	// Verify hovering a translated paragraph card NEVER changes card height (zero flicker!)
 	// in both compact (<=3 blocks, no index badge) and multi-block (>3 blocks, with index

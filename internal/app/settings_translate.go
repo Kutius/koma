@@ -57,13 +57,17 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 						"服务商", "选择翻译服务商", "支持内置微软翻译、Google 翻译，或接入 OpenAI Chat / Responses 兼容接口",
 						&e.translateProviderSel, 232,
 						providerOpts, func(p translate.Provider) {
+							e.commitTranslateInputs()
 							e.translateProviderSel.synced = p
 							next := e.app.SetTranslateProvider(p)
+							txCfg = next
+							meta = translate.MetaForProvider(next.Provider)
 							e.translateBaseURLInput = next.BaseURL
 							e.translateModelInput = next.Model
 							e.translateAPIKeyInput = next.APIKey
+							e.translateShowKey = false
 							e.cancelTranslateProbe(true)
-							e.SetToast("翻译服务商已切换为 " + translate.MetaForProvider(p).Label)
+							e.SetToast("翻译服务商已切换为 " + meta.Label)
 						})
 					settingsInsetDivider(c, tk)
 
@@ -84,7 +88,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 						case translate.ProviderOpenAIResponses:
 							urlTip = "接口基础地址（自动拼接 /responses）"
 						}
-						urlInp := ui.TextInput(c.Key("settings-tx-baseurl"), &e.translateBaseURLInput).
+						urlInp := ui.TextInput(c.Key("settings-tx-baseurl-"+string(txCfg.Provider)), &e.translateBaseURLInput).
 							Grow(1).Height(28).Radius(10).Padding(0, 10, 0, 10).
 							FontSize(12).TextColor(tk.textPrimary).
 							Background(inpBg).Border(1, inpBorder).
@@ -107,7 +111,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 							if modPh == "" {
 								modPh = "gpt-4o-mini"
 							}
-							modInp := ui.TextInput(c.Key("settings-tx-model"), &e.translateModelInput).
+							modInp := ui.TextInput(c.Key("settings-tx-model-"+string(txCfg.Provider)), &e.translateModelInput).
 								Grow(1).Height(28).Radius(10).Padding(0, 10, 0, 10).
 								FontSize(12).TextColor(tk.textPrimary).
 								Background(inpBg).Border(1, inpBorder).
@@ -125,7 +129,7 @@ func (e *EditorState) renderSettingsTranslateTab(c *ui.Context, tk appleTokens) 
 						ui.Row(c.Key("settings-tx-key-row")).
 							Height(42).Padding(0, 12, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, "API Key").FontSize(13).FontWeight(500).TextColor(tk.textPrimary).Width(60).SingleLine().Shrink(0)
-							keyInp := ui.TextInput(c.Key("settings-tx-apikey"), &e.translateAPIKeyInput).
+							keyInp := ui.TextInput(c.Key("settings-tx-apikey-"+string(txCfg.Provider)), &e.translateAPIKeyInput).
 								Grow(1).Height(28).Radius(10).Padding(0, 10, 0, 10).
 								FontSize(12).TextColor(tk.textPrimary).
 								Background(inpBg).Border(1, inpBorder).

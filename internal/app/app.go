@@ -152,8 +152,9 @@ type App struct {
 	// Custom sensitive keywords for offline smart redaction (comma/newline separated)
 	redactKeywords string
 
-	// AI text translation configuration & optional deterministic test hooks
+	// AI text translation configuration, per-provider saved profiles & optional deterministic test hooks
 	translateCfg        translate.Config
+	translateProfiles   map[translate.Provider]translate.ProviderProfile
 	translateBlocksHook func(ctx context.Context, cfg translate.Config, sources []string, target translate.TargetLang, onUpdate func(translate.StreamUpdate)) (translate.StreamUpdate, error)
 	translateTextHook   func(ctx context.Context, cfg translate.Config, text string, target translate.TargetLang, onUpdate func(string)) (string, error)
 
@@ -205,6 +206,7 @@ func New() *App {
 		overlayToolbar:     defaultOverlayToolbarConfig(),
 		ocrEngine:          ocr.EngineSystem,
 		translateCfg:       translate.DefaultConfig(),
+		translateProfiles:  make(map[translate.Provider]translate.ProviderProfile),
 		hotkeys:            hotkeys,
 		localShortcuts:     localShortcuts,
 		localBindings:      localBindings,

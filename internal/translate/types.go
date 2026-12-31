@@ -95,22 +95,31 @@ var TargetLangOrder = []TargetLangMeta{
 	{Code: LangZHTW, Label: "繁體中文", ShortLabel: "繁中", PromptName: "Traditional Chinese (繁體中文)"},
 }
 
+// ParseKnownProvider resolves a persisted canonical provider key (or legacy alias)
+// without falling back to the default provider on unrecognized keys.
+func ParseKnownProvider(raw string) (Provider, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(ProviderMicrosoftFree), "microsoft", "edge", "bing", "ms":
+		return ProviderMicrosoftFree, true
+	case string(ProviderGoogleFree), "google":
+		return ProviderGoogleFree, true
+	case string(ProviderOpenAIResponses), "responses", "openai-responses", "openai_response":
+		return ProviderOpenAIResponses, true
+	case string(ProviderOpenAIChat), "openai", "openai-chat", "chat", "chat_completions",
+		"deepseek", "gemini", "openrouter", "ollama", "custom":
+		return ProviderOpenAIChat, true
+	default:
+		return "", false
+	}
+}
+
 // NormalizeProvider maps persisted/raw provider strings to a known Provider value,
 // smoothly migrating legacy OpenAI-compatible provider IDs to ProviderOpenAIChat.
 func NormalizeProvider(raw string) Provider {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case string(ProviderMicrosoftFree), "microsoft", "edge", "bing", "ms":
-		return ProviderMicrosoftFree
-	case string(ProviderGoogleFree), "google":
-		return ProviderGoogleFree
-	case string(ProviderOpenAIResponses), "responses", "openai-responses", "openai_response":
-		return ProviderOpenAIResponses
-	case string(ProviderOpenAIChat), "openai", "openai-chat", "chat", "chat_completions",
-		"deepseek", "gemini", "openrouter", "ollama", "custom":
-		return ProviderOpenAIChat
-	default:
-		return ProviderMicrosoftFree
+	if p, ok := ParseKnownProvider(raw); ok {
+		return p
 	}
+	return ProviderMicrosoftFree
 }
 
 // MetaForProvider returns preset metadata for p (falling back to Microsoft Translate Free).
@@ -180,6 +189,51 @@ func NormalizeDisplayMode(raw string) DisplayMode {
 	}
 }
 
+// ProviderProfile stores provider-specific endpoint and credential fields so
+// switching translation providers never discards previously entered settings.
+type ProviderProfile struct {
+	BaseURL string
+	Model   string
+	APIKey  string
+}
+
+// Resolved normalizes prof against provider p's defaults and capabilities.
+// Built-in free web providers always clear Model and APIKey.
+func (prof ProviderProfile) Resolved(p Provider) ProviderProfile {
+	norm := NormalizeProvider(string(p))
+	meta := MetaForProvider(norm)
+	prof.BaseURL = strings.TrimRight(strings.TrimSpace(prof.BaseURL), "/")
+	if prof.BaseURL == "" {
+		prof.BaseURL = meta.DefaultBaseURL
+	}
+	if meta.FreeWeb {
+		prof.Model = ""
+		prof.APIKey = ""
+		return prof
+	}
+	prof.Model = strings.TrimSpace(prof.Model)
+	if prof.Model == "" {
+		prof.Model = meta.DefaultModel
+	}
+	prof.APIKey = strings.TrimSpace(prof.APIKey)
+	return prof
+}
+
+// IsCustom reports whether prof differs from provider p's built-in defaults
+// (custom BaseURL/mirror, custom Model, or non-empty APIKey).
+func (prof ProviderProfile) IsCustom(p Provider) bool {
+	norm := NormalizeProvider(string(p))
+	meta := MetaForProvider(norm)
+	r := prof.Resolved(norm)
+	if r.BaseURL != meta.DefaultBaseURL {
+		return true
+	}
+	if !meta.FreeWeb && (r.Model != meta.DefaultModel || r.APIKey != "") {
+		return true
+	}
+	return false
+}
+
 // Config holds the user's text translation settings.
 // APIKey is kept in plaintext only in memory and encrypted before persistence.
 type Config struct {
@@ -211,17 +265,36 @@ func (c Config) Resolved() Config {
 	c.Provider = NormalizeProvider(string(c.Provider))
 	c.TargetLang = NormalizeTargetLang(string(c.TargetLang))
 	c.DisplayMode = NormalizeDisplayMode(string(c.DisplayMode))
-	meta := MetaForProvider(c.Provider)
-	c.BaseURL = strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
-	if c.BaseURL == "" {
-		c.BaseURL = meta.DefaultBaseURL
-	}
-	c.Model = strings.TrimSpace(c.Model)
-	if c.Model == "" {
-		c.Model = meta.DefaultModel
-	}
-	c.APIKey = strings.TrimSpace(c.APIKey)
+	prof := ProviderProfile{
+		BaseURL: c.BaseURL,
+		Model:   c.Model,
+		APIKey:  c.APIKey,
+	}.Resolved(c.Provider)
+	c.BaseURL = prof.BaseURL
+	c.Model = prof.Model
+	c.APIKey = prof.APIKey
 	return c
+}
+
+// Profile extracts the normalized provider-specific fields from c.
+func (c Config) Profile() ProviderProfile {
+	r := c.Resolved()
+	return ProviderProfile{
+		BaseURL: r.BaseURL,
+		Model:   r.Model,
+		APIKey:  r.APIKey,
+	}
+}
+
+// WithProfile returns a copy of c switched to provider p with prof applied.
+func (c Config) WithProfile(p Provider, prof ProviderProfile) Config {
+	norm := NormalizeProvider(string(p))
+	rp := prof.Resolved(norm)
+	c.Provider = norm
+	c.BaseURL = rp.BaseURL
+	c.Model = rp.Model
+	c.APIKey = rp.APIKey
+	return c.Resolved()
 }
 
 // IsConfigured reports whether c has the minimum fields required to send a translation request.

@@ -351,6 +351,18 @@ func TestDefaultConfigIsZeroKeyMicrosoftFree(t *testing.T) {
 	if !cfg.IsConfigured() || !cfg.IsFreeWeb() {
 		t.Fatalf("expected DefaultConfig() to be configured and FreeWeb out of the box: %+v", cfg)
 	}
+	if p, ok := ParseKnownProvider("unknown_future_provider"); ok || p != "" {
+		t.Fatalf("ParseKnownProvider(unknown) = (%q, %v), want (\"\", false)", p, ok)
+	}
+	// Built-in free web providers must strip LLM model/key fields and detect custom mirrors.
+	freeProf := ProviderProfile{BaseURL: "https://edge.microsoft.com/", Model: "gpt-4o-mini", APIKey: "sk-x"}.Resolved(ProviderMicrosoftFree)
+	if freeProf.Model != "" || freeProf.APIKey != "" || freeProf.IsCustom(ProviderMicrosoftFree) {
+		t.Fatalf("expected default free profile to clear model/key and be non-custom: %+v", freeProf)
+	}
+	mirrorProf := ProviderProfile{BaseURL: "https://edge-mirror.example.com"}.Resolved(ProviderMicrosoftFree)
+	if !mirrorProf.IsCustom(ProviderMicrosoftFree) {
+		t.Fatalf("expected custom mirror URL to mark free profile as custom: %+v", mirrorProf)
+	}
 }
 
 func TestMicrosoftFreeBatchChunkingAndProgressiveUpdates(t *testing.T) {

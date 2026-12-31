@@ -138,6 +138,12 @@ func normalizeSaveFormat(f string) string {
 
 // persistedSettings uses pointer fields so an explicitly cleared ("") shortcut
 // is preserved across restarts rather than overwritten by defaults.
+type persistedTranslateProfile struct {
+	BaseURL string `json:"base_url,omitempty"`
+	Model   string `json:"model,omitempty"`
+	APIKey  string `json:"api_key,omitempty"`
+}
+
 type persistedSettings struct {
 	ThemeMode          *string           `json:"theme_mode,omitempty"`
 	DarkMode           *bool             `json:"dark_mode,omitempty"` // legacy read-only fallback
@@ -170,13 +176,14 @@ type persistedSettings struct {
 	OverlayToolbarPreset *string          `json:"overlay_toolbar_preset,omitempty"`
 	OverlayToolbarItems  *[]string        `json:"overlay_toolbar_items,omitempty"`
 	OverlayAutoHideUndo  *bool            `json:"overlay_auto_hide_undo,omitempty"`
-	TranslateProvider    *string          `json:"translate_provider,omitempty"`
-	TranslateBaseURL     *string          `json:"translate_base_url,omitempty"`
-	TranslateModel       *string          `json:"translate_model,omitempty"`
-	TranslateAPIKey      *string          `json:"translate_api_key,omitempty"`
-	TranslateTargetLang  *string          `json:"translate_target_lang,omitempty"`
-	TranslateSmartFlip   *bool            `json:"translate_smart_flip,omitempty"`
-	TranslateDisplayMode *string          `json:"translate_display_mode,omitempty"`
+	TranslateProvider    *string                              `json:"translate_provider,omitempty"`
+	TranslateBaseURL     *string                              `json:"translate_base_url,omitempty"`
+	TranslateModel       *string                              `json:"translate_model,omitempty"`
+	TranslateAPIKey      *string                              `json:"translate_api_key,omitempty"`
+	TranslateProfiles    map[string]persistedTranslateProfile `json:"translate_profiles,omitempty"`
+	TranslateTargetLang  *string                              `json:"translate_target_lang,omitempty"`
+	TranslateSmartFlip   *bool                                `json:"translate_smart_flip,omitempty"`
+	TranslateDisplayMode *string                              `json:"translate_display_mode,omitempty"`
 }
 
 func (ps *persistedSettings) hotkeyField(action HotkeyAction) **string {
@@ -356,8 +363,26 @@ func (a *App) LoadSettings() error {
 			a.setLocalShortcutLocked(upgradeAct, "")
 		}
 	}
+	a.translateProfiles = make(map[translate.Provider]translate.ProviderProfile)
+	for rawKey, rawProf := range ps.TranslateProfiles {
+		prov, ok := translate.ParseKnownProvider(rawKey)
+		if !ok {
+			continue
+		}
+		prof := translate.ProviderProfile{
+			BaseURL: strings.TrimSpace(rawProf.BaseURL),
+			Model:   strings.TrimSpace(rawProf.Model),
+			APIKey:  translate.UnprotectSecret(rawProf.APIKey),
+		}.Resolved(prov)
+		if prof.IsCustom(prov) {
+			a.translateProfiles[prov] = prof
+		}
+	}
 	if ps.TranslateProvider != nil {
 		a.translateCfg.Provider = translate.NormalizeProvider(*ps.TranslateProvider)
+	}
+	if saved, ok := a.translateProfiles[a.translateCfg.Provider]; ok {
+		a.translateCfg = a.translateCfg.WithProfile(a.translateCfg.Provider, saved)
 	}
 	if ps.TranslateBaseURL != nil {
 		a.translateCfg.BaseURL = strings.TrimSpace(*ps.TranslateBaseURL)
@@ -378,6 +403,7 @@ func (a *App) LoadSettings() error {
 		a.translateCfg.DisplayMode = translate.NormalizeDisplayMode(*ps.TranslateDisplayMode)
 	}
 	a.translateCfg = a.translateCfg.Resolved()
+	a.saveTranslateProfileLocked(a.translateCfg)
 	if ps.RedactKeywords != nil {
 		a.redactKeywords = strings.TrimSpace(*ps.RedactKeywords)
 	}
@@ -447,6 +473,7 @@ func (a *App) SaveSettings() error {
 	tbPreset := string(tbCfg.Preset)
 	tbAutoHideUndo := tbCfg.AutoHideUndo
 	txCfg := a.translateCfg.Resolved()
+	a.saveTranslateProfileLocked(txCfg)
 	txProvider := string(txCfg.Provider)
 	txBaseURL := txCfg.BaseURL
 	txModel := txCfg.Model
@@ -454,6 +481,22 @@ func (a *App) SaveSettings() error {
 	txTarget := string(txCfg.TargetLang)
 	txSmartFlip := txCfg.SmartFlip
 	txDisplayMode := string(txCfg.DisplayMode)
+	var txProfiles map[string]persistedTranslateProfile
+	for _, meta := range translate.ProviderOrder {
+		prof, ok := a.translateProfiles[meta.ID]
+		if !ok || !prof.IsCustom(meta.ID) {
+			continue
+		}
+		rp := prof.Resolved(meta.ID)
+		if txProfiles == nil {
+			txProfiles = make(map[string]persistedTranslateProfile)
+		}
+		txProfiles[string(meta.ID)] = persistedTranslateProfile{
+			BaseURL: rp.BaseURL,
+			Model:   rp.Model,
+			APIKey:  translate.ProtectSecret(rp.APIKey),
+		}
+	}
 	var tbItems *[]string
 	if tbCfg.Preset == OverlayToolbarPresetCustom {
 		canon := canonicalOverlayToolbarItems(tbCfg.Pinned)
@@ -499,6 +542,7 @@ func (a *App) SaveSettings() error {
 		TranslateBaseURL:     &txBaseURL,
 		TranslateModel:       &txModel,
 		TranslateAPIKey:      &txKeyEnc,
+		TranslateProfiles:    txProfiles,
 		TranslateTargetLang:  &txTarget,
 		TranslateSmartFlip:   &txSmartFlip,
 		TranslateDisplayMode: &txDisplayMode,
@@ -1103,6 +1147,19 @@ func (a *App) TranslateConfig() translate.Config {
 	return cfg.Resolved()
 }
 
+func (a *App) saveTranslateProfileLocked(cfg translate.Config) {
+	r := cfg.Resolved()
+	prof := r.Profile()
+	if prof.IsCustom(r.Provider) {
+		if a.translateProfiles == nil {
+			a.translateProfiles = make(map[translate.Provider]translate.ProviderProfile)
+		}
+		a.translateProfiles[r.Provider] = prof
+	} else {
+		delete(a.translateProfiles, r.Provider)
+	}
+}
+
 // SetTranslateConfig updates and persists AI text translation settings (encrypting API keys at rest).
 func (a *App) SetTranslateConfig(cfg translate.Config) {
 	if a == nil {
@@ -1111,16 +1168,18 @@ func (a *App) SetTranslateConfig(cfg translate.Config) {
 	resolved := cfg.Resolved()
 	a.mu.Lock()
 	a.translateCfg = resolved
+	a.saveTranslateProfileLocked(resolved)
 	a.mu.Unlock()
 	a.invalidateOverlayPanes()
 	a.invalidateEditor()
 	_ = a.SaveSettings()
 }
 
-// SetTranslateProvider switches translation provider preset. Switching between
-// OpenAI Chat Completions and OpenAI Responses preserves the user's existing
-// custom BaseURL, Model, and APIKey; switching to/from any built-in free web
-// provider resets BaseURL/Model to that provider's defaults.
+// SetTranslateProvider switches translation provider preset while preserving
+// each provider's previously saved endpoint/model/key settings across switches
+// and restarts. On a first-time toggle between OpenAI Chat and OpenAI Responses
+// (when the target has no saved profile yet), the active LLM gateway profile is
+// carried over automatically.
 func (a *App) SetTranslateProvider(p translate.Provider) translate.Config {
 	if a == nil {
 		return translate.DefaultConfig()
@@ -1129,16 +1188,17 @@ func (a *App) SetTranslateProvider(p translate.Provider) translate.Config {
 	meta := translate.MetaForProvider(p)
 	a.mu.Lock()
 	cur := a.translateCfg.Resolved()
-	next := cur
-	next.Provider = p
-	curIsLLM := !cur.IsFreeWeb()
-	nextIsLLM := !meta.FreeWeb
-	if !(curIsLLM && nextIsLLM) {
-		next.BaseURL = meta.DefaultBaseURL
-		next.Model = meta.DefaultModel
+	a.saveTranslateProfileLocked(cur)
+
+	var targetProf translate.ProviderProfile
+	if saved, ok := a.translateProfiles[p]; ok {
+		targetProf = saved
+	} else if !cur.IsFreeWeb() && !meta.FreeWeb {
+		targetProf = cur.Profile()
 	}
-	next = next.Resolved()
+	next := cur.WithProfile(p, targetProf)
 	a.translateCfg = next
+	a.saveTranslateProfileLocked(next)
 	a.mu.Unlock()
 	a.invalidateOverlayPanes()
 	a.invalidateEditor()
