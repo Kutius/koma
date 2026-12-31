@@ -61,8 +61,10 @@ type PinWindow struct {
 	hudSwatch       ui.Color
 	hudHasSwatch    bool
 	onContextMenu   func()
-	rootHandle      ui.Handle
-	pendingEscClose bool
+	rootHandle          ui.Handle
+	pendingEscClose     bool
+	nativeTitle         string
+	nativeShadowApplied bool
 
 	// In-place Live Text OCR state (image pins only; ocrImg is lazily decoded & released on exit)
 	liveOCR liveTextState
@@ -284,15 +286,47 @@ func (p *PinWindow) effectiveCornerRadius() float32 {
 	return 8
 }
 
-func (p *PinWindow) syncNativeWindowChrome() {
-	w := p.window()
+func (p *PinWindow) isHidden() bool {
+	if p.app == nil {
+		return p.hidden
+	}
+	p.app.mu.Lock()
+	v := p.hidden
+	p.app.mu.Unlock()
+	return v
+}
+
+func (p *PinWindow) getNativeShadowApplied() bool {
+	p.qrMu.Lock()
+	v := p.nativeShadowApplied
+	p.qrMu.Unlock()
+	return v
+}
+
+func (p *PinWindow) setNativeShadowApplied(v bool) {
+	p.qrMu.Lock()
+	p.nativeShadowApplied = v
+	p.qrMu.Unlock()
+}
+
+// needsPinWindowChromeRebuild reports whether toggling native OS shadow state on
+// an existing pin window requires recreating its HWND before Show(). On Windows 10,
+// DWM cannot round corners and toggling DWMNCRP_DISABLED -> DWMNCRP_USEWINDOWSTYLE
+// on a live HWND leaves the non-client frame offset by the 7px resize inset until moved.
+func needsPinWindowChromeRebuild(supportsRoundedShadow, prevNativeShadow, nextNativeShadow bool) bool {
+	return !supportsRoundedShadow && prevNativeShadow != nextNativeShadow
+}
+
+func (p *PinWindow) applyNativeWindowChrome(w *mygo.Window) {
 	if w == nil {
 		return
 	}
 	st := p.effectiveStyle()
 	rounded := st == PinStyleCard
 	shadow := st != PinStyleSeamless
-	w.SetHasShadow(p.effectiveNativeShadow())
+	nativeShadow := p.effectiveNativeShadow()
+	p.setNativeShadowApplied(nativeShadow)
+	w.SetHasShadow(nativeShadow)
 	if mygo.App.IsReady() {
 		mygo.RunOnMain(func() {
 			if h := w.NativeHandle(); h != 0 {
@@ -300,6 +334,22 @@ func (p *PinWindow) syncNativeWindowChrome() {
 			}
 		})
 	}
+}
+
+func (p *PinWindow) syncNativeWindowChrome() {
+	w := p.window()
+	if w == nil {
+		return
+	}
+	if needsPinWindowChromeRebuild(winapi.SupportsRoundedWindowShadow(), p.getNativeShadowApplied(), p.effectiveNativeShadow()) {
+		if mygo.App.IsReady() {
+			go mygo.RunOnMain(p.recreateNativeWindowIfNeeded)
+		} else {
+			p.recreateNativeWindowIfNeeded()
+		}
+		return
+	}
+	p.applyNativeWindowChrome(w)
 }
 
 func (p *PinWindow) setStyle(style PinStyle, announce bool) {
@@ -632,7 +682,6 @@ func computeExpandedPinBounds(cur, saved, workArea mygo.Rectangle) mygo.Rectangl
 func (p *PinWindow) toggleCollapse() {
 	if p.collapsed {
 		p.collapsed = false
-		p.syncNativeWindowChrome()
 		if p.window() != nil && p.savedBounds.Width > 0 && p.savedBounds.Height > 0 {
 			cur := p.contentBounds()
 			wa := displayWorkArea(displayForPoint(cur.X+cur.Width/2, cur.Y+cur.Height/2, true))
@@ -640,6 +689,7 @@ func (p *PinWindow) toggleCollapse() {
 			p.setContentBounds(next)
 		}
 		p.syncWindowConstraints()
+		p.syncNativeWindowChrome()
 		return
 	}
 	if p.kind == pinKindImage {
@@ -647,13 +697,13 @@ func (p *PinWindow) toggleCollapse() {
 	}
 	p.collapsed = true
 	p.syncWindowConstraints()
-	p.syncNativeWindowChrome()
 	if p.window() != nil {
 		b := p.contentBounds()
 		p.savedBounds = b
 		cw := winapi.ClampInt(b.Width, 180, 260)
 		p.setContentBounds(mygo.Rectangle{X: b.X, Y: b.Y, Width: cw, Height: 36})
 	}
+	p.syncNativeWindowChrome()
 }
 
 func (p *PinWindow) liveOCRHost() liveOCRHost {

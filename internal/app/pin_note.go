@@ -126,7 +126,108 @@ func (pw *PinWindow) createNativeWindow(title string, x, y, w, h int) *mygo.Wind
 	})
 }
 
+// mountNativeWindow creates, configures, wires, and optionally displays a fresh
+// native pin window on the main thread. Reused by both initial pin creation and
+// Windows 10 shadow-transition rebuilds so DWM frame policy is always finalized
+// prior to Show().
+func (pw *PinWindow) mountNativeWindow(title string, x, y, w, h int, hidden, focus bool) *mygo.Window {
+	a := pw.app
+	if title == "" {
+		title = "Koma 贴图"
+	}
+	pw.nativeTitle = title
+	pw.lastWinW, pw.lastWinH = w, h
+
+	win := pw.createNativeWindow(title, x, y, w, h)
+	pw.setWindow(win)
+	win.SetContentBounds(mygo.Rectangle{X: x, Y: y, Width: w, Height: h})
+	pw.syncWindowConstraints()
+	pw.applyNativeWindowChrome(win)
+	configureFloatingWindow(win, false)
+	if pw.opacity > 0 && pw.opacity < 1 {
+		win.SetOpacity(pw.opacity)
+	}
+	if pw.isClickThrough() {
+		win.SetIgnoreMouseEvents(true)
+	}
+
+	win.OnResize(func() {
+		if pw.window() != win {
+			return
+		}
+		pw.handleWindowResize()
+	})
+	win.OnBlur(func() {
+		if pw.window() != win {
+			return
+		}
+		if pw.pendingEscClose {
+			pw.pendingEscClose = false
+			pw.closeWindow()
+		}
+	})
+	win.OnClosed(func() {
+		// Ignore close callbacks from an older HWND superseded by a chrome rebuild.
+		if pw.window() != win {
+			return
+		}
+		if a != nil {
+			a.mu.Lock()
+			for i, p := range a.pins {
+				if p == pw {
+					a.pins = append(a.pins[:i], a.pins[i+1:]...)
+					break
+				}
+			}
+			a.mu.Unlock()
+			a.refreshTrayMenu()
+		}
+		pw.releaseResources()
+		reclaimMemoryAsync()
+		if a != nil {
+			a.scheduleTrayTrim()
+		}
+	})
+
+	if !hidden {
+		if focus {
+			win.Show()
+		} else {
+			win.ShowInactive()
+		}
+	}
+	return win
+}
+
+func (pw *PinWindow) recreateNativeWindowIfNeeded() {
+	oldWin := pw.window()
+	if oldWin == nil || !needsPinWindowChromeRebuild(winapi.SupportsRoundedWindowShadow(), pw.getNativeShadowApplied(), pw.effectiveNativeShadow()) {
+		return
+	}
+	b := oldWin.ContentBounds()
+	if b.Width <= 0 || b.Height <= 0 {
+		b.Width = max(16, pw.lastWinW)
+		b.Height = max(16, pw.lastWinH)
+	}
+	wasFocused := oldWin.IsFocused()
+	hidden := pw.isHidden()
+
+	// Re-arm decoded bitmap pixels before mounting a fresh D3D11 window if CPU pixels
+	// were already released after uploading to the superseded swap chain.
+	if pw.pixelsReleased && len(pw.pngBytes) > 0 {
+		if bmp, err := ui.DecodeBitmap(pw.pngBytes); err == nil && bmp != nil {
+			pw.bmp = bmp
+			pw.drawnFrames = 0
+			pw.pixelsReleased = false
+		}
+	}
+
+	pw.mountNativeWindow(pw.nativeTitle, b.X, b.Y, b.Width, b.Height, hidden, wasFocused)
+	oldWin.Close()
+}
+
 func (a *App) registerPinWindow(pw *PinWindow, title string, x, y, w, h int) {
+	pw.nativeTitle = title
 	pw.lastWinW, pw.lastWinH = w, h
 	if a.skipPinNativeWindowForTest {
 		a.mu.Lock()
@@ -138,41 +239,11 @@ func (a *App) registerPinWindow(pw *PinWindow, title string, x, y, w, h int) {
 	// completes before pw.view ever executes its first frame, even when invoked from
 	// background goroutines such as scrollSession.finishPin.
 	mountOnMain := func() {
-		win := pw.createNativeWindow(title, x, y, w, h)
-		pw.setWindow(win)
-		win.SetContentBounds(mygo.Rectangle{X: x, Y: y, Width: w, Height: h})
-		pw.syncWindowConstraints()
-		pw.syncNativeWindowChrome()
-		configureFloatingWindow(win, false)
-		win.OnResize(pw.handleWindowResize)
-
 		a.mu.Lock()
 		a.pins = append(a.pins, pw)
 		a.mu.Unlock()
+		pw.mountNativeWindow(title, x, y, w, h, false, true)
 		a.refreshTrayMenu()
-
-		win.OnBlur(func() {
-			if pw.pendingEscClose {
-				pw.pendingEscClose = false
-				pw.closeWindow()
-			}
-		})
-
-		win.OnClosed(func() {
-			a.mu.Lock()
-			for i, p := range a.pins {
-				if p == pw {
-					a.pins = append(a.pins[:i], a.pins[i+1:]...)
-					break
-				}
-			}
-			a.mu.Unlock()
-			a.refreshTrayMenu()
-			pw.releaseResources()
-			reclaimMemoryAsync()
-			a.scheduleTrayTrim()
-		})
-		win.Show()
 	}
 	if mygo.App.IsReady() {
 		mygo.RunOnMain(mountOnMain)

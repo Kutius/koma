@@ -883,3 +883,25 @@ func TestRoundedPinViewsKeepAllFourOuterCornersTransparent(t *testing.T) {
 		})
 	}
 }
+
+func TestNeedsPinWindowChromeRebuildMatrix(t *testing.T) {
+	cases := []struct {
+		name           string
+		roundedShadow  bool
+		prevNativeShad bool
+		nextNativeShad bool
+		want           bool
+	}{
+		{"Win11/macOS shadow off->on stays in place", true, false, true, false},
+		{"Win11/macOS shadow on->off stays in place", true, true, false, false},
+		{"Win10 Card->Seamless (false->false) stays in place", false, false, false, false},
+		{"Win10 Shadow->Shadow (true->true) stays in place", false, true, true, false},
+		{"Win10 Card->Shadow (false->true) rebuilds HWND cleanly", false, false, true, true},
+		{"Win10 Shadow->Card/Seamless (true->false) rebuilds HWND cleanly", false, true, false, true},
+	}
+	for _, tc := range cases {
+		if got := needsPinWindowChromeRebuild(tc.roundedShadow, tc.prevNativeShad, tc.nextNativeShad); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

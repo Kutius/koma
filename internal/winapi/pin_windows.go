@@ -7,15 +7,22 @@ import "unsafe"
 var (
 	procDwmSetWindowAttribute        = dwmapi.NewProc("DwmSetWindowAttribute")
 	procDwmExtendFrameIntoClientArea = dwmapi.NewProc("DwmExtendFrameIntoClientArea")
+	procSetWindowPos                 = user32.NewProc("SetWindowPos")
 )
 
 const (
 	dwmwaNCRenderingPolicy = 2
+	dwmncrpUseWindowStyle  = 0
 	dwmncrpDisabled        = 1
-	dwmncrpEnabled         = 2
 
 	dwmwaBorderColor = 34
 	dwmColorNone     = 0xFFFFFFFE
+
+	swpNoSize       = 0x0001
+	swpNoMove       = 0x0002
+	swpNoZOrder     = 0x0004
+	swpNoActivate   = 0x0010
+	swpFrameChanged = 0x0020
 )
 
 type dwmMargins struct {
@@ -40,14 +47,16 @@ func SupportsRoundedWindowShadow() bool {
 
 func resolvePinDWMConfig(rounded, shadow, win11 bool) pinDWMConfig {
 	// Windows 10 DWM ignores DWMWA_WINDOW_CORNER_PREFERENCE and DWMWA_BORDER_COLOR.
-	// Keeping DWMNCRP_ENABLED on a GPU-rounded transparent pin exposes square 1px
-	// DWM borders and square drop-shadow corners in the four alpha=0 corner triangles.
+	// Keeping DWM non-client rendering on a GPU-rounded transparent pin exposes square
+	// 1px DWM borders and square drop-shadow corners in the four alpha=0 corner triangles.
 	useDWMShadow := shadow && (!rounded || win11)
 	cfg := pinDWMConfig{
 		ncPolicy: dwmncrpDisabled,
 	}
 	if useDWMShadow {
-		cfg.ncPolicy = dwmncrpEnabled
+		// Use DWMNCRP_USEWINDOWSTYLE (0) instead of forcing DWMNCRP_ENABLED (2)
+		// so DWM honors the HWND's WS_OVERLAPPEDWINDOW + WM_NCCALCSIZE client insets.
+		cfg.ncPolicy = dwmncrpUseWindowStyle
 	}
 	if win11 {
 		cfg.setWin11Attrs = true
@@ -85,4 +94,8 @@ func ConfigurePinWindow(hwnd uintptr, rounded, shadow bool) {
 
 	m := dwmMargins{Top: cfg.extendTopMargin}
 	procDwmExtendFrameIntoClientArea.Call(hwnd, uintptr(unsafe.Pointer(&m)))
+
+	if vis, _, _ := procIsWindowVisible.Call(hwnd); vis != 0 {
+		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+	}
 }

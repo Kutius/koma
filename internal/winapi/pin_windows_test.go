@@ -29,7 +29,7 @@ func TestResolvePinDWMConfigWin10VsWin11(t *testing.T) {
 			shadow:  true,
 			win11:   false,
 			want: pinDWMConfig{
-				ncPolicy:        dwmncrpEnabled,
+				ncPolicy:        dwmncrpUseWindowStyle,
 				setWin11Attrs:   false,
 				extendTopMargin: 0,
 			},
@@ -51,7 +51,7 @@ func TestResolvePinDWMConfigWin10VsWin11(t *testing.T) {
 			shadow:  true,
 			win11:   true,
 			want: pinDWMConfig{
-				ncPolicy:        dwmncrpEnabled,
+				ncPolicy:        dwmncrpUseWindowStyle,
 				setWin11Attrs:   true,
 				cornerPref:      dwmwcpRound,
 				borderColor:     dwmColorNone,
@@ -64,7 +64,7 @@ func TestResolvePinDWMConfigWin10VsWin11(t *testing.T) {
 			shadow:  true,
 			win11:   true,
 			want: pinDWMConfig{
-				ncPolicy:        dwmncrpEnabled,
+				ncPolicy:        dwmncrpUseWindowStyle,
 				setWin11Attrs:   true,
 				cornerPref:      dwmwcpDoNotRound,
 				borderColor:     dwmColorNone,
