@@ -142,9 +142,11 @@ type overlayPane struct {
 	measuredMainW     float32
 	measuredSubW      float32
 	lastMainLayoutSig uint64
-	moreMenuOpen      bool
-	measuredMoreW     float32
-	measuredMoreH     float32
+	moreMenuOpen        bool
+	moreMenuHasSide     bool
+	moreMenuPlacedBelow bool
+	measuredMoreSig     uint32
+	measuredMoreH       float32
 	barCtxOpen        bool
 	barCtxItem        OverlayToolbarItem
 	barCtxHasItem     bool

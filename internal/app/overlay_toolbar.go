@@ -329,8 +329,8 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		subW = 480
 	}
 
-	showSub := p.hasOverlaySubBar() && !p.moreMenuOpen && !p.barCtxOpen
-	barX, barY, subX, subY, placeSubBelow := ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW, showSub)
+	hasSub := p.hasOverlaySubBar()
+	barX, barY, subX, subY, placeSubBelow := ComputeToolbarLayout(x0, y0, x1, y1, viewW, viewH, mainW, subW, hasSub)
 
 	// Sample adaptive glass surface once per bar placement so it never flickers between Light/Dark!
 	barRect := ui.Rect{X: barX, Y: barY, W: mainW, H: mainBarH}
@@ -412,6 +412,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		if moreClicked {
 			p.barCtxOpen = false
 			p.moreMenuOpen = !p.moreMenuOpen
+			p.moreMenuHasSide = false
 		}
 		if moreRClicked {
 			itemRightClicked = true
@@ -533,6 +534,8 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 		if p.session.isClosed() {
 			return
 		}
+	} else {
+		p.moreMenuHasSide = false
 	}
 
 	// Compact Right-Click Micro-Menu on main bar buttons
@@ -544,6 +547,7 @@ func (p *overlayPane) renderQQGlassToolbar(c *ui.Context, viewW, viewH float32) 
 	}
 
 	// Secondary Glasswork Liquid Glass Property Pill (QQ截图二级参数条)
+	showSub := hasSub && !p.moreMenuOpen && !p.barCtxOpen
 	if showSub {
 		subEnterY := float32(-6)
 		if !placeSubBelow {
@@ -700,6 +704,55 @@ func computeOverlayPopupRect(anchorX, barY, mainBarH, popW, popH, viewW, viewH f
 	}
 }
 
+const overlayMoreOuterFixedH float32 = 16 + 8 + 5 + 30 // Padding(8)*2 + Column Gap(4)*2 + divider(1+2+2) + customize row(30)
+
+func estimateOverlayMorePopoverHeight(foldedToolsCount, foldedActionsCount int, maxPopH float32) float32 {
+	const (
+		emptyRowH   float32 = 30
+		sectionHdrH float32 = 20
+		itemRowH    float32 = 30
+		innerDivH   float32 = 9 // Height(1) + Margin(4, 6, 4, 6)
+		scrollGap   float32 = 2
+	)
+	if foldedToolsCount == 0 && foldedActionsCount == 0 {
+		return min(overlayMoreOuterFixedH+emptyRowH, maxPopH)
+	}
+	var contentH float32
+	var children int
+	if foldedToolsCount > 0 {
+		contentH += sectionHdrH + float32(foldedToolsCount)*itemRowH
+		children += 1 + foldedToolsCount
+	}
+	if foldedToolsCount > 0 && foldedActionsCount > 0 {
+		contentH += innerDivH
+		children++
+	}
+	if foldedActionsCount > 0 {
+		contentH += sectionHdrH + float32(foldedActionsCount)*itemRowH
+		children += 1 + foldedActionsCount
+	}
+	if children > 1 {
+		contentH += float32(children-1) * scrollGap
+	}
+	maxScrollH := max(float32(96), maxPopH-overlayMoreOuterFixedH)
+	return min(overlayMoreOuterFixedH+min(contentH, maxScrollH), maxPopH)
+}
+
+func computeOverlayPopupRectForSide(anchorX, barY, mainBarH, popW, popH, viewW, viewH float32, placeBelow bool) (x, y float32) {
+	const (
+		margin float32 = 16
+		gap    float32 = 8
+	)
+	x = clamp32(anchorX-popW*0.5, margin, max(margin, viewW-popW-margin))
+	if placeBelow {
+		y = barY + mainBarH + gap
+	} else {
+		y = barY - popH - gap
+	}
+	y = clamp32(y, margin, max(margin, viewH-popH-margin))
+	return x, y
+}
+
 func (p *overlayPane) renderOverlayMorePopover(
 	c *ui.Context,
 	appRef *App,
@@ -712,28 +765,30 @@ func (p *overlayPane) renderOverlayMorePopover(
 	inks := p.barInks
 	popSurf := studioPopoverGlass(p.barKind)
 
-	// Estimate height cleanly for initial frame placement; refine once measured.
-	estH := float32(16 + 34) // padding + footer customize row
-	if len(foldedTools) == 0 && len(foldedActions) == 0 {
-		estH += 34
-	} else {
-		if len(foldedTools) > 0 {
-			estH += 20 + float32(len(foldedTools))*32
-		}
-		if len(foldedTools) > 0 && len(foldedActions) > 0 {
-			estH += 9
-		}
-		if len(foldedActions) > 0 {
-			estH += 20 + float32(len(foldedActions))*32
-		}
-	}
 	maxPopH := max(float32(140), viewH-32)
-	popH := min(estH, maxPopH)
+	estH := estimateOverlayMorePopoverHeight(len(foldedTools), len(foldedActions), maxPopH)
+	moreSig := uint32(len(foldedTools))<<16 | uint32(len(foldedActions))
+	if moreSig != p.measuredMoreSig {
+		p.measuredMoreSig = moreSig
+		p.measuredMoreH = 0
+	}
+	popH := estH
 	if p.measuredMoreH > 40 && math.Abs(float64(p.measuredMoreH-estH)) < 80 {
 		popH = min(p.measuredMoreH, maxPopH)
 	}
 
-	popX, popY, placedBelow := computeOverlayPopupRect(anchorX, barY, mainBarH, popW, popH, viewW, viewH, preferBelow)
+	var (
+		popX, popY  float32
+		placedBelow bool
+	)
+	if p.moreMenuHasSide {
+		placedBelow = p.moreMenuPlacedBelow
+		popX, popY = computeOverlayPopupRectForSide(anchorX, barY, mainBarH, popW, popH, viewW, viewH, placedBelow)
+	} else {
+		popX, popY, placedBelow = computeOverlayPopupRect(anchorX, barY, mainBarH, popW, popH, viewW, viewH, preferBelow)
+		p.moreMenuPlacedBelow = placedBelow
+		p.moreMenuHasSide = true
+	}
 	enterY := float32(-6)
 	if !placedBelow {
 		enterY = 6
@@ -744,17 +799,21 @@ func (p *overlayPane) renderOverlayMorePopover(
 		Padding(8).Gap(4).Radius(16).
 		Material(popSurf).
 		Transition(glasswork.PanelTransition(0, enterY))
-	if pb := pop.Bounds(); pb.H > 40 && math.Abs(float64(pb.H-p.measuredMoreH)) > 1 {
+	// Only record settled unscaled bounds (pb.W == popW) so the PanelTransition
+	// entrance/exit Scale (< 1.0) never shrinks measuredMoreH and triggers a flip.
+	if pb := pop.Bounds(); pb.H > 40 && math.Abs(float64(pb.W-popW)) < 0.5 && math.Abs(float64(pb.H-p.measuredMoreH)) > 1 {
 		p.measuredMoreH = pb.H
 		c.Invalidate()
 	}
 	pop.Clicked()
 	pop.RightClicked()
 
-	maxScrollH := max(float32(96), maxPopH-60)
+	maxScrollH := max(float32(96), maxPopH-overlayMoreOuterFixedH)
 	renderSectionTitle := func(title string) {
-		ui.Text(c, title).FontSize(10.5).FontWeight(700).LetterSpacing(0.3).
-			TextColor(inks.Secondary).Padding(2, 8, 2, 8).SingleLine()
+		ui.Row(c).Height(20).Padding(0, 8, 0, 8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, title).FontSize(10.5).FontWeight(700).LetterSpacing(0.3).
+				TextColor(inks.Secondary).SingleLine()
+		})
 	}
 
 	renderItemRow := func(spec overlayToolbarItemSpec) bool {

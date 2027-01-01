@@ -1,9 +1,12 @@
 package app
 
 import (
+	"image/color"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -347,4 +350,199 @@ func TestSettingsToolbarTabInteractiveAndPreview(t *testing.T) {
 	if cfg := a.OverlayToolbarConfig(); cfg.Preset != OverlayToolbarPresetStandard || cfg.AutoHideUndo {
 		t.Fatalf("expected ResetOverlayToolbar to restore Standard + AutoHideUndo=false, got %+v", cfg)
 	}
+}
+
+func TestOverlayMorePopoverNoBounceOnBoundaryOrSubBarHide(t *testing.T) {
+	// 1. Estimated height must match actual settled height within 1px across all presets
+	// so frame-0 placement never underestimates and flips after layout measurement.
+	for _, preset := range []OverlayToolbarPreset{
+		OverlayToolbarPresetStandard,
+		OverlayToolbarPresetMinimal,
+		OverlayToolbarPresetFull,
+	} {
+		a := New()
+		a.SetOverlayToolbarPreset(preset)
+		ov := NewTestOverlayView(a, makeSolidTestImage(1920, 1080, color.RGBA{R: 32, G: 36, B: 44, A: 255}), canvas.ToolSelect)
+		ov.pane.selX0, ov.pane.selY0, ov.pane.selX1, ov.pane.selY1 = 200, 100, 900, 300
+		tt := newFastUITester(ov.View, 1920, 1080)
+		tt.Frame()
+		if err := tt.Click("更多"); err != nil {
+			t.Fatalf("preset %s click 更多 failed: %v", preset, err)
+		}
+		tt.Frame()
+		ft, fa := a.OverlayToolbarConfig().FoldedItems(false)
+		estH := estimateOverlayMorePopoverHeight(len(ft), len(fa), 1080-32)
+		if math.Abs(float64(ov.pane.measuredMoreH-estH)) > 1.0 {
+			t.Fatalf("preset %s: estH=%.1f differs from settled measuredMoreH=%.1f", preset, estH, ov.pane.measuredMoreH)
+		}
+	}
+
+	// 2. At the tightest bottom-edge flip boundary with ReduceMotion=false (Scale: 0.97 entrance),
+	// opening, settling, closing, and reopening must never flip below<->above or shrink measuredMoreH.
+	t.Run("BoundaryOpenAndReopenWithMotion", func(t *testing.T) {
+		for _, y1 := range []float32{594, 596, 598, 600, 605} {
+			a := New()
+			ov := NewTestOverlayView(a, makeSolidTestImage(1920, 1080, color.RGBA{R: 28, G: 32, B: 40, A: 255}), canvas.ToolSelect)
+			ov.pane.selX0, ov.pane.selY0, ov.pane.selX1, ov.pane.selY1 = 200, 300, 900, y1
+
+			var (
+				haveSide  bool
+				firstSide bool
+				flips     int
+				minMeasH  float32
+			)
+			wrapped := func(c *ui.Context) {
+				ov.View(c)
+				if ov.pane.moreMenuOpen && ov.pane.moreMenuHasSide {
+					if !haveSide {
+						haveSide = true
+						firstSide = ov.pane.moreMenuPlacedBelow
+					} else if ov.pane.moreMenuPlacedBelow != firstSide {
+						flips++
+					}
+					if ov.pane.measuredMoreH > 0 && (minMeasH == 0 || ov.pane.measuredMoreH < minMeasH) {
+						minMeasH = ov.pane.measuredMoreH
+					}
+				}
+			}
+			tt := ui.NewTesterWith(wrapped, 1920, 1080, ui.TesterOptions{
+				Preferences: ui.Preferences{ReduceMotion: false, ReduceTransparency: true},
+			})
+			tt.Advance(500 * time.Millisecond)
+
+			moreRect, ok := tt.Find("更多")
+			if !ok {
+				t.Fatalf("y1=%.0f: missing 更多 button", y1)
+			}
+			cx, cy := moreRect.X+moreRect.W/2, moreRect.Y+moreRect.H/2
+
+			// First open + settle animation.
+			tt.Press(cx, cy)
+			tt.Release(cx, cy)
+			for i := 0; i < 20; i++ {
+				tt.Advance(16 * time.Millisecond)
+			}
+			if flips != 0 {
+				t.Fatalf("y1=%.0f first open: popover flipped %d times (initial below=%v)", y1, flips, firstSide)
+			}
+			ft, fa := a.OverlayToolbarConfig().FoldedItems(false)
+			estH := estimateOverlayMorePopoverHeight(len(ft), len(fa), 1080-32)
+			if minMeasH > 0 && minMeasH < estH-1 {
+				t.Fatalf("y1=%.0f: transient scaled bounds polluted measuredMoreH=%.1f (estH=%.1f)", y1, minMeasH, estH)
+			}
+
+			// Close via Esc, wait exit animation, reopen at exact same position.
+			tt.Key(0, ui.KeyEscape)
+			for i := 0; i < 15; i++ {
+				tt.Advance(16 * time.Millisecond)
+			}
+			haveSide = false
+			flips = 0
+			tt.Press(cx, cy)
+			tt.Release(cx, cy)
+			for i := 0; i < 20; i++ {
+				tt.Advance(16 * time.Millisecond)
+			}
+			if flips != 0 {
+				t.Fatalf("y1=%.0f reopen: popover flipped %d times (initial below=%v)", y1, flips, firstSide)
+			}
+		}
+	})
+
+	// 3. Hiding qq-sub-bar when opening 更多 near the bottom edge must NOT jump qq-main-bar
+	// or flip popover placement between frame 0 and frame 1.
+	t.Run("ActiveSubBarNearBottomKeepsBarAndPopoverStable", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			viewW, viewH int
+			x0, y0       float32
+			x1, y1       float32
+		}{
+			{"1080p_AboveToBelowEdge", 1920, 1080, 200, 700, 900, 980},
+			{"1080p_DockedInsideBottom", 1920, 1080, 100, 100, 1800, 1050},
+			{"720p150DPI_AboveToBelowEdge", 1280, 720, 100, 300, 800, 620},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				a := New()
+				ov := NewTestOverlayView(a, makeSolidTestImage(tc.viewW, tc.viewH, color.RGBA{R: 28, G: 32, B: 40, A: 255}), canvas.ToolRect)
+				ov.pane.selX0, ov.pane.selY0, ov.pane.selX1, ov.pane.selY1 = tc.x0, tc.y0, tc.x1, tc.y1
+
+				var (
+					haveSide  bool
+					firstSide bool
+					flips     int
+				)
+				wrapped := func(c *ui.Context) {
+					ov.View(c)
+					if ov.pane.moreMenuOpen && ov.pane.moreMenuHasSide {
+						if !haveSide {
+							haveSide = true
+							firstSide = ov.pane.moreMenuPlacedBelow
+						} else if ov.pane.moreMenuPlacedBelow != firstSide {
+							flips++
+						}
+					}
+				}
+				tt := newFastUITester(wrapped, tc.viewW, tc.viewH)
+				tt.Frame()
+				tt.Frame()
+
+				beforeMore, ok := tt.Find("更多")
+				if !ok {
+					t.Fatalf("missing 更多 before click")
+				}
+				if err := tt.Click("更多"); err != nil {
+					t.Fatalf("click 更多 failed: %v", err)
+				}
+				tt.Frame()
+				afterMore, ok := tt.Find("更多")
+				if !ok {
+					t.Fatalf("missing 更多 after click")
+				}
+				if math.Abs(float64(afterMore.Y-beforeMore.Y)) > 1.0 {
+					t.Fatalf("qq-main-bar jumped vertically on 更多 open: beforeY=%.1f afterY=%.1f", beforeMore.Y, afterMore.Y)
+				}
+				if flips != 0 {
+					t.Fatalf("popover flipped %d times while opening 更多", flips)
+				}
+				// Verify sub-bar yielded immediately and popover stays inside viewport.
+				if _, ok := tt.Find("填充"); ok {
+					t.Fatalf("expected qq-sub-bar hidden while 更多 is open")
+				}
+				custRect, ok := tt.Find("自定义工具栏")
+				if !ok {
+					t.Fatalf("missing 自定义工具栏 inside 更多 popover")
+				}
+				if custRect.Y < 0 || custRect.Y+custRect.H > float32(tc.viewH) {
+					t.Fatalf("popover customize row outside viewport [0,%d]: %+v", tc.viewH, custRect)
+				}
+			})
+		}
+	})
+
+	// 4. Side lock holds even if measured height or item count changes while popover stays open.
+	t.Run("LockedSideStaysPutOnPinWhileOpen", func(t *testing.T) {
+		a := New()
+		ov := NewTestOverlayView(a, makeSolidTestImage(1920, 1080, color.RGBA{R: 28, G: 32, B: 40, A: 255}), canvas.ToolSelect)
+		// y1=596: space below = 1064 - (596+68) = 400. Standard estH=400 -> fits below initially,
+		// test y1=597 (space below = 399 < 400) -> opens ABOVE. Pinning 1 item shrinks height to 368
+		// (which WOULD fit below!), yet while open it must stay ABOVE instead of flipping down.
+		ov.pane.selX0, ov.pane.selY0, ov.pane.selX1, ov.pane.selY1 = 200, 300, 900, 597
+		tt := newFastUITester(ov.View, 1920, 1080)
+		tt.Frame()
+		if err := tt.Click("更多"); err != nil {
+			t.Fatalf("click 更多 failed: %v", err)
+		}
+		if !ov.pane.moreMenuHasSide || ov.pane.moreMenuPlacedBelow {
+			t.Fatalf("expected popover opened ABOVE at y1=597, hasSide=%v below=%v", ov.pane.moreMenuHasSide, ov.pane.moreMenuPlacedBelow)
+		}
+		if err := tt.Click("固定 序号"); err != nil {
+			t.Fatalf("click 固定 序号 failed: %v", err)
+		}
+		tt.Frame()
+		if !ov.pane.moreMenuOpen || ov.pane.moreMenuPlacedBelow {
+			t.Fatalf("expected popover to remain locked ABOVE after pinning item while open: open=%v below=%v", ov.pane.moreMenuOpen, ov.pane.moreMenuPlacedBelow)
+		}
+	})
 }
