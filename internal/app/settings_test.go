@@ -84,12 +84,29 @@ func TestParseHotkeyInput(t *testing.T) {
 		t.Fatalf("F4 got acc=%q ignored=%v err=%q", acc, ignored, errMsg)
 	}
 
-	// Standalone PrintScreen allowed via physical code
-	acc, _, _, ignored, errMsg = ParseHotkeyInput(ui.InputEvent{
-		Kind: ui.InputKeyDown, Code: ui.CodePrintScreen,
+	// Standalone PrintScreen allowed via physical code on both KeyDown and KeyUp
+	// (Windows only delivers WM_KEYUP / WM_SYSKEYUP for VK_SNAPSHOT).
+	for _, kind := range []ui.InputKind{ui.InputKeyDown, ui.InputKeyUp} {
+		acc, _, _, ignored, errMsg = ParseHotkeyInput(ui.InputEvent{
+			Kind: kind, Code: ui.CodePrintScreen,
+		})
+		if acc != "PrintScreen" || ignored || errMsg != "" {
+			t.Fatalf("PrintScreen(%v) got acc=%q ignored=%v err=%q", kind, acc, ignored, errMsg)
+		}
+		acc, _, _, ignored, errMsg = ParseHotkeyInput(ui.InputEvent{
+			Kind: kind, Code: ui.CodePrintScreen, Mods: ui.Alt,
+		})
+		if acc != "Alt+PrintScreen" || ignored || errMsg != "" {
+			t.Fatalf("Alt+PrintScreen(%v) got acc=%q ignored=%v err=%q", kind, acc, ignored, errMsg)
+		}
+	}
+
+	// Non-PrintScreen KeyUp events must still be ignored.
+	_, _, _, ignored, errMsg = ParseHotkeyInput(ui.InputEvent{
+		Kind: ui.InputKeyUp, Key: ui.KeyA, Mods: ui.Ctrl,
 	})
-	if acc != "PrintScreen" || ignored || errMsg != "" {
-		t.Fatalf("PrintScreen got acc=%q ignored=%v err=%q", acc, ignored, errMsg)
+	if !ignored || errMsg != "" {
+		t.Fatalf("expected Ctrl+A KeyUp to be ignored, got ignored=%v err=%q", ignored, errMsg)
 	}
 
 	// Bare letter rejected
@@ -1310,6 +1327,53 @@ func TestPinLockAspectRatioSettingPersistencePropagationAndUI(t *testing.T) {
 	}
 	if !leg.PinLockAspectRatio() {
 		t.Fatalf("expected legacy settings.json without pin_lock_aspect_ratio to default to true")
+	}
+}
+
+func TestSettingsRecordPrintScreenKeyUp(t *testing.T) {
+	a := New()
+	a.SetSettingsPath(filepath.Join(t.TempDir(), "prtsc.json"))
+	ed := NewEditorState(a)
+	ed.OpenSettingsTab(settingsTabShortcuts)
+	tt := newFastUITester(ed.View, 1220, 780)
+
+	// Record bare PrintScreen via KeyUp only (exact Windows WM_KEYUP behavior for VK_SNAPSHOT).
+	if err := tt.Click("修改区域截图快捷键"); err != nil {
+		t.Fatalf("click 修改区域截图快捷键 failed: %v", err)
+	}
+	if ed.RecordingHotkey() != HotkeyArea {
+		t.Fatalf("expected RecordingHotkey == HotkeyArea, got %q", ed.RecordingHotkey())
+	}
+	tt.CodeUp(0, ui.CodePrintScreen)
+	if got := a.Hotkey(HotkeyArea); got != "PrintScreen" {
+		t.Fatalf("after PrintScreen KeyUp, HotkeyArea = %q, want PrintScreen", got)
+	}
+	if ed.RecordingHotkey() != "" {
+		t.Fatalf("expected recording to end after PrintScreen KeyUp, got %q", ed.RecordingHotkey())
+	}
+	if !isMacOS && !tt.HasText("PrtSc") {
+		t.Fatalf("expected Settings shortcuts tab to display PrtSc, got %q", tt.Texts())
+	}
+
+	// Record Alt+PrintScreen via KeyUp only (exact Windows WM_SYSKEYUP behavior).
+	if err := tt.Click("修改截图翻译快捷键"); err != nil {
+		t.Fatalf("click 修改截图翻译快捷键 failed: %v", err)
+	}
+	tt.CodeUp(ui.Alt, ui.CodePrintScreen)
+	if got := a.Hotkey(HotkeyTranslate); got != "Alt+PrintScreen" {
+		t.Fatalf("after Alt+PrintScreen KeyUp, HotkeyTranslate = %q, want Alt+PrintScreen", got)
+	}
+
+	// Local shortcut recorder must report an error on PrintScreen KeyUp instead of ignoring it silently.
+	if err := tt.Click("修改提取文字快捷键"); err != nil {
+		t.Fatalf("click 修改提取文字快捷键 failed: %v", err)
+	}
+	tt.CodeUp(0, ui.CodePrintScreen)
+	if ed.settingsErr == "" {
+		t.Fatalf("expected unsupported error when pressing PrintScreen KeyUp for local shortcut")
+	}
+	if got := a.LocalShortcut(LocalActionOCR); got != DefaultLocalOCR {
+		t.Fatalf("local OCR shortcut changed unexpectedly to %q", got)
 	}
 }
 

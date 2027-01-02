@@ -418,6 +418,9 @@ func (a *App) SetHotkey(action HotkeyAction, acc string) error {
 				a.hotkeysPaused = false
 				a.mu.Unlock()
 				a.reregisterAllGlobalShortcuts()
+				if !isMacOS && strings.EqualFold(acc, "PrintScreen") {
+					return fmt.Errorf("无法注册 %s（请关闭系统「使用 Print Screen 键打开屏幕截图」或检查占用）", FormatHotkeyDisplay(acc))
+				}
 				return fmt.Errorf("无法注册 %s（可能已被其他程序占用）", FormatHotkeyDisplay(acc))
 			}
 		}
@@ -540,8 +543,15 @@ func ParseLocalShortcutInput(ev ui.InputEvent) (acc string, clear, cancel, ignor
 	return parseShortcutInput(ev, true)
 }
 
+// isShortcutRecordEvent reports whether ev can commit or control shortcut recording.
+// Windows never dispatches WM_KEYDOWN for VK_SNAPSHOT (PrintScreen) — only WM_KEYUP /
+// WM_SYSKEYUP — so CodePrintScreen must also be accepted on InputKeyUp.
+func isShortcutRecordEvent(ev ui.InputEvent) bool {
+	return ev.Kind == ui.InputKeyDown || (ev.Kind == ui.InputKeyUp && ev.Code == ui.CodePrintScreen)
+}
+
 func parseShortcutInput(ev ui.InputEvent, allowSolo bool) (acc string, clear, cancel, ignored bool, errMsg string) {
-	if ev.Kind != ui.InputKeyDown || ev.Repeat {
+	if !isShortcutRecordEvent(ev) || ev.Repeat {
 		return "", false, false, true, ""
 	}
 	// Ignore standalone modifier or lock key presses while recording.

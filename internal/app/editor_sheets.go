@@ -1656,7 +1656,7 @@ func (e *EditorState) renderShortcutRecorderRow(c *ui.Context, tk appleTokens, o
 
 		if opts.recording {
 			pill.HandleInput(func(ev ui.InputEvent) bool {
-				if ev.Kind != ui.InputKeyDown {
+				if !isShortcutRecordEvent(ev) {
 					return false
 				}
 				nextAcc, clear, cancel, ignored, errMsg := opts.parse(ev)
