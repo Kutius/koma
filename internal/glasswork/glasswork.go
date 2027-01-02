@@ -604,6 +604,39 @@ func Card(kind Kind) Surface {
 	return Surface{Kind: kind, Preset: PresetCard, Density: 0.35, Keep: 1.0, Blur: blur, Shadow: true}
 }
 
+// CardFromAdaptation constructs a PresetCard surface from a backdrop Adaptation.
+// Dark cards retain their fixed obsidian material; Light cards lift frost and blur
+// over mid-tone veiled backdrops so dense text panels remain bright and legible.
+func CardFromAdaptation(a Adaptation) Surface {
+	if a.Kind == KindDark {
+		return Card(KindDark)
+	}
+	s := Card(KindLight)
+	s.Density = a.Density
+	s.Keep = a.Keep
+	if a.Floor > 0 {
+		s.Floor = clamp32(a.Floor+0.10, 0.50, 0.84)
+		s.Blur = 6.0 + 3.0*clamp32(a.Density, 0, 1)
+	}
+	return s
+}
+
+// CardFromSurface derives a matching PresetCard surface from an existing glass Surface,
+// preserving Light-mode veil floor/blur elevation while keeping Dark cards unchanged.
+func CardFromSurface(src Surface) Surface {
+	if src.Kind == KindDark {
+		return Card(KindDark)
+	}
+	s := Card(KindLight)
+	s.Density = src.Density
+	s.Keep = src.Keep
+	if src.Floor > 0 {
+		s.Floor = clamp32(src.Floor+0.10, 0.50, 0.84)
+		s.Blur = 6.0 + 3.0*clamp32(src.Density, 0, 1)
+	}
+	return s
+}
+
 func FromAdaptation(a Adaptation) Surface {
 	s := Surface{
 		Kind:       a.Kind,
@@ -843,7 +876,8 @@ func paintOptical(p *ui.Painter, box ui.Rect, radii [4]float32, is interactiveSu
 		if s.Kind == KindDark {
 			frost, borderAlpha, rimStrength, saturation = 0.48, 0.08, 0.30, 1.48
 		} else {
-			frost, borderAlpha, rimStrength, saturation = 0.50, 0.06, 0.42, 1.50
+			frost = clamp32(max(s.Floor, 0.50), 0.50, 0.86)
+			borderAlpha, rimStrength, saturation = 0.06, 0.42, 1.50
 		}
 		refract, edgeBand, dispersion = 0.82, 26.0, 0.13
 		blur = s.Blur

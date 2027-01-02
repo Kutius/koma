@@ -195,6 +195,9 @@ func PickKind(luminance float64, previous Kind, hasPrev bool) Kind {
 }
 
 // Adapt computes Density, Keep (saturation retention), and WCAG 4.5:1 Floor from s.
+// For KindLight sitting over mid-luminance veiled backdrops (such as the 42%-dimmed
+// capture overlay outside the selection), Floor also lifts smoothly so Light glass
+// stays luminous frosted crystal instead of reading as muddy gray.
 func Adapt(s Sample, kind Kind) Adaptation {
 	near := smoothstep((0.8 - s.Luminance) / 0.35)
 	tintLevel := 1.0
@@ -203,11 +206,18 @@ func Adapt(s Sample, kind Kind) Adaptation {
 		tintLevel = 30.0 / 255.0
 	}
 	c := chroma(s.Color)
+	floor := tintFloor(s.Luminance, s.Texture, kind, tintLevel)
+	if kind == KindLight {
+		veilLift := smoothstep((0.78 - s.Luminance) / 0.28)
+		if veilLift > 0 {
+			floor = max(floor, 0.38+0.36*veilLift)
+		}
+	}
 	return Adaptation{
 		Kind:    kind,
 		Density: float32(min(1.0, max(0.0, near*0.55+s.Texture*0.7+c*0.3))),
 		Keep:    float32(min(1.0, max(0.45, 1.0-c*0.75))),
-		Floor:   float32(tintFloor(s.Luminance, s.Texture, kind, tintLevel)),
+		Floor:   float32(floor),
 	}
 }
 

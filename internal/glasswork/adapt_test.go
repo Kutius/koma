@@ -56,6 +56,24 @@ func TestAdaptLightAndDarkBackgrounds(t *testing.T) {
 	if clearInside.Luminance != sBright.Luminance {
 		t.Fatalf("expected inside-clearRect luminance %.3f to match raw %.3f", clearInside.Luminance, sBright.Luminance)
 	}
+
+	// 4. Light adaptation lifts Floor on a 42%-veiled light backdrop while leaving
+	// unveiled bright backdrops and Dark cards untouched.
+	adUnveiled := Adapt(clearInside, KindLight)
+	adVeiled := Adapt(dimmed, KindLight)
+	if adVeiled.Floor <= adUnveiled.Floor+0.30 {
+		t.Fatalf("expected veiled KindLight Floor > unveiled+0.30 (unveiled=%.3f veiled=%.3f)", adUnveiled.Floor, adVeiled.Floor)
+	}
+	cardVeiled := CardFromAdaptation(adVeiled)
+	if cardVeiled.Kind != KindLight || cardVeiled.Preset != PresetCard || cardVeiled.Floor <= adVeiled.Floor {
+		t.Fatalf("expected veiled Light CardFromAdaptation to lift card Floor, got %+v (ad=%+v)", cardVeiled, adVeiled)
+	}
+	if cardDark := CardFromAdaptation(Adapt(sDark, KindDark)); cardDark != Card(KindDark) {
+		t.Fatalf("expected Dark CardFromAdaptation to stay identical to Card(KindDark), got %+v", cardDark)
+	}
+	if cardDarkSurf := CardFromSurface(FromAdaptation(Adapt(sDark, KindDark))); cardDarkSurf != Card(KindDark) {
+		t.Fatalf("expected Dark CardFromSurface to stay identical to Card(KindDark), got %+v", cardDarkSurf)
+	}
 }
 
 func TestAccentInksNeverWhiteAndHighContrast(t *testing.T) {

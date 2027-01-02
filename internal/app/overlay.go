@@ -139,6 +139,10 @@ type overlayPane struct {
 	barSurf           glasswork.Surface
 	barInks           glasswork.InkColors
 	lastBarRect       ui.Rect
+	lensKind          glasswork.Kind
+	hasLensSurf       bool
+	lensSurf          glasswork.Surface
+	lastLensRect      ui.Rect
 	measuredMainW     float32
 	measuredSubW      float32
 	lastMainLayoutSig uint64
@@ -1283,6 +1287,25 @@ func (p *overlayPane) adaptGlassForRect(r ui.Rect, viewW, viewH float32, prev *g
 	return glasswork.FromAdaptation(ad), kind.Inks()
 }
 
+// adaptLensCardForRect adapts a PresetCard surface for the floating overlay
+// Translation Lens while keeping its Light/Dark polarity unified with the toolbar.
+// Dark cards stay unchanged; Light cards adapt to the veiled backdrop behind the lens.
+func (p *overlayPane) adaptLensCardForRect(r ui.Rect, viewW, viewH float32, kind glasswork.Kind) glasswork.Surface {
+	if kind == glasswork.KindDark || p.capture.Image == nil {
+		return glasswork.Card(kind)
+	}
+	pxBox := p.dipRectToPx(r, viewW, viewH)
+	var clearRect image.Rectangle
+	if p.hasSelection || p.dragMode == dragCreate {
+		clearRect = p.selectionPxRect(viewW, viewH)
+	}
+	samp, ok := glasswork.SampleRegionWithVeil(p.capture.Image, pxBox, clearRect, 0.42)
+	if !ok {
+		return glasswork.Card(kind)
+	}
+	return glasswork.CardFromAdaptation(glasswork.Adapt(samp, kind))
+}
+
 func (p *overlayPane) selectionPxRect(viewW, viewH float32) image.Rectangle {
 	if p.capture.Image == nil || viewW <= 0 || viewH <= 0 {
 		return image.Rectangle{}
@@ -1990,6 +2013,7 @@ func (p *overlayPane) resetSelection() {
 	p.cancelTextEdit()
 	p.hasSelection = false
 	p.hasBarKind = false
+	p.hasLensSurf = false
 	p.moreMenuOpen = false
 	p.barCtxOpen = false
 	p.dragMode = dragNone

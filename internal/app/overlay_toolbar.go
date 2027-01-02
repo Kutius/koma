@@ -1084,12 +1084,29 @@ func (p *overlayPane) renderOverlayTranslateLens(c *ui.Context, viewW, viewH flo
 		{X: subX, Y: subY, W: subW, H: 40},
 	}
 
-	kind := p.barKind
 	if !p.hasBarKind {
-		kind = glasswork.KindDark
+		barRect := ui.Rect{X: barX, Y: barY, W: mainW, H: 44}
+		p.barSurf, p.barInks = p.adaptGlassForRect(barRect, viewW, viewH, &p.barKind, &p.hasBarKind)
+		p.lastBarRect = barRect
+	}
+	kind := p.barKind
+
+	lensRect, _ := ComputeTranslateLensLayout(
+		selDip, viewW, viewH, avoid,
+		p.liveOCR.tx.DragOffX, p.liveOCR.tx.DragOffY, p.liveOCR.tx.Collapsed,
+	)
+	movedFar := math.Abs(float64(lensRect.X-p.lastLensRect.X)) > 32 ||
+		math.Abs(float64(lensRect.Y-p.lastLensRect.Y)) > 32 ||
+		math.Abs(float64(lensRect.W-p.lastLensRect.W)) > 32 ||
+		math.Abs(float64(lensRect.H-p.lastLensRect.H)) > 32
+	if !p.hasLensSurf || p.lensKind != kind || movedFar {
+		p.lensSurf = p.adaptLensCardForRect(lensRect, viewW, viewH, kind)
+		p.lensKind = kind
+		p.hasLensSurf = true
+		p.lastLensRect = lensRect
 	}
 	p.liveOCRHost(viewW, viewH).RenderTranslateLens(
-		c, "qq-tx", selDip, viewW, viewH, avoid, kind, true,
+		c, "qq-tx", selDip, viewW, viewH, avoid, p.lensSurf, true,
 	)
 }
 

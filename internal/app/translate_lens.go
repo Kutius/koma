@@ -1260,7 +1260,7 @@ func renderTranslateLens(
 	selDip ui.Rect,
 	viewW, viewH float32,
 	avoid []ui.Rect,
-	kind glasswork.Kind,
+	surf glasswork.Surface,
 	cb translateLensCallbacks,
 ) {
 	if !ts.ShowsFloatingLens() || viewW <= 0 || viewH <= 0 {
@@ -1269,8 +1269,8 @@ func renderTranslateLens(
 
 	rect, dockedInside := ComputeTranslateLensLayout(selDip, viewW, viewH, avoid, ts.DragOffX, ts.DragOffY, ts.Collapsed)
 	ts.LastLensRect = rect
+	kind := surf.Kind
 	inks := kind.Inks()
-	surf := glasswork.Card(kind)
 
 	// Hold Space ghosts the floating lens cleanly so large-webpage users can inspect
 	// any pixel behind the sheet without dismissing or moving it.
@@ -1326,10 +1326,10 @@ func renderTranslateLens(
 	lens.RightClicked()
 
 	cardBg := ui.RGBA(255, 255, 255, 0.055)
-	cardHoverBg := ui.RGBA(255, 255, 255, 0.10)
+	cardBorder := inks.Hairline
 	if kind == glasswork.KindLight {
-		cardBg = ui.RGBA(18, 20, 26, 0.04)
-		cardHoverBg = ui.RGBA(18, 20, 26, 0.075)
+		cardBg = ui.RGBA(255, 255, 255, 0.62)
+		cardBorder = ui.RGBA(18, 20, 26, 0.085)
 	}
 
 	glasswork.WithTooltipGroup(c, lens, cb.KeyPrefix+"-lens", func() {
@@ -1444,7 +1444,7 @@ func renderTranslateLens(
 		ui.Scroll(c.Key(cb.KeyPrefix+"-lens-scroll")).Height(bodyH).Padding(10, 10, 10, 10).Gap(7).Children(func() {
 			switch {
 			case ts.NotConfigured:
-				renderTranslateUnconfiguredBody(c, appRef, ts, inks, cardBg, cb)
+				renderTranslateUnconfiguredBody(c, appRef, ts, inks, cardBg, cardBorder, cb)
 
 			case ts.ErrMsg != "" && !ts.HasTranslatedText():
 				errAnim := glasswork.SpringPanel
@@ -1467,7 +1467,7 @@ func renderTranslateLens(
 				})
 				if ts.SourceAllText != "" {
 					ui.Column(c).Padding(10, 12, 10, 12).Gap(4).Radius(12).
-						Background(cardBg).Border(1, inks.Hairline).Children(func() {
+						Background(cardBg).Border(1, cardBorder).Children(func() {
 						ui.Text(c, "已识别原文").FontSize(11).FontWeight(700).TextColor(inks.Secondary).SingleLine()
 						ui.Text(c, ts.SourceAllText).FontSize(12).TextColor(inks.Primary).Wrap()
 					})
@@ -1485,7 +1485,7 @@ func renderTranslateLens(
 					phase := float64(i) * 0.14
 					ui.Column(c.Key(fmt.Sprintf("%s-skel-%d", cb.KeyPrefix, i))).
 						Padding(10, 12, 10, 12).Gap(7).Radius(12).
-						Background(cardBg).Border(1, inks.Hairline).
+						Background(cardBg).Border(1, cardBorder).
 						Transition(ui.ElementTransition{
 							ExitDuration: 110 * time.Millisecond,
 							ExitEase:     ui.EaseOut,
@@ -1501,7 +1501,7 @@ func renderTranslateLens(
 				fbAnim := glasswork.SpringPanel
 				ui.Column(c.Key(cb.KeyPrefix+"-fallback-doc")).
 					Padding(11, 12, 11, 12).Gap(6).Radius(12).
-					Background(cardBg).Border(1, inks.Hairline).
+					Background(cardBg).Border(1, cardBorder).
 					Transition(ui.ElementTransition{
 						Animation: &fbAnim,
 						Enter:     &ui.Motion{Y: 6},
@@ -1574,7 +1574,7 @@ func renderTranslateLens(
 						if isHovered {
 							blkCard.Background(inks.AccentFill).Border(1, inks.AccentBorder)
 						} else {
-							blkCard.Background(cardBg).Border(1, inks.Hairline)
+							blkCard.Background(cardBg).Border(1, cardBorder)
 						}
 						blkCard.Transition(ui.ElementTransition{
 							Colors:    true,
@@ -1747,8 +1747,6 @@ func renderTranslateLens(
 			}
 		})
 	})
-
-	_ = cardHoverBg
 }
 
 func renderTranslateUnconfiguredBody(
@@ -1756,12 +1754,12 @@ func renderTranslateUnconfiguredBody(
 	appRef *App,
 	ts *translateState,
 	inks glasswork.InkColors,
-	cardBg ui.Color,
+	cardBg, cardBorder ui.Color,
 	cb translateLensCallbacks,
 ) {
 	ui.Column(c.Key(cb.KeyPrefix+"-setup-card")).
 		Padding(14).Gap(10).Radius(13).
-		Background(cardBg).Border(1, inks.Hairline).Children(func() {
+		Background(cardBg).Border(1, cardBorder).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icons.Translate.Active).Size(18, 18).TextColor(inks.Accent).Shrink(0)
 			ui.Text(c, "当前翻译服务尚未配置").FontSize(13.5).FontWeight(700).TextColor(inks.Primary).SingleLine()
@@ -1787,7 +1785,7 @@ func renderTranslateUnconfiguredBody(
 
 	if ts.SourceAllText != "" {
 		ui.Column(c).Padding(10, 12, 10, 12).Gap(4).Radius(12).
-			Background(cardBg).Border(1, inks.Hairline).Children(func() {
+			Background(cardBg).Border(1, cardBorder).Children(func() {
 			ui.Text(c, "已识别原文").FontSize(11).FontWeight(700).TextColor(inks.Secondary).SingleLine()
 			ui.Text(c, ts.SourceAllText).FontSize(12).TextColor(inks.Primary).Wrap()
 		})

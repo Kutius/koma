@@ -1081,7 +1081,7 @@ func (e *EditorState) renderStudioTranslateLens(c *ui.Context, tk appleTokens) {
 		{X: 0, Y: viewH - 124, W: viewW, H: 124},
 	}
 	e.liveOCRHost().RenderTranslateLens(
-		c, "studio-tx", docRect, viewW, viewH, avoid, tk.glass.Kind, false,
+		c, "studio-tx", docRect, viewW, viewH, avoid, glasswork.Card(tk.glass.Kind), false,
 	)
 }
 

@@ -1756,7 +1756,7 @@ func renderLiveOCRQuickCopyPill(
 		card := ui.Column(c.Key(key+"-micro")).
 			Absolute().Left(px).Top(py).Width(cardW).
 			Padding(10, 12, 10, 12).Gap(7).Radius(16).
-			Material(glasswork.Card(surf.Kind)).
+			Material(glasswork.CardFromSurface(surf)).
 			Transition(glasswork.PanelTransition(0, 4))
 		card.Clicked()
 		card.RightClicked()
@@ -2475,13 +2475,13 @@ func (h liveOCRHost) RenderTranslateLens(
 	selDip ui.Rect,
 	viewW, viewH float32,
 	avoid []ui.Rect,
-	kind glasswork.Kind,
+	surf glasswork.Surface,
 	closeOnCopyAll bool,
 ) {
 	if !h.State.Active || !h.State.tx.Active {
 		return
 	}
-	renderTranslateLens(c, h.App, &h.State.tx, selDip, viewW, viewH, avoid, kind, translateLensCallbacks{
+	renderTranslateLens(c, h.App, &h.State.tx, selDip, viewW, viewH, avoid, surf, translateLensCallbacks{
 		KeyPrefix:     keyPrefix,
 		OnCycleTarget: h.CycleTranslateTarget,
 		OnRetry: func() {

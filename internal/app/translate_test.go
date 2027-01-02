@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/png"
 	"math"
@@ -967,7 +968,7 @@ func TestTranslateLensCardHoverZeroHeightShiftAndTransitions(t *testing.T) {
 			var copied string
 			view := func(c *ui.Context) {
 				ui.Box(c).Fill().Children(func() {
-					renderTranslateLens(c, a, ts, ui.Rect{X: 40, Y: 60, W: 360, H: 280}, 1120, 680, nil, glasswork.KindDark, translateLensCallbacks{
+					renderTranslateLens(c, a, ts, ui.Rect{X: 40, Y: 60, W: 360, H: 280}, 1120, 680, nil, glasswork.Card(glasswork.KindDark), translateLensCallbacks{
 						KeyPrefix:   "hover-test",
 						OnCopyBlock: func(s string) { copied = s },
 					})
@@ -1528,6 +1529,73 @@ func TestTranslateVisualPreviews(t *testing.T) {
 	ttLI := newGlassPreviewTester(ovLI.View, 1180, 680)
 	ttLI.Advance(200 * time.Millisecond)
 	savePNG("translate_loading_inplace_streaming.png", ttLI.Image())
+
+	// 8. Light desktop overlay + 42% veiled exterior Translation Lens + exterior toolbar (issue #26 scenario)
+	lightSVG := ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="680" viewBox="0 0 1180 680">
+  <rect width="1180" height="680" fill="#F6F8FA"/>
+  <rect x="0" y="0" width="1180" height="54" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1"/>
+  <text x="28" y="34" fill="#111827" font-family="Segoe UI, sans-serif" font-size="16" font-weight="700">Koma · Settings · Shortcuts</text>
+  <rect x="310" y="78" width="790" height="540" rx="22" fill="#ECEEF2" stroke="#D1D5DB" stroke-width="1"/>
+  <rect x="344" y="138" width="340" height="390" rx="14" fill="#F9FAFB" stroke="#E5E7EB" stroke-width="1"/>
+  <text x="364" y="176" fill="#111827" font-family="Segoe UI, sans-serif" font-size="15" font-weight="600">全局快捷键</text>
+  <text x="364" y="218" fill="#1F2937" font-family="Segoe UI, sans-serif" font-size="14">区域截图</text>
+  <text x="364" y="258" fill="#1F2937" font-family="Segoe UI, sans-serif" font-size="14">滚动长截图</text>
+  <text x="364" y="298" fill="#1F2937" font-family="Segoe UI, sans-serif" font-size="14">文字识别</text>
+  <rect x="706" y="138" width="360" height="390" rx="14" fill="#F9FAFB" stroke="#E5E7EB" stroke-width="1"/>
+  <text x="726" y="176" fill="#111827" font-family="Segoe UI, sans-serif" font-size="15" font-weight="600">选区与工作台</text>
+  <rect x="860" y="200" width="132" height="28" rx="8" fill="#FFFFFF" stroke="#D1D5DB"/>
+  <text x="900" y="219" fill="#374151" font-family="Segoe UI, sans-serif" font-size="12">Shift + C</text>
+  <rect x="860" y="242" width="132" height="28" rx="8" fill="#FFFFFF" stroke="#D1D5DB"/>
+  <text x="900" y="261" fill="#374151" font-family="Segoe UI, sans-serif" font-size="12">Shift + T</text>
+  <rect x="860" y="284" width="132" height="28" rx="8" fill="#FFFFFF" stroke="#D1D5DB"/>
+  <text x="904" y="303" fill="#374151" font-family="Segoe UI, sans-serif" font-size="12">Ctrl + T</text>
+</svg>`))
+	lightDesktop := lightSVG.Image(1180, 680, color.White)
+	for i := 3; i < len(lightDesktop.Pix); i += 4 {
+		lightDesktop.Pix[i] = 255
+	}
+	doneLight := make(chan struct{})
+	aLight := New()
+	aLight.translateBlocksHook = func(_ context.Context, _ translate.Config, sources []string, _ translate.TargetLang, onUpdate func(translate.StreamUpdate)) (translate.StreamUpdate, error) {
+		out := []string{
+			"Global shortcut key",
+			"Screenshot of the area",
+			"Scroll to a long screenshot",
+			"Character recognition",
+		}
+		if len(out) > len(sources) {
+			out = out[:len(sources)]
+		}
+		for len(out) < len(sources) {
+			out = append(out, "Translated item")
+		}
+		upd := translate.StreamUpdate{Blocks: out, MatchedMarkers: true, Done: true}
+		if onUpdate != nil {
+			onUpdate(upd)
+		}
+		close(doneLight)
+		return upd, nil
+	}
+	ovLightTx := NewTestOverlayView(aLight, lightDesktop, canvas.ToolSelect)
+	ovLightTx.pane.annotations = nil
+	ovLightTx.pane.selX0, ovLightTx.pane.selY0, ovLightTx.pane.selX1, ovLightTx.pane.selY1 = 352, 150, 520, 315
+	ovLightTx.pane.lastViewW, ovLightTx.pane.lastViewH = 1180, 680
+	ovLightTx.ApplyLiveOCRResultForTest(winapi.OCRResult{
+		Text:  "全局快捷键\n区域截图\n滚动长截图\n文字识别",
+		Lines: []string{"全局快捷键", "区域截图", "滚动长截图", "文字识别"},
+		Words: []winapi.OCRWord{
+			{Text: "全局快捷键", Rect: image.Rect(10, 12, 95, 30)},
+			{Text: "区域截图", Rect: image.Rect(10, 52, 82, 70)},
+			{Text: "滚动长截图", Rect: image.Rect(10, 92, 96, 110)},
+			{Text: "文字识别", Rect: image.Rect(10, 132, 82, 150)},
+		},
+	})
+	ovLightTx.pane.enterLiveTranslate(1180, 680, false)
+	<-doneLight
+	ovLightTx.pane.liveOCR.tx.Drain()
+	ttLightTx := newGlassPreviewTester(ovLightTx.View, 1180, 680)
+	ttLightTx.Advance(400 * time.Millisecond)
+	savePNG("translate_lens_light_veiled.png", ttLightTx.Image())
 }
 
 // TestTranslateRealWebpageQA runs Koma's real local OCR (PP-OCRv6 / system native),
